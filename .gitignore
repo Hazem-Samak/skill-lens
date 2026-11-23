@@ -12,3 +12,6 @@ build/
 .DS_Store
 .workbuddy-ai/
 .freebuff/
+.qoder/
+.perch/
+output/
