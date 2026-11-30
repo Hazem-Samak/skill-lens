@@ -4,7 +4,7 @@ Status: Agreed
 
 Authorization: The owner authorized planning, two independent approvals, a feature-branch freeze and push, implementation, two independent implementation reviews, and a PR to main for a later merge decision.
 
-Reference: pending
+Reference: b054cefde24e3a41f33cda45db301201d83ab391
 
 Risk and review: High because Doctor findings are a public JSON format reused by the TUI and diagnostic report. Both named critics review the plan and the implementation.
 
