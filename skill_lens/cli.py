@@ -469,6 +469,10 @@ def doctor(
         bool,
         typer.Option("--json", help="Emit machine-readable JSON."),
     ] = False,
+    suggest: Annotated[
+        bool,
+        typer.Option("--suggest", help="Show suggested fixes and manual inspection notices."),
+    ] = False,
     fail_on: Annotated[
         FailOn,
         typer.Option("--fail-on", help=fail_on_help()),
@@ -486,7 +490,7 @@ def doctor(
     if as_json:
         _emit_json(report.to_dict())
     else:
-        render_doctor(report, console)
+        render_doctor(report, console, suggest=suggest)
     _finish(tuple(finding.severity for finding in report.findings), fail_on)
 
 

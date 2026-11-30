@@ -164,6 +164,7 @@ def _symlink_findings(index: DiscoveryIndex) -> list[DoctorFinding]:
                     evidence=Evidence.EMPIRICAL,
                     path=shown,
                     detail=ERR_UNDECODABLE_TEXT,
+                    suggestion="Save the skill document as UTF-8.",
                 )
             )
         elif cond.code == "invalid":
@@ -299,6 +300,11 @@ def _frontmatter_findings(
                 )
         else:
             continue
+        suggestion = (
+            "Add or fill in the description: field in the skill document's YAML header."
+            if cond.reason == "missing_description"
+            else None
+        )
         findings.append(
             DoctorFinding(
                 code="malformed_frontmatter",
@@ -308,6 +314,7 @@ def _frontmatter_findings(
                 evidence=Evidence.EMPIRICAL,
                 path=_entrypoint(entry),
                 detail=cond.reason,
+                suggestion=suggestion,
             )
         )
     return findings
@@ -366,6 +373,7 @@ def _codex_budget_findings(index: DiscoveryIndex) -> list[DoctorFinding]:
     skills are skipped by Codex itself, so they consume no budget and are
     honestly excluded -- the finding says what was counted.
     """
+    budget = CODEX_CONTEXT_BUDGET_CHARS
     total = 0
     counted = 0
     for entry in index.entries:
@@ -376,21 +384,25 @@ def _codex_budget_findings(index: DiscoveryIndex) -> list[DoctorFinding]:
         if entry.parse.description:
             total += len(entry.parse.description)
             counted += 1
-    if total <= CODEX_CONTEXT_BUDGET_CHARS:
+    if total <= budget:
         return []
-    over = total - CODEX_CONTEXT_BUDGET_CHARS
+    over = total - budget
     return [
         DoctorFinding(
             code="codex_context_budget",
             severity=Severity.WARNING,
             message=(
                 f"{counted} Codex-reachable skill descriptions total {total:,} characters, "
-                f"about {over:,} over the ~{CODEX_CONTEXT_BUDGET_CHARS:,} documented budget "
+                f"about {over:,} over the ~{budget:,} documented budget "
                 "-- Codex may silently omit some skills."
             ),
             rule_id="doctor_codex_context_budget",
             evidence=Evidence.DOCUMENTED,
             detail=f"https://developers.openai.com/codex/skills; counted={total}",
+            suggestion=(
+                "Shorten Codex-reachable skill descriptions to a combined total of "
+                f"{budget:,} characters or fewer."
+            ),
         )
     ]
 

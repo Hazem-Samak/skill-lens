@@ -22,6 +22,7 @@ class DoctorFinding:
     evidence: Evidence
     path: str | None = None
     detail: str | None = None
+    suggestion: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -32,6 +33,7 @@ class DoctorFinding:
             "evidence": self.evidence.value,
             "path": self.path,
             "detail": self.detail,
+            "suggestion": self.suggestion,
         }
 
     @classmethod
@@ -44,6 +46,7 @@ class DoctorFinding:
             evidence=Evidence(data["evidence"]),
             path=data.get("path"),
             detail=data.get("detail"),
+            suggestion=data.get("suggestion"),
         )
 
 

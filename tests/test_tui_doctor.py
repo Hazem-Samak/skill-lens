@@ -47,6 +47,7 @@ def _finding(
     message: str = "[bold]literal[/bold] message",
     path: str | None = None,
     detail: str | None = "detail [red]literal[/red]",
+    suggestion: str | None = None,
     rule_id: str = "doctor_literal_rule",
     evidence: Evidence = Evidence.EMPIRICAL,
 ) -> DoctorFinding:
@@ -56,6 +57,7 @@ def _finding(
         message=message,
         path=path,
         detail=detail,
+        suggestion=suggestion,
         rule_id=rule_id,
         evidence=evidence,
     )
@@ -198,6 +200,14 @@ def test_real_captured_findings_keep_model_order_and_cli_json(mock_home: Path) -
         "'~/.agents/.skill-lock.json' is not valid JSON -- the installer may mis-read it."
     )
     assert lock_warning.detail == "not_json"
+    malformed_yaml = expected_report.findings[1]
+    assert malformed_yaml.detail == "malformed_yaml"
+    assert malformed_yaml.suggestion is None
+    missing_description = expected_report.findings[2]
+    assert missing_description.detail == "missing_description"
+    assert missing_description.suggestion == (
+        "Add or fill in the description: field in the skill document's YAML header."
+    )
 
     async def _run() -> None:
         app = SkillLensApp(home=mock_home, cwd=mock_home)
@@ -220,6 +230,14 @@ def test_real_captured_findings_keep_model_order_and_cli_json(mock_home: Path) -
             assert screen.query_one("#doctor-summary", Static).content.plain == doctor_summary(
                 expected_report
             )
+            detail = screen.query_one("#doctor-detail", Static).content.plain
+            assert "Suggestion: (none)" in detail
+            table.move_cursor(row=2, column=0, animate=False)
+            await pilot.pause()
+            detail = screen.query_one("#doctor-detail", Static).content.plain
+            assert missing_description.suggestion in detail
+            table.move_cursor(row=0, column=0, animate=False)
+            await pilot.pause()
             await pilot.press("J")
             view = screen.query_one("#doctor-json", JsonView)
             assert view.document == expected_document
@@ -251,6 +269,7 @@ def test_doctor_shows_literal_fields_and_full_detail_at_both_widths(
             message="[red]message[/red] " + "m" * 140,
             path="[green]literal/path[/green] " + "p" * 140,
             detail=long_text,
+            suggestion="[blue]literal[/blue] suggestion",
             rule_id="[rule]literal[/rule]",
             evidence=Evidence.DOCUMENTED,
         ),
@@ -289,6 +308,7 @@ def test_doctor_shows_literal_fields_and_full_detail_at_both_widths(
             assert "Evidence: documented" in detail
             assert findings[0].detail is not None
             assert f"Detail: {findings[0].detail}" in detail
+            assert "Suggestion: [blue]literal[/blue] suggestion" in detail
             context = screen.query_one("#doctor-context", Static).content.plain
             assert "Home: [blue]context[/blue]" in context
             assert "Cwd: [yellow]working[/yellow]" in context
@@ -305,6 +325,7 @@ def test_doctor_shows_literal_fields_and_full_detail_at_both_widths(
             null_detail = screen.query_one("#doctor-detail", Static).content.plain
             assert "Path: (none)" in null_detail
             assert "Detail: (none)" in null_detail
+            assert "Suggestion: (none)" in null_detail
             await pilot.press("enter")
             assert screen.navigation_notice == "This finding has no path to select in Home."
             await pilot.press("down")
@@ -347,6 +368,7 @@ def test_doctor_shows_literal_fields_and_full_detail_at_both_widths(
                 "evidence",
                 "path",
                 "detail",
+                "suggestion",
             }
             assert screen.query_one("#doctor-body").display is False
             cursor_before = table.cursor_row

@@ -90,7 +90,25 @@ def test_doctor_round_trip() -> None:
         rule_id="symlink_integrity",
         evidence=Evidence.EMPIRICAL,
         path="/home/.claude/skills/x",
+        suggestion="Inspect the link target.",
     )
+    assert DoctorFinding.from_dict(finding.to_dict()) == finding
+
+
+def test_doctor_finding_without_suggestion_loads_as_null() -> None:
+    """Older captured payloads predate the advisory field: absent means null."""
+    legacy = {
+        "code": "dangling_symlink",
+        "severity": "error",
+        "message": "Broken link",
+        "rule_id": "symlink_integrity",
+        "evidence": "empirical",
+        "path": "/home/.claude/skills/x",
+        "detail": "dangling_symlink",
+    }
+    finding = DoctorFinding.from_dict(legacy)
+    assert finding.suggestion is None
+    assert finding.to_dict()["suggestion"] is None
     assert DoctorFinding.from_dict(finding.to_dict()) == finding
 
 

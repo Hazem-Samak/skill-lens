@@ -232,7 +232,7 @@ Unified syntax diff between the differing variants that share one name.
 > side-by-side is a deferred enhancement. `Pygments` arrives transitively via Rich and is
 > **not** added to `pyproject.toml`.
 
-### 6. `skill-lens doctor [--json]`
+### 6. `skill-lens doctor [--json] [--suggest]`
 Performs hygiene and ecosystem health diagnostics:
 - ❌ Dangling symlinks and symlink cycles.
 - ❌ Malformed frontmatter (invalid YAML or missing required `description`).
@@ -240,6 +240,19 @@ Performs hygiene and ecosystem health diagnostics:
 - ⚠️ TCC permission-blocked search roots.
 - ⚠️ Traversal hazards (e.g. `node_modules/**/SKILL.md`).
 - ℹ️ Symlink farm health and installer lockfile (`~/.agents/.skill-lock.json`) status.
+
+- **Advisory suggestions.** Every finding carries a nullable `suggestion`:
+  `null` unless the check's own evidence supports a safe next step. Doctor
+  populates it only for a missing `description` field, invalid UTF-8 (save the
+  skill document as UTF-8), and the Codex context budget (shorten descriptions
+  to the same call-time threshold used by the finding). Broken links, loops,
+  permission problems, malformed YAML and a missing frontmatter fence carry
+  `null`. With `--suggest`, text output prints a literal `Suggestion: <text>`
+  under each finding with a tip, and `Suggestion: Manual inspection needed.`
+  under a null error or warning; a null informational finding adds no extra
+  line. `--json` always includes the field, and `--json --suggest` is
+  byte-identical to `--json`. Default text output is unchanged. Suggestions are
+  advice only: Doctor never edits a skill, runs a command or performs a repair.
 
 ### 7. `skill-lens search <query> [--agent <agent_id>] [--cwd <dir>] [--sandbox <dir>] [--json]`
 Answers "which of my skills can help with X?" over one discovery pass (no skill file is read again).
@@ -297,9 +310,12 @@ given — a pairwise compare section.
   `2026-11-19T14:20:00+00:00`.
 - **Sections (fixed order).** Metadata (timestamp, version, platform, home,
   cwd); detected agents; known agents and precedence; canonical library summary;
-  per-agent skill inventory; doctor findings (every field, engine order);
-  compare highlights (only with a pair). All displayed paths are home-collapsed
-  (`~`), and every interpolated value is escaped for Markdown.
+  per-agent skill inventory; doctor findings (Severity, Evidence, Rule, Code,
+  Message, Path and Detail columns, engine order); compare highlights (only with
+  a pair). `report --json` includes each finding's nullable `suggestion` through
+  the nested `doctor` payload; the Markdown table does not add a suggestion
+  column. All displayed paths are home-collapsed (`~`), and every interpolated
+  value is escaped for Markdown.
 - **Destination.** Without `--output` the document goes to stdout and the
   command exits `0` even when findings exist. `--output` writes exactly the same
   UTF-8 bytes, including one trailing newline, to one new file and refuses an

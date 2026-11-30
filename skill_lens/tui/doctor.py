@@ -140,6 +140,7 @@ def finding_detail_text(finding: DoctorFinding) -> str:
             f"Message: {finding.message}",
             f"Path: {finding.path if finding.path is not None else _NONE}",
             f"Detail: {finding.detail if finding.detail is not None else _NONE}",
+            f"Suggestion: {finding.suggestion if finding.suggestion is not None else _NONE}",
             f"Rule ID: {finding.rule_id}",
             f"Evidence: {finding.evidence.value}",
         )

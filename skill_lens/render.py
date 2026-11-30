@@ -323,11 +323,17 @@ _SEVERITY_MARK = {
 }
 
 
-def render_doctor(report: DoctorReport, console: Console | None = None) -> None:
+def render_doctor(
+    report: DoctorReport,
+    console: Console | None = None,
+    *,
+    suggest: bool = False,
+) -> None:
     """Render a doctor report: one line per finding, sorted by severity.
 
     Formatting only -- the model already sorted findings and phrased every
-    message; this chooses colours and marks.
+    message; this chooses colours and marks. ``suggest`` adds the advisory
+    hint from the finding, never a new diagnosis or a repair command.
     """
     console = console or Console()
     counts = report.counts_by_severity()
@@ -352,6 +358,13 @@ def render_doctor(report: DoctorReport, console: Console | None = None) -> None:
         location = f" [dim]{escape(finding.path)}[/dim]" if finding.path else ""
         detail = f" [dim]({escape(finding.detail)})[/dim]" if finding.detail else ""
         console.print(f"[{style}]{mark}[/] {escape(finding.message)}{location}{detail}")
+        if suggest:
+            hint = finding.suggestion
+            if hint is None:
+                if finding.severity is Severity.INFO:
+                    continue
+                hint = "Manual inspection needed."
+            console.print(f"[dim]Suggestion:[/dim] {escape(hint)}")
 
 
 def render_compare(report: CompareReport, console: Console | None = None) -> None:

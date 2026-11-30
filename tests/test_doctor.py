@@ -61,6 +61,31 @@ def test_a_symlink_cycle_is_an_error(mock_home: Path) -> None:
     assert finding.detail == ERR_SYMLINK_CYCLE
 
 
+def test_undecodable_skill_suggests_saving_as_utf8(mock_home: Path) -> None:
+    """Decode failure proves invalid UTF-8; no filename or source encoding is inferred."""
+    home = mock_home.resolve()
+    bad = home / ".claude" / "skills" / "bad_utf8"
+    bad.mkdir(parents=True)
+    (bad / "SKILL.md").write_bytes(b"\xff\xfe\x00\x00 undecodable bytes")
+    report = build_doctor_report(home, home)
+    finding = _finding(report, "undecodable_skill")
+    assert finding.suggestion == "Save the skill document as UTF-8."
+    assert "SKILL.md" not in finding.suggestion
+
+
+def test_broken_link_and_informational_findings_have_no_suggestion(mock_home: Path) -> None:
+    """A dangling link has no verified target, and info notes are not defects."""
+    home = mock_home.resolve()
+    link = home / ".claude" / "skills" / "ghost"
+    link.parent.mkdir(parents=True)
+    symlink(home / "nowhere", link)
+    report = build_doctor_report(home, home)
+    assert _finding(report, "dangling_symlink").suggestion is None
+    informational = _finding(report, "installer_lockfile")
+    assert informational.severity is Severity.INFO
+    assert informational.suggestion is None
+
+
 def test_a_blocked_skill_directory_is_reported(mock_home: Path) -> None:
     """The TCC scenario blocks one skill *directory* under a readable root."""
     build_scenario("tcc_permission_error", mock_home)
@@ -105,6 +130,31 @@ def test_malformed_frontmatter_is_reported_per_skill(mock_home: Path) -> None:
     assert all(f.rule_id == "doctor_frontmatter" for f in findings)
 
 
+def test_missing_description_suggestion_stays_on_that_reason(mock_home: Path) -> None:
+    """Only a missing ``description`` gets the field tip; invalid YAML does not."""
+    build_scenario("malformed_frontmatter", mock_home)
+    home = mock_home.resolve()
+    report = build_doctor_report(home, home)
+    by_detail = {
+        finding.detail: finding
+        for finding in report.findings
+        if finding.code == "malformed_frontmatter"
+    }
+    assert by_detail["missing_description"].suggestion == (
+        "Add or fill in the description: field in the skill document's YAML header."
+    )
+    assert by_detail["malformed_yaml"].suggestion is None
+
+
+def test_missing_frontmatter_does_not_get_the_missing_description_tip(mock_home: Path) -> None:
+    home = mock_home.resolve()
+    write_text(home / ".claude" / "skills" / "nofm" / "SKILL.md", "No frontmatter here.\n")
+    report = build_doctor_report(home, home)
+    finding = _finding(report, "malformed_frontmatter")
+    assert finding.detail == "missing_frontmatter"
+    assert finding.suggestion is None
+
+
 def test_a_valid_skill_raises_no_frontmatter_finding(mock_home: Path) -> None:
     home = mock_home.resolve()
     make_skill(home / ".claude" / "skills" / "good", "good", "Fine.")
@@ -132,6 +182,20 @@ def test_budget_warning_when_descriptions_overflow(mock_home: Path, monkeypatch)
     assert finding.evidence is Evidence.DOCUMENTED
     assert "3" in finding.message
     assert finding.detail.startswith("https://developers.openai.com/codex/skills")
+
+
+def test_budget_suggestion_reuses_the_exact_threshold(mock_home: Path, monkeypatch) -> None:
+    """The tip and the finding are formatted from one call-time threshold."""
+    home = mock_home.resolve()
+    _codex_skills(home, 3, "x" * 600)
+    monkeypatch.setattr(doctor_module, "CODEX_CONTEXT_BUDGET_CHARS", 1_500)
+    report = build_doctor_report(home, home)
+    finding = _finding(report, "codex_context_budget")
+    assert "~1,500" in finding.message
+    assert finding.suggestion == (
+        "Shorten Codex-reachable skill descriptions to a combined total of "
+        "1,500 characters or fewer."
+    )
 
 
 def test_budget_silent_when_under_the_limit(mock_home: Path) -> None:
@@ -297,6 +361,16 @@ def test_the_doctor_engine_imports_no_rich() -> None:
         elif isinstance(node, ast.ImportFrom) and node.module:
             imported.append(node.module)
     assert [name for name in imported if name.split(".")[0] == "rich"] == []
+
+
+def test_the_doctor_engine_passes_the_read_only_syntax_tree_guard() -> None:
+    """The existing TUI read-only visitor also covers the modified Doctor engine."""
+    from tests.test_tui_read_only import ReadOnlyASTVisitor
+
+    source_path = Path(doctor_module.__file__)
+    visitor = ReadOnlyASTVisitor(source_path)
+    visitor.visit(ast.parse(source_path.read_text(encoding="utf-8"), filename=str(source_path)))
+    assert visitor.violations == []
 
 
 def test_doctor_reports_home_relative_paths(mock_home: Path) -> None:

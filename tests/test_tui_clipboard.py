@@ -991,6 +991,7 @@ def test_doctor_copies_the_selected_finding_details(
         evidence=Evidence.EMPIRICAL,
         path="/mock/path",
         detail="Literal detail.",
+        suggestion="Copied suggestion.",
     )
     monkeypatch.setattr(app_module, "capture_session", _doctor_capture(finding))
 
@@ -1002,6 +1003,8 @@ def test_doctor_copies_the_selected_finding_details(
             await _until(pilot, lambda: isinstance(app.screen, DoctorScreen), "Doctor")
             doctor = app.screen
             expected = finding_detail_text(finding)
+            assert "Suggestion: Copied suggestion." in expected
+            assert doctor.query_one("#doctor-detail", Static).content.plain == expected
             writes = _spy_writes(app, monkeypatch)
             await pilot.press("y")
             await pilot.pause()
@@ -1009,6 +1012,42 @@ def test_doctor_copies_the_selected_finding_details(
             assert _decode_osc52(writes[0]) == expected
             assert app.clipboard == expected
             assert _notice(doctor) == "Copied finding details"
+            await pilot.press("q")
+
+    asyncio.run(_run())
+
+
+def test_doctor_copies_the_null_suggestion_placeholder(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    build_scenario("claude_personal_beats_project", mock_home)
+    finding = DoctorFinding(
+        code="clipboard_finding",
+        severity=Severity.WARNING,
+        message="A captured warning.",
+        rule_id="clipboard_rule",
+        evidence=Evidence.EMPIRICAL,
+        path="/mock/path",
+        detail="Literal detail.",
+    )
+    monkeypatch.setattr(app_module, "capture_session", _doctor_capture(finding))
+
+    async def _run() -> None:
+        app = SkillLensApp(home=mock_home, cwd=mock_home / "project")
+        async with app.run_test(size=(100, 30)) as pilot:
+            await _wait_ready(pilot, app)
+            await pilot.press("h")
+            await _until(pilot, lambda: isinstance(app.screen, DoctorScreen), "Doctor")
+            doctor = app.screen
+            expected = finding_detail_text(finding)
+            assert "Suggestion: (none)" in expected
+            assert doctor.query_one("#doctor-detail", Static).content.plain == expected
+            writes = _spy_writes(app, monkeypatch)
+            await pilot.press("y")
+            await pilot.pause()
+            assert len(writes) == 1
+            assert _decode_osc52(writes[0]) == expected
+            assert app.clipboard == expected
             await pilot.press("q")
 
     asyncio.run(_run())

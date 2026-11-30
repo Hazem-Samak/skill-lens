@@ -175,3 +175,33 @@ existing budget at call time, and keep the renderer literal. The detail
 formatter can place the new line after Detail. The Markdown column list
 already decides where suggestions appear. The two rounds used four planning
 review tasks.
+
+## Implementation and review record
+
+- OpenCode implemented the frozen plan on the feature branch using the
+  requested Token Router DeepSeek V4.1 Flash 1017 Free route at max. T3
+  confirmed the configured model, variant, Full access, and default
+  interaction mode. The upstream identity and effort were unverified.
+  The River fallback was unused.
+- Grok passed the standards review and MiniMax passed the behavior and tests
+  review with zero blockers. Both confirmed the diff SHA-256
+  `d81dbcaaa7bb83e4259821d1b8549c49fbe3600fe6d710f384fbc591c0d24496`.
+  Both were configured as named. T3 had no upstream identity readback.
+  The coordinator verified matching worktree fingerprints before and after
+  review and updated the CLI help text to mention manual inspection notices.
+- The coordinator independently verified 1,599 tests passed, one test
+  skipped on a case-insensitive filesystem, and 90.55% coverage on the
+  reviewed worktree. Mypy checked 54 source files, and both Ruff gates passed.
+  Doctor worked with Textual imports blocked on a synthetic home.
+- The implementer reported nine detected mutations. MiniMax independently
+  detected 12 mutations in temporary copies, including missing or hardcoded
+  advice, JSON serialization and legacy parsing regressions, a disconnected
+  CLI flag, changed null text, missing TUI detail, and a write in the engine.
+  The changelog suggestion was outside the frozen scope. The renderer's
+  loop suggestion addressed a possible future edit, so the reviewed code
+  was retained.
+- Seven tasks launched against the initial estimate of five. Two additional
+  planning reviews confirmed the first-round corrections. All seven tasks
+  completed with no pending child runs. The span from first planning dispatch
+  to final independent report was about 2 hours 22 minutes. Provider token
+  counts were unavailable.
