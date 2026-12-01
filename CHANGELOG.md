@@ -11,13 +11,15 @@ all clean. Earlier unreleased work (including Stage H) records local-only
 verification. The later CI repair was verified on all nine GitHub jobs; the
 dated evidence below distinguishes those results from the historical records.
 
-`[0.2.1]` below is the **current published release**: PyPI `skill-lens-cli`
-0.2.1 (with the optional `[tui]` extra), tagged `v0.2.1`, released 2026-11-15.
-`[0.2.0]` was published 2026-11-05.
-
 ---
 
 ## [Unreleased]
+
+## [0.3.0] — 2026-12-01
+
+Find skills by their text, export a diagnostic report, and get suggested next
+steps from Doctor. The optional full-screen interface adds clipboard copy and
+searches skill text from Home.
 
 ### Added
 
@@ -72,6 +74,10 @@ dated evidence below distinguishes those results from the historical records.
   through the existing OSC 52 clipboard path, without re-running discovery and
   without the Compare screen's selected pair. No new dependency; no change to
   any existing command, JSON shape or exit code.
+
+[0.3.0]: https://github.com/Hazem-Samak/skill-lens/releases/tag/v0.3.0
+
+---
 
 ## [0.2.1] — 2026-11-15
 

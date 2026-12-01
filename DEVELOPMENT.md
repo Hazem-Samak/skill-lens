@@ -10,8 +10,11 @@ readable for people who only want to install the tool.
 
 ## Build record
 
-`skill-lens-cli` 0.2.1 is **published** (PyPI, tag `v0.2.1`); Phases 0–7 are
-complete and reviewed, and development continues from here. The specification lives in
+Version 0.3.0 brings the command count to eight with `search` and `report` and
+includes Doctor suggestions, TUI clipboard copy, and TUI Home text search.
+The [0.3.0 release](https://github.com/Hazem-Samak/skill-lens/releases/tag/v0.3.0)
+records the public release. The original Phases 0–7 are complete and reviewed.
+The specification lives in
 [`SKILL_LENS_SPECIFICATION.md`](https://github.com/Hazem-Samak/skill-lens/blob/main/SKILL_LENS_SPECIFICATION.md)
 and the build proceeds by phase:
 

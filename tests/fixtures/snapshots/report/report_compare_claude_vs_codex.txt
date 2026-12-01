@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Generated (UTC) | 2026-11-19T14:20:00+00:00 |
-| Skill Lens version | 0.2.1 |
+| Skill Lens version | 0.3.0 |
 | Platform | TestPlatform-1.0 |
 | Home | ~ |
 | Cwd | ~ |

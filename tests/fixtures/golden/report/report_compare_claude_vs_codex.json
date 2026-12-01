@@ -167,7 +167,7 @@
   "meta": {
     "generated_at": "2026-11-19T14:20:00+00:00",
     "platform": "TestPlatform-1.0",
-    "skill_lens_version": "0.2.1"
+    "skill_lens_version": "0.3.0"
   },
   "scan": {
     "cwd": ".",

@@ -280,7 +280,7 @@ def test_report_markdown_snapshot_on_the_farm(mock_home: Path, update_snapshots:
     rendered = _check_markdown("report/report_farm", text, home, update_snapshots)
     assert "## Compare highlights" not in rendered
     assert "Plugin" in rendered
-    assert "0.2.1" in rendered or __version__ in rendered
+    assert f"| Skill Lens version | {__version__} |" in rendered
 
 
 def test_report_markdown_snapshot_with_compare(mock_home: Path, update_snapshots: bool) -> None:
