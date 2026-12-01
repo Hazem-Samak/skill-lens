@@ -5,7 +5,7 @@
 Find the skills your AI coding agents can see, which copy each agent uses, and
 why. Skill Lens checks local `SKILL.md` files offline and leaves them untouched.
 
-![Skill Lens 0.3.0 shows the skill inventory, filters by skill text, and displays a Doctor suggestion.](https://raw.githubusercontent.com/Hazem-Samak/skill-lens/main/docs/assets/skill-lens-0.3.0.gif)
+![Skill Lens 0.3.0 browses the skill inventory and compares agents in the terminal.](https://raw.githubusercontent.com/Hazem-Samak/skill-lens/main/docs/assets/skill-lens-0.3.0.gif)
 
 ## Quick start
 
@@ -46,6 +46,11 @@ clipboard can stay unchanged.
 
 The optional full-screen interface opens when the extra is installed and both
 streams are interactive. Use `skill-lens --plain` for command help.
+
+[Home inventory](https://raw.githubusercontent.com/Hazem-Samak/skill-lens/main/docs/assets/shot_home.png) ·
+[Agent picker](https://raw.githubusercontent.com/Hazem-Samak/skill-lens/main/docs/assets/shot_compare_picker_ready.png) ·
+[Claude Code vs. Pi Agent](https://raw.githubusercontent.com/Hazem-Samak/skill-lens/main/docs/assets/shot_compare_claude_vs_pi.png) ·
+[Claude Code vs. Grok CLI](https://raw.githubusercontent.com/Hazem-Samak/skill-lens/main/docs/assets/shot_compare_claude_vs_grok.png)
 
 ## Commands
 
