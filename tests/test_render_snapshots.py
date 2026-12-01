@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -30,7 +31,8 @@ from skill_lens.core.doctor import build_doctor_report
 from skill_lens.core.resolver import resolve_skill
 from skill_lens.core.scanner import build_scan_report
 from skill_lens.core.search import build_search_report
-from skill_lens.models.enums import Evidence
+from skill_lens.models.doctor import DoctorFinding, DoctorReport
+from skill_lens.models.enums import Evidence, Severity
 from skill_lens.registry.loader import AgentDefinition, load_registry
 from skill_lens.render import (
     render_agents,
@@ -320,6 +322,49 @@ def test_doctor_snapshot_findings(mock_home: Path, update_snapshots: bool) -> No
         lambda: _render(render_doctor, build_doctor_report(home, home)),
         home,
     )
+
+
+def test_doctor_suggestions_are_literal_ordered_and_opt_in(mock_home: Path) -> None:
+    """``--suggest`` adds only the model's tip, in place and never as markup."""
+    home = mock_home.resolve()
+    findings = (
+        DoctorFinding(
+            code="aaa_tip",
+            severity=Severity.ERROR,
+            message="First finding",
+            rule_id="doctor_test",
+            evidence=Evidence.EMPIRICAL,
+            suggestion="Use [bold]literal[/bold] text.",
+        ),
+        DoctorFinding(
+            code="bbb_manual",
+            severity=Severity.WARNING,
+            message="Second finding",
+            rule_id="doctor_test",
+            evidence=Evidence.EMPIRICAL,
+        ),
+        DoctorFinding(
+            code="ccc_info",
+            severity=Severity.INFO,
+            message="Third finding",
+            rule_id="doctor_test",
+            evidence=Evidence.EMPIRICAL,
+        ),
+    )
+    report = DoctorReport(home="~", cwd="~", findings=findings)
+    default = _render(render_doctor, report)
+    assert "Suggestion:" not in default
+
+    suggested = _render(partial(render_doctor, suggest=True), report)
+    assert suggested.count("Suggestion:") == 2
+    lines = suggested.splitlines()
+    tip_line = next(index for index, line in enumerate(lines) if "First finding" in line)
+    assert lines[tip_line + 1] == "Suggestion: Use [bold]literal[/bold] text."
+    warning_line = next(index for index, line in enumerate(lines) if "Second finding" in line)
+    assert lines[warning_line + 1] == "Suggestion: Manual inspection needed."
+    info_line = next(index for index, line in enumerate(lines) if "Third finding" in line)
+    assert info_line == len(lines) - 1
+    assert str(home) not in suggested
 
 
 def test_doctor_snapshot_escapes_skill_text(mock_home: Path, update_snapshots: bool) -> None:

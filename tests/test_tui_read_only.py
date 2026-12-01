@@ -28,6 +28,7 @@ from typing import Any
 
 import pytest
 from textual.pilot import Pilot
+from textual.widgets import Static
 
 import skill_lens.tui as tui
 import skill_lens.tui.app as app_module
@@ -848,6 +849,7 @@ def test_synthetic_target_preservation_across_lifecycle(
                 evidence=Evidence.EMPIRICAL,
                 path=entry.entrypoint_path,
                 detail="preservation fixture",
+                suggestion="Use the captured target.",
             ),
             DoctorFinding(
                 code="unmatched_target",
@@ -923,6 +925,12 @@ def test_synthetic_target_preservation_across_lifecycle(
         await wait_for(lambda: isinstance(app.screen, DoctorScreen), "Doctor screen")
         doctor = app.screen
         assert isinstance(doctor, DoctorScreen)
+        assert doctor.selected_finding is not None
+        assert doctor.selected_finding.suggestion == "Use the captured target."
+        assert (
+            "Suggestion: Use the captured target."
+            in doctor.query_one("#doctor-detail", Static).content.plain
+        )
         await pilot.press("y")
         await pilot.pause()
         await pilot.press("J")
@@ -931,6 +939,9 @@ def test_synthetic_target_preservation_across_lifecycle(
                 doctor.json_mode and doctor.query_one("#doctor-json", JsonView).document is not None
             ),
             "Doctor JSON document",
+        )
+        assert "Use the captured target." in (
+            doctor.query_one("#doctor-json", JsonView).document or ""
         )
         await pilot.press("y")
         await pilot.pause()

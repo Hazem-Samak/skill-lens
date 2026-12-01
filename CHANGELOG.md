@@ -21,6 +21,20 @@ dated evidence below distinguishes those results from the historical records.
 
 ### Added
 
+- **`skill-lens doctor --suggest` (issue #5).** Doctor can now print one
+  advisory hint under each finding whose own evidence supports a safe next
+  step: fill in a missing `description` field, save a skill document that is
+  not valid UTF-8 as UTF-8, or shorten Codex-reachable skill descriptions to
+  the reported character budget. Errors and warnings without a verified fix
+  show `Suggestion: Manual inspection needed.`; a null informational finding
+  adds no line. Every finding in `doctor --json`, and in the report's nested
+  `doctor` payload, carries a nullable `suggestion` whether or not the flag is
+  passed, and `--suggest` leaves `--json` output byte-identical. Default text
+  output, exit codes, the `report` Markdown columns and the read-only
+  guarantee are unchanged: suggestions are printed advice, never a command and
+  never a repair. The TUI Doctor detail pane shows the captured hint, or
+  `(none)` when there is none, alongside the other report fields. No new
+  dependency; no new finding type.
 - **`skill-lens search <words>` (issue #7).** Finds skills by name (folder
   name or frontmatter `name`), description and `SKILL.md` body text,
   case-insensitively, ranked name > description > body, with a one-line

@@ -101,6 +101,16 @@ message. Search only reads local files.
 Every command accepts `--json`. `doctor` and `scan` also accept `--fail-on` to
 gate a pipeline — see [Exit codes and CI use](https://github.com/Hazem-Samak/skill-lens/blob/main/README.md#exit-codes-and-ci-use).
 
+`skill-lens doctor --suggest` adds a short advisory hint under findings whose
+own evidence supports one: fill a missing `description` field, save an
+undecodable skill document as UTF-8, or shorten Codex-reachable descriptions to
+the reported character budget. A finding without a verified fix shows
+`Suggestion: Manual inspection needed.` when it is an error or warning; a null
+informational finding adds no line. Suggestions are advice only: Skill Lens
+never edits, repairs or runs commands. Every finding in `doctor --json` — and in
+the report's nested `doctor` payload — carries a `suggestion` string or `null`,
+whether or not `--suggest` was passed.
+
 ### Diagnostic report
 
 `skill-lens report` combines the detected agents, the known-agent precedence
@@ -129,6 +139,10 @@ skill-lens report --output diagnostics.md          # write a new file instead
 - **Counts are derived.** `counts_by_relation` and `counts_by_severity` are
   views over the nested payloads, exactly as in `compare --json` and
   `doctor --json`; the report does not serialize a second copy of them.
+- **Doctor suggestions stay nested.** `report --json` includes each finding's
+  nullable `suggestion` inside the `doctor` payload. The Markdown Doctor table
+  keeps its existing seven columns (Severity, Evidence, Rule, Code, Message,
+  Path, Detail) and does not add a suggestion column.
 - **`--output` is exact.** The file receives the same UTF-8 bytes as stdout,
   including the single trailing newline, and stdout stays empty. An existing
   file, a directory, or a missing parent directory is refused with exit `2`;

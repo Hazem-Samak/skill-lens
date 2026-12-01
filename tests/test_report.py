@@ -32,7 +32,7 @@ from skill_lens.models.enums import CompareRelation, Evidence, Severity
 from skill_lens.models.report import ReportMeta, ReportModel
 from skill_lens.presentation.report import escape_markdown, markdown_text
 from skill_lens.registry.loader import AgentDefinition
-from tests.fixtures.builders import make_skill
+from tests.fixtures.builders import make_skill, write_skill
 from tests.fixtures.farm import build_acceptance_farm
 
 runner = CliRunner()
@@ -686,9 +686,12 @@ def test_nested_payloads_are_byte_identical_to_command_json(mock_home: Path) -> 
     agents = runner.invoke(app, ["agents", "--json"])
     scan = runner.invoke(app, ["scan", "--sandbox", str(home), "--json"])
     doctor = runner.invoke(app, ["doctor", "--sandbox", str(home), "--json"])
+    doctor_suggest = runner.invoke(app, ["doctor", "--sandbox", str(home), "--json", "--suggest"])
     assert dumps(payload["agents"]) == dumps(json.loads(agents.stdout))
     assert dumps(payload["scan"]) == dumps(json.loads(scan.stdout))
     assert dumps(payload["doctor"]) == dumps(json.loads(doctor.stdout))
+    assert doctor_suggest.stdout == doctor.stdout
+    assert all("suggestion" in finding for finding in payload["doctor"]["findings"])
     assert payload["compare"] is None
 
     paired = runner.invoke(
@@ -718,6 +721,31 @@ def test_nested_payloads_are_byte_identical_to_command_json(mock_home: Path) -> 
         ],
     )
     assert dumps(json.loads(paired.stdout)["compare"]) == dumps(json.loads(compare.stdout))
+
+
+def test_nested_doctor_payload_carries_suggestions_and_markdown_keeps_columns(
+    mock_home: Path,
+) -> None:
+    """Report JSON reuses the Doctor model; Markdown keeps its seven columns."""
+    home = mock_home.resolve()
+    write_skill(
+        home / ".claude" / "skills" / "nodesc",
+        "---\nname: nodesc\n---\n# Body without a description.\n",
+    )
+    report = runner.invoke(app, ["report", "--sandbox", str(home), "--json"])
+    doctor = runner.invoke(app, ["doctor", "--sandbox", str(home), "--json", "--suggest"])
+    assert report.exit_code == doctor.exit_code == 0
+    payload = json.loads(report.stdout)
+    assert dumps(payload["doctor"]) == dumps(json.loads(doctor.stdout))
+    findings = payload["doctor"]["findings"]
+    assert all("suggestion" in finding for finding in findings)
+    assert "Add or fill in the description: field in the skill document's YAML header." in {
+        finding["suggestion"] for finding in findings
+    }
+
+    text = markdown_text(_fixed_model(home), paths.display)
+    assert "| Severity | Evidence | Rule | Code | Message | Path | Detail |" in text
+    assert "Suggestion" not in text
 
 
 # ---------------------------------------------------------------------------

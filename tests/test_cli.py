@@ -387,6 +387,70 @@ def test_doctor_rejects_an_outside_cwd(mock_home: Path, tmp_path: Path) -> None:
     assert "sandbox" in (result.stdout + result.stderr).lower()
 
 
+def test_doctor_suggest_text_and_json_are_advisory_and_read_only(mock_home: Path) -> None:
+    """The real CLI prints tips without changing JSON or touching synthetic targets."""
+    from tests.test_tui_read_only import _snapshot_tree_state
+
+    home = mock_home.resolve()
+    write_skill(
+        home / ".claude" / "skills" / "nodesc",
+        "---\nname: nodesc\n---\n# Body without a description.\n",
+    )
+    write_skill(
+        home / ".claude" / "skills" / "broken",
+        "---\nname: broken\ndescription: [\n---\nbody\n",
+    )
+    ghost = home / ".claude" / "skills" / "ghost"
+    ghost.parent.mkdir(parents=True, exist_ok=True)
+    ghost.symlink_to(home / "missing-target", target_is_directory=True)
+
+    shared = home / ".agents" / "skills" / "shared"
+    _make_skill(shared, "shared", "Shared library.")
+    alias = home / ".claude" / "skills" / "alias"
+    alias.symlink_to(shared, target_is_directory=True)
+    (shared / "SKILL.md").chmod(0o640)
+
+    before = _snapshot_tree_state(home)
+
+    text = runner.invoke(app, ["doctor", "--sandbox", str(home), "--suggest"])
+    assert text.exit_code == 0
+    assert text.stdout.count("Suggestion:") == 3
+    assert "Suggestion: Add or fill in the description:" in text.stdout
+    assert text.stdout.count("Suggestion: Manual inspection needed.") == 2
+    assert _snapshot_tree_state(home) == before
+
+    plain_json = runner.invoke(app, ["doctor", "--sandbox", str(home), "--json"])
+    suggest_json = runner.invoke(app, ["doctor", "--sandbox", str(home), "--json", "--suggest"])
+    assert plain_json.exit_code == suggest_json.exit_code == 0
+    assert plain_json.stdout == suggest_json.stdout
+    payload = json.loads(plain_json.stdout)
+    expected_keys = {
+        "code",
+        "severity",
+        "message",
+        "rule_id",
+        "evidence",
+        "path",
+        "detail",
+        "suggestion",
+    }
+    assert payload["findings"]
+    assert all(set(finding) == expected_keys for finding in payload["findings"])
+    suggestions = [finding["suggestion"] for finding in payload["findings"]]
+    assert (
+        "Add or fill in the description: field in the skill document's YAML header." in suggestions
+    )
+    assert None in suggestions
+    assert "Suggestion:" not in plain_json.stdout
+    assert _snapshot_tree_state(home) == before
+
+    failing = runner.invoke(
+        app, ["doctor", "--sandbox", str(home), "--suggest", "--fail-on", "error"]
+    )
+    assert failing.exit_code == 1
+    assert _snapshot_tree_state(home) == before
+
+
 # --- Phase 4: compare --------------------------------------------------------
 
 
