@@ -11,7 +11,7 @@ rule. (2) One new registry root for Codex on Windows, labelled `documented`
 from the vendor's source repository (D5). Nothing here releases, publishes, or
 bumps a version.
 
-Reference: pending
+Reference: da8320406c66b8b6fdf8a4d70301c24e2c3e45e5
 
 Risk and review: **High** (council §5). The work touches path resolution
 (`core/paths.py`), symlink handling, unreadable-directory handling, the test
