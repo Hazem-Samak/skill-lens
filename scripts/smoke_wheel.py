@@ -262,8 +262,9 @@ def _clean_env(
 
     On Windows the scratch home is also given through ``USERPROFILE`` (which
     Windows programs read instead of ``HOME``), ``APPDATA``, ``LOCALAPPDATA``,
-    ``TEMP`` and ``TMP`` point into it, and ``SystemRoot`` is passed through
-    because Windows programs need it. The real profile is never inherited.
+    ``TEMP`` and ``TMP`` point into it, ``SystemRoot`` is passed through
+    because Windows programs need it, and ``ProgramData`` so a Codex system
+    root resolves as it does for the user. The real profile is never inherited.
     """
     source = os.environ if environ is None else environ
     env = {
@@ -289,7 +290,7 @@ def _clean_env(
                 "TMP": str(temp_dir),
             }
         )
-        for key in ("SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "PATHEXT", "WINDIR"):
+        for key in ("SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "PATHEXT", "WINDIR", "PROGRAMDATA"):
             value = source.get(key)
             if value:
                 env[key] = value
@@ -616,7 +617,7 @@ def verify_tui_endpoint_install(
     )
     lines = prov_res.stdout.strip().splitlines()
     pkg_prov, tui_prov = lines[0], lines[1]
-    if str(venv_dir) not in pkg_prov or str(venv_dir) not in tui_prov:
+    if not is_inside(pkg_prov, venv_dir) or not is_inside(tui_prov, venv_dir):
         raise AssertionError(f"Expected installed wheel provenance inside {venv_dir}; got: {lines}")
 
     # 2. Assert Textual is present and retrieve version

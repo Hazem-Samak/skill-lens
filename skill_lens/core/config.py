@@ -212,7 +212,9 @@ def decode_codex_config_with_status(
     if len(data) == 0:
         return {}, [], "malformed"
     try:
-        text = data.decode("utf-8")
+        # "utf-8-sig": a file saved with a byte-order mark (common on Windows)
+        # is the same TOML, not a malformed one.
+        text = data.decode("utf-8-sig")
         parsed = tomllib.loads(text)
     except (UnicodeDecodeError, tomllib.TOMLDecodeError):
         return {}, [], "malformed"

@@ -41,6 +41,19 @@ TIMEOUT = 120
 # Variables that would make a broken program look correct.
 _ENCODING_OVERRIDES = ("PYTHONIOENCODING", "PYTHONUTF8", "PYTHONLEGACYWINDOWSSTDIO")
 
+# Variables that make Rich or Typer treat a pipe as a colour terminal. CI sets
+# some of them (Typer forces a terminal under GITHUB_ACTIONS), and colour codes
+# would then split words such as "--cwd". These tests are about encoding and
+# line ends of a pipe, so the child sees a plain pipe as a user's shell does.
+_TERMINAL_OVERRIDES = (
+    "GITHUB_ACTIONS",
+    "FORCE_COLOR",
+    "PY_COLORS",
+    "CLICOLOR_FORCE",
+    "TTY_COMPATIBLE",
+    "TTY_INTERACTIVE",
+)
+
 
 def _console_script() -> Path:
     scripts = Path(sys.executable).parent
@@ -61,7 +74,8 @@ def home(tmp_path: Path) -> Path:
 
 
 def _child_env(home: Path) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if k not in _ENCODING_OVERRIDES}
+    dropped = _ENCODING_OVERRIDES + _TERMINAL_OVERRIDES
+    env = {k: v for k, v in os.environ.items() if k not in dropped}
     env["HOME"] = str(home)
     if IS_WINDOWS:
         env["USERPROFILE"] = str(home)

@@ -1262,12 +1262,14 @@ def test_clean_env_keeps_windows_children_inside_the_scratch_home(tmp_path: Path
         "USERPROFILE": r"C:\Users\real",
         "APPDATA": r"C:\Users\real\AppData\Roaming",
         "PYTHONIOENCODING": "utf-8",
+        "PROGRAMDATA": "D:/Data",
     }
     env = smoke_wheel._clean_env(scratch, "win32", real)
     for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"):
         assert Path(env[key]).is_relative_to(scratch), key
     assert env["SYSTEMROOT"] == r"C:\Windows"
     assert "PYTHONIOENCODING" not in env
+    assert env["PROGRAMDATA"] == "D:/Data"
     posix = smoke_wheel._clean_env(scratch, "linux", real)
     assert set(posix) == {
         "PATH",

@@ -25,7 +25,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from typer.testing import CliRunner
 
 from skill_lens.cli import app
 from skill_lens.core import discovery as discovery_module
@@ -45,8 +44,9 @@ from tests.fixtures.oshelpers import (
     set_test_home,
     toml_text,
 )
+from tests.fixtures.plain_runner import PlainRunner
 
-runner = CliRunner()
+runner = PlainRunner()
 windows_only = pytest.mark.skipif(not IS_WINDOWS, reason="a Windows-only fact")
 
 
@@ -455,3 +455,19 @@ def test_system_root_is_scanned_live_only_and_built_unpatched(
     set_test_home(monkeypatch, home)
     assert directories_for_root(home, home, system, None) == [(fake, False)]
     assert asked == [system.path]
+
+
+# --- Codex config.toml saved with a byte-order mark ---------------------------------------
+
+
+def test_codex_config_with_a_bom_is_read_like_one_without() -> None:
+    from skill_lens.core.config import decode_codex_config_with_status
+
+    toml = b'[[skills.config]]\npath = "/x/SKILL.md"\nenabled = false\n'
+    plain = decode_codex_config_with_status(toml)
+    assert plain[2] is None
+    assert decode_codex_config_with_status(b"\xef\xbb\xbf" + toml) == plain
+    assert decode_codex_config_with_status(b"\xef\xbb\xbf" + toml.replace(b"\n", b"\r\n")) == (
+        plain
+    )
+    assert decode_codex_config_with_status(b"\xff\xfe")[2] == "malformed"

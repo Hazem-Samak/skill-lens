@@ -101,7 +101,8 @@ once per session and `herdr-app --skill` before window actions.
      or missing Textual prints help instead.
    - NO SQLite or databases in v1.
    - NO AI API calls or telemetry.
-   - Supported platforms: macOS, Linux and Windows (10 and 11). Windows support
+   - Supported platforms: macOS, Linux and Windows (Windows 10 and 11 are the
+     target; CI runs `windows-latest` on Python 3.11–3.14). Windows support
      must not change macOS/Linux output, exit codes or JSON, and must not add a
      dependency (no `pywin32`, no `colorama`). WSL counts as Linux.
 6. **Provenance Over Hallucination:**
@@ -155,6 +156,7 @@ skill_lens/
 │   ├── system.py           # Phase 4: TCC-resilient live discovery adapter
 │   ├── exitcodes.py        # Phase 6: exit-code contract + --fail-on policy (pure; no Typer/Rich)
 │   ├── cancellation.py     # Cancellation exception and checkpoint helper (Assignment C3)
+│   ├── oscompat.py         # Platform helpers: links and junctions, home, consoles, system roots
 │   ├── snapshot_models.py  # Captured input and session dataclasses (Assignment C2)
 │   └── snapshot.py         # Capture, validation and report services (Assignment C3)
 ├── presentation/           # Shared plain-text/heading parts (Assignment C4)

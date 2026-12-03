@@ -116,6 +116,11 @@ skill-lens doctor --fail-on error
   Windows PowerShell 5.1's own `>` changes what any program writes (it adds a
   byte-order mark and CRLF line ends). Use `--output` for a report file, or
   PowerShell 7.
+- **Piping in PowerShell.** PowerShell reads a program's output with its own
+  console encoding, so non-English text (for example Arabic) can come out
+  garbled when you pipe `skill-lens` into another command. Run
+  `[Console]::OutputEncoding = [Text.Encoding]::UTF8` first, or write to a
+  file with `report --output` and read that file.
 
 ## Project links
 

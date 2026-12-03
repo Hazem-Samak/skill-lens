@@ -589,3 +589,118 @@ Survivors: none.
   whenever they ran after it. It now patches the private `_file` slot. It
   did no harm in Phase 1 only because no test file that runs later used the
   shared console; the new `test_windows_behaviour.py` does.
+
+### Final correction round (2026-12-03)
+
+Both final critics reported. Critic A passed; critic B found one blocker. Both
+were fixed in one commit on top of the branch, with these changes:
+
+- **B1 (blocker).** Two new tests matched Typer's error text while CI forced
+  colour: under `GITHUB_ACTIONS` Typer treats any output as a terminal and
+  splits `--cwd` with colour codes. The fixes:
+  - The in-process runner now strips colour codes. It is one shared
+    `tests/fixtures/plain_runner.py`, also used by `test_cli.py` and
+    `test_tui_routing.py` instead of their two copies.
+  - The child processes in `test_output_bytes.py` no longer inherit the
+    colour-forcing variables.
+  - The whole suite was run once with `GITHUB_ACTIONS=true CI=true`.
+- **Wording (S2, S3).** The docs no longer state as measured fact that
+  Skill Lens runs on Windows 10 and 11. They now say:
+  - Windows 10 and 11 are the target;
+  - CI runs `windows-latest` with Python 3.11–3.14;
+  - the hand check was on Windows 11 with Python 3.13.
+- **Doctor wording (S7).** On Windows, an unreadable root is explained as
+  "access is denied (permissions)". The macOS/Linux text is unchanged.
+- **Codex config with a byte-order mark (S10).** A Codex `config.toml` saved
+  with a byte-order mark is now read as UTF-8 instead of being called
+  malformed. This applies on every platform.
+- **Smoke script (S5).** `scripts/smoke_wheel.py`:
+  - uses the spelling-tolerant `is_inside()` for both provenance checks;
+  - passes `ProgramData` through to its child processes.
+- **Flaky timer test.** `test_tui_clipboard.py::test_notice_timer_is_replaced_and_expires`
+  failed once in a full local run: its 0.4 s timer had margins of tens of
+  milliseconds. It now uses a 2 s notice and places each check by the clock.
+  It still fails if the first timer is not stopped.
+
+### Deviations from the frozen text, recorded here
+
+- **D8 deny entry.** The plan says `(OI)(CI)(R)`; the helper uses
+  `(OI)(CI)(RD)`.
+  - Measured: `(R)` also denies SYNCHRONIZE and READ_CONTROL, so the owner can
+    no longer remove the entry. A probe folder was locked out and had to be
+    recovered by low-level means.
+  - `(RD)` ("list folder / read data") blocks listing and reading as
+    `chmod 000` does, and restores cleanly.
+  - `restore_read` is not recursive (no `/t`). Removing the entry from the
+    folder also removes the copies its children inherited (measured), and a
+    recursive `icacls` could follow a junction out of the test tree.
+- **Accepted Phase 1 deviations.** The coordinator accepted these:
+  - tree walks in the Pi and generic discovery walks also skip junctions;
+  - `paths.display` passes its own `~/...` output through on Windows;
+  - test builders write with `newline=""`;
+  - the packaging mock also covers the `pip` fallback;
+  - the TUI markup test name is `[x]y` on Windows;
+  - three skips that already existed were relabelled with D10 (b) reasons.
+
+### Windows-only lines and coverage off Windows (D10)
+
+Coverage must hold on each operating system separately. These lines run in
+real use only on Windows. Each is now also driven on every operating system,
+through its platform parameter or a patched helper:
+
+| Lines | How they run off Windows |
+|---|---|
+| `hasher.py` 84-86, 105 | `test_iter_files_records_a_pruned_link_it_cannot_resolve` patches the helpers |
+| `oscompat.py` 116-117 | `test_unresolvable_link_reason_maps_every_error` |
+| `oscompat.py` 131-134 | `test_prune_junctions_windows_branch_on_plain_folders` |
+| `paths.py` 135 | `test_display_passes_its_own_output_through_on_windows` |
+| `render.py` 67-69 | `test_make_console_windows_branch_on_every_platform` |
+| `oscompat.unreadable_cause` (Windows text) | `test_unreadable_cause_wording_per_platform` |
+
+No line is known to be unreachable off Windows, and no `# pragma: no cover`
+was added. The proof is the per-OS coverage figure in CI, which is still open
+(Acceptance 4).
+
+### Windows skip list (this PC: Windows 11, Python 3.13, no symlink right)
+
+27 skips, each with a D10 reason:
+
+- 23 × D10 (a): the test needs a file symlink and the account lacks the right
+  (`tests/fixtures/oshelpers.py`).
+- 4 × D10 (b): file names Windows cannot store:
+  - `|` in a folder name (`test_report.py`);
+  - ESC in a folder name and in a file name (`test_search.py`, ×2);
+  - two names that differ only by letter case (`test_session_snapshot.py`).
+
+### Acceptance status
+
+| # | Status |
+|---|---|
+| 1 | Met on Windows 11 / Python 3.13: four gates clean, coverage >= 90%, six Codex roots on every platform. |
+| 2 | Met: every skip has a D10 reason (list above). |
+| 3 | Met: no change under `tests/fixtures/snapshots/` or `tests/fixtures/golden/`. |
+| 4 | **Open**: CI green on ubuntu, macOS and Windows has not run yet. |
+| 5 | Met: see the mutation record above; no survivors. |
+| 6 | Met, by the coordinator (receipt below). |
+| 7 | **Open** as a CI result. The coordinator's local smoke lanes passed (receipt below). |
+
+**Acceptance 6 receipt (coordinator, manual, Windows 11, Python 3.13).**
+
+- The sandbox held: a junction farm; a broken junction; a junction loop and an
+  outside junction inside a skill (not descended); a CRLF skill; Arabic text;
+  an ACL-denied folder; and a divergent duplicate.
+- Every command was run over it, and every one passed.
+- Piped output was UTF-8 with no `\r`.
+- `--cwd` on another drive gave a clean exit 2.
+- The full-screen app opened in a real console and listed 9 skills.
+- The smoke lanes archive, base, min, latest and tui all passed with
+  uv-managed CPython 3.13.18.
+
+### Roster and process notes
+
+- The `Reference:` line at the top of this plan was filled in by commit
+  `9d0a4f5` itself ("record plan ... frozen reference"). That change is the
+  only edit above the freeze line after `da83204`.
+- The coordinator is now Opus 5.5: the user switched the session model. The
+  critics were Fable 5.2 at high effort. The implementer was Opus 5.5 at
+  medium effort.

@@ -17,9 +17,10 @@ dated evidence below distinguishes those results from the historical records.
 
 ### Added
 
-- **Native Windows support.** Skill Lens now runs on Windows 10 and 11 with
-  Python 3.11–3.14, and CI tests it there. macOS and Linux output, exit codes
-  and JSON are unchanged.
+- **Native Windows support.** Skill Lens now supports Windows; Windows 10 and
+  11 are the target. CI runs the tests on `windows-latest` with Python
+  3.11–3.14, and the change was checked by hand on Windows 11 with Python
+  3.13. macOS and Linux output, exit codes and JSON are unchanged.
   - The home folder is `%USERPROFILE%` (then `HOME`). A leading `~` in
     `--cwd` and `--sandbox` means the same folder.
   - Paths under home are shown as `~/a/b` with forward slashes, as on

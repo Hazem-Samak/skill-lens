@@ -20,7 +20,7 @@ from skill_lens.core import paths
 from skill_lens.core.config import is_loadable_for_agent
 from skill_lens.core.discovery import DiscoveredEntry, DiscoveryIndex, discover
 from skill_lens.core.health import classify_entry_health
-from skill_lens.core.oscompat import is_link
+from skill_lens.core.oscompat import is_link, unreadable_cause
 from skill_lens.core.system import (
     ERR_MISSING_FILE,
     ERR_NOT_JSON,
@@ -354,8 +354,8 @@ def _unreadable_findings(index: DiscoveryIndex) -> list[DoctorFinding]:
                 severity=Severity.WARNING,
                 message=(
                     f"{root.agent_id}'s search path '{paths.display(root.path)}' "
-                    "exists but cannot be read (macOS privacy protection or file "
-                    "permissions) -- skills there are invisible to Skill Lens."
+                    f"exists but cannot be read ({unreadable_cause()}) "
+                    "-- skills there are invisible to Skill Lens."
                 ),
                 rule_id="doctor_tcc",
                 evidence=Evidence.EMPIRICAL,

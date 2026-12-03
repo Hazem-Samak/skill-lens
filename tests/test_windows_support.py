@@ -595,3 +595,117 @@ def test_deny_read_on_a_file(tmp_path: Path) -> None:
     finally:
         restore_read(target, 0o644)
     assert target.read_text(encoding="utf-8") == "x"
+
+
+# --- D10: the Windows-only lines, run on every operating system -----------------------------
+#
+# Coverage must hold on each operating system separately, so the branches only
+# Windows reaches in real use are driven here through their platform parameter
+# or a patched helper.
+
+
+def test_unresolvable_link_reason_maps_every_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    def raising(error: OSError) -> object:
+        def fake_stat(path: object) -> object:
+            raise error
+
+        return fake_stat
+
+    for error, reason in (
+        (PermissionError(13, "denied"), "denied"),
+        (FileNotFoundError(2, "gone"), "disappeared"),
+        (OSError(1921, "cannot be resolved"), "io"),
+    ):
+        monkeypatch.setattr(oscompat.os, "stat", raising(error))
+        assert oscompat.unresolvable_link_reason("x") == reason
+
+
+def test_prune_junctions_windows_branch_on_plain_folders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "plain").mkdir()
+    (tmp_path / "junction").mkdir()
+    names = ["plain", "junction"]
+    assert oscompat.prune_junctions(tmp_path, names, "win32") == []
+    assert names == ["plain", "junction"]
+    monkeypatch.setattr(
+        oscompat, "is_junction", lambda path, platform: Path(path).name == "junction"
+    )
+    assert oscompat.prune_junctions(tmp_path, names, "win32") == ["junction"]
+    assert names == ["plain"]
+
+
+def test_iter_files_records_a_pruned_link_it_cannot_resolve(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from skill_lens.core import hasher
+
+    skill = _skill_with_asset(tmp_path)
+    (skill / "live").mkdir()
+    (skill / "live" / "inside.txt").write_text("hidden\n", encoding="utf-8")
+    (skill / "broken").mkdir()
+
+    def fake_prune(dirpath: object, dirnames: list[str]) -> list[str]:
+        removed = [name for name in dirnames if name in ("live", "broken")]
+        dirnames[:] = [name for name in dirnames if name not in removed]
+        return removed
+
+    monkeypatch.setattr(hasher, "prune_junctions", fake_prune)
+    monkeypatch.setattr(
+        hasher,
+        "unresolvable_link_reason",
+        lambda path: "disappeared" if Path(path).name == "broken" else None,
+    )
+    with pytest.raises(IncompleteTreeError) as info:
+        iter_files(skill)
+    assert info.value.reason == "disappeared"
+    assert info.value.path == skill / "broken"
+
+    monkeypatch.setattr(hasher, "unresolvable_link_reason", lambda path: None)
+    files = iter_files(skill)
+    assert Path("live/inside.txt") not in files  # a live link is not descended
+    assert Path("assets/a.txt") in files
+
+
+def test_display_passes_its_own_output_through_on_windows(
+    sandbox: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        paths, "is_display_form", lambda path: oscompat.is_display_form(path, "win32")
+    )
+    assert paths.display("~/a/b") == "~/a/b"
+    assert paths.display("~") == "~"
+
+
+def test_make_console_windows_branch_on_every_platform(monkeypatch: pytest.MonkeyPatch) -> None:
+    import skill_lens.render as render
+
+    monkeypatch.setattr(render, "needs_modern_windows_console", lambda stream: True)
+    assert render.make_console().legacy_windows is False
+    stderr_console = render.make_console(stderr=True)
+    assert stderr_console.legacy_windows is False
+    assert stderr_console.stderr is True
+
+
+def test_unreadable_cause_wording_per_platform() -> None:
+    """macOS/Linux keep Doctor's old words; Windows names an access denial."""
+    mac_text = "macOS privacy protection or file permissions"
+    assert oscompat.unreadable_cause("darwin") == mac_text
+    assert oscompat.unreadable_cause("linux") == mac_text
+    assert oscompat.unreadable_cause("win32") == "access is denied (permissions)"
+
+
+def test_unreadable_root_finding_uses_the_platform_wording(mock_home: Path) -> None:
+    from skill_lens.core.doctor import build_doctor_report
+
+    blocked = mock_home / ".claude" / "skills"
+    make_skill(blocked / "x", "x", "X.")
+    deny_read(blocked)
+    try:
+        report = build_doctor_report(mock_home, mock_home)
+    finally:
+        restore_read(blocked)
+    findings = [f for f in report.findings if f.code == "unreadable_root"]
+    assert findings  # one per agent that reads the folder
+    expected = f"cannot be read ({oscompat.unreadable_cause()}) -- skills there"
+    assert all(expected in finding.message for finding in findings)

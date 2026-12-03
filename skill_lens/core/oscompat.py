@@ -200,6 +200,18 @@ def is_display_form(path: object, platform: str = sys.platform) -> bool:
     return path == "~" or path.startswith("~/")
 
 
+def unreadable_cause(platform: str = sys.platform) -> str:
+    """Why the operating system may refuse to list a folder, in plain words.
+
+    macOS/Linux keep the text Doctor has always printed. Windows has no
+    privacy protection of that kind: a refusal there is an access-control
+    (permissions) denial.
+    """
+    if platform == "win32":
+        return "access is denied (permissions)"
+    return "macOS privacy protection or file permissions"
+
+
 # --- System roots ----------------------------------------------------------------
 
 
@@ -294,6 +306,7 @@ __all__ = [
     "root_applies_to_platform",
     "strip_extended_prefix",
     "system_root_folder",
+    "unreadable_cause",
     "unresolvable_link_reason",
     "walk",
 ]

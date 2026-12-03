@@ -1405,7 +1405,7 @@ def test_home_refresh_three_wins_over_stale_two_rows(
 
                 release_gen2.set()
                 await _wait_until(
-                    pilot, lambda: not app.workers._workers, "late generation 2 worker done"
+                    pilot, lambda: len(app.workers) == 0, "late generation 2 worker done"
                 )
                 await pilot.pause(0.2)
 

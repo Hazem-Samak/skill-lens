@@ -817,7 +817,7 @@ def test_real_worker_report_request2_before_request1_and_stale_rejection(
 
             # Unblock request 1
             barrier_rep1.set()
-            await _wait_until(pilot, lambda: not app.workers._workers, "request 1 worker done")
+            await _wait_until(pilot, lambda: len(app.workers) == 0, "request 1 worker done")
             await pilot.pause()
 
             # Request 1 late result rejected: not in cache!
@@ -896,7 +896,7 @@ def test_real_worker_selection_change_invalidates_in_flight_report(
                         break
                     await pilot.pause(0.02)
                 assert worker_finished.is_set()
-                await _wait_until(pilot, lambda: not app.workers._workers, "late worker done")
+                await _wait_until(pilot, lambda: len(app.workers) == 0, "late worker done")
                 await pilot.pause()
 
                 # Late report was safely rejected: not in cache, session not failed

@@ -254,14 +254,16 @@ def restore_read(path: Path, mode: int = 0o755) -> None:
     is_dir = _DENIED.pop(key, None)
     if is_dir is None:
         return
-    args = [key, "/remove:d", f"*{current_sid()}"]
-    if is_dir:
-        args += ["/t", "/c"]
-    result = _icacls(*args)
+    # Not recursive (no ``/t``): removing the entry from this folder also
+    # removes the copies its children inherited (measured), and a recursive
+    # walk could follow a junction inside the folder out of the test's tree.
+    result = _icacls(key, "/remove:d", f"*{current_sid()}")
     if result.returncode != 0:
         raise AssertionError(
             f"could not restore access to {key}: {result.stdout.strip()} {result.stderr.strip()}"
         )
+    if is_dir:
+        os.listdir(key)  # raises if the folder is still blocked
 
 
 def is_denied(path: Path) -> bool:

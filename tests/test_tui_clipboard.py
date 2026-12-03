@@ -698,27 +698,44 @@ def test_notice_timer_is_replaced_and_expires(
     mock_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     build_scenario("claude_personal_beats_project", mock_home)
-    monkeypatch.setattr(clipboard, "COPY_NOTICE_SECONDS", 0.4)
+    # Long enough that a slow runner cannot blur the three moments below; the
+    # checks are placed by the clock, not by fixed sleeps after each step.
+    notice_seconds = 2.0
+    monkeypatch.setattr(clipboard, "COPY_NOTICE_SECONDS", notice_seconds)
+
+    async def _sleep_until(moment: float) -> None:
+        delay = moment - time.monotonic()
+        if delay > 0:
+            await asyncio.sleep(delay)
 
     async def _run() -> None:
         app = SkillLensApp(home=mock_home, cwd=mock_home / "project")
         async with app.run_test(size=(100, 30)) as pilot:
             await _wait_ready(pilot, app)
             home = app.screen
+            first_press = time.monotonic()
             await pilot.press("y")
             await pilot.pause()
             assert _notice(home) == "Copied skill path"
 
-            await asyncio.sleep(0.27)
+            # Second copy part-way through the first notice.
+            await _sleep_until(first_press + 0.6 * notice_seconds)
             await pilot.pause()
             await pilot.press("y")
+            second_press = time.monotonic()
             await pilot.pause()
-            await asyncio.sleep(0.2)
+
+            # After the first timer would have fired, before the second one.
+            await _sleep_until(first_press + notice_seconds + 0.25)
             await pilot.pause()
+            assert time.monotonic() < second_press + notice_seconds, "check came too late"
             assert _notice(home) == "Copied skill path", "the first timer must have been stopped"
 
-            await asyncio.sleep(0.5)
-            await pilot.pause()
+            # The second timer still expires on its own.
+            await _sleep_until(second_press + notice_seconds)
+            deadline = time.monotonic() + 5.0
+            while _notice(home) != "" and time.monotonic() < deadline:
+                await pilot.pause(0.05)
             assert _notice(home) == ""
             assert not _notice_shown(home)
             await pilot.press("q")

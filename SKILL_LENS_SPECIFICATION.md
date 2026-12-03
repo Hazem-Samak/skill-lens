@@ -4,7 +4,7 @@
 
 **Technical Positioning:** A local diagnostics and resolution engine for AI agent capabilities (`SKILL.md` and file-based skills).  
 **Primary Interface:** Line-oriented Python CLI with `Rich` terminal formatting. From **0.2**, an additive, optional full-screen TUI (Textual) may be layered on top as a browsing surface; the line-oriented CLI remains the primary interface. Bare `skill-lens` opens the TUI when Textual is installed and both stdin and stdout (terminal input and output) are interactive; `--plain`, either stream being non-interactive, or missing Textual prints help instead.<br>
-**Supported Platforms:** macOS, Linux and Windows (10 and 11). On Windows the home folder is `%USERPROFILE%`, and a folder junction counts as a link.  
+**Supported Platforms:** macOS, Linux and Windows (Windows 10 and 11 are the target; CI runs `windows-latest`; checked by hand on Windows 11 with Python 3.13). On Windows the home folder is `%USERPROFILE%`, and a folder junction counts as a link.  
 **Target Audience:** Multi-agent developers using AI coding assistants (Codex, Claude Code, Antigravity, OpenCode, Pi, Grok, Qoder, Windsurf, OMP, DSH).  
 **Execution Strategy:** Built for AI-assisted development — Modular, Provenance-Tagged, Golden Fixture-Driven, Zero Systems Overhead.
 
