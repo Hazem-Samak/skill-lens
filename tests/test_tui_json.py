@@ -185,7 +185,7 @@ async def _select_key(pilot: Any, app: SkillLensApp, key: str) -> None:
         if table.cursor_row == index:
             break
         await pilot.press("down" if table.cursor_row < index else "up")
-    await pilot.pause(0.02)
+    await _wait_until(pilot, lambda: app.controller.selected_key == key, "selection")
     assert app.controller.selected_key == key
 
 

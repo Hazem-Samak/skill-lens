@@ -9,7 +9,7 @@ why. Skill Lens checks local `SKILL.md` files offline and leaves them untouched.
 
 ## Quick start
 
-Requires Python 3.11+ on macOS or Linux.
+Requires Python 3.11+ on macOS, Linux or Windows ([Windows notes](#windows-notes)).
 
 ```sh
 uv tool install skill-lens-cli
@@ -91,6 +91,31 @@ skill-lens doctor --fail-on error
 | `0` | The command completed and no configured threshold was reached. |
 | `1` | Findings reached the configured threshold. |
 | `2` | Bad usage or a user-actionable input or output error. |
+
+## Windows notes
+
+- **Install** the same way as on macOS and Linux: `uv tool install skill-lens-cli`
+  or `pipx install skill-lens-cli`, then run `skill-lens` in PowerShell or `cmd`.
+  Your home folder is `%USERPROFILE%`. Paths under it are shown as `~/...`
+  with forward slashes, and `--json` keeps full Windows paths.
+- **Junctions and symlinks.** Skill Lens treats a folder junction
+  (`mklink /J`) like a folder symlink, and `is_symlink` is `true` for both in
+  JSON. You can make a junction without special rights. A real symlink needs
+  Developer Mode or an administrator account.
+- **Codex system skills** are read from `%ProgramData%\OpenAI\Codex\skills`,
+  the Windows version of `/etc/codex/skills`.
+- **Terminals.** Windows Terminal shows the full-screen interface best and
+  supports clipboard copy (OSC 52). An older console window may draw it less
+  well and ignore the copy.
+- **A file locked by another program** is reported as "permission denied",
+  the same as a file you are not allowed to read.
+- **OneDrive.** Skill Lens reads every file in a skill to fingerprint it. In a
+  OneDrive folder with Files On-Demand, this can make Windows download files
+  that were only placeholders.
+- **Saving output.** Piped and redirected output is UTF-8 with LF line ends.
+  Windows PowerShell 5.1's own `>` changes what any program writes (it adds a
+  byte-order mark and CRLF line ends). Use `--output` for a report file, or
+  PowerShell 7.
 
 ## Project links
 

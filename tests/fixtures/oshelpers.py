@@ -106,6 +106,26 @@ def make_link(
     return link_path
 
 
+def make_folder_link(target: str | os.PathLike[str], link: str | os.PathLike[str]) -> Path:
+    """A folder link that is always a **junction** on Windows.
+
+    ``make_link`` prefers a real symlink, so on a machine with the symlink
+    privilege (CI) it never makes a junction. Tests about junctions use this
+    helper so the junction path runs everywhere Windows runs. On macOS/Linux it
+    makes the matching directory symlink, so the same test pins that side too.
+    """
+    link_path = Path(link)
+    link_path.parent.mkdir(parents=True, exist_ok=True)
+    if not IS_WINDOWS:
+        os.symlink(os.fspath(target), link_path, target_is_directory=True)
+        return link_path
+    target_path = Path(target)
+    if not target_path.is_absolute():
+        target_path = Path(os.path.normpath(link_path.parent / target_path))
+    _junction(target_path, link_path)
+    return link_path
+
+
 def is_link(path: str | os.PathLike[str]) -> bool:
     """A symlink, or a Windows junction (exactly ``is_symlink()`` on POSIX)."""
     return oscompat.is_link(Path(path))

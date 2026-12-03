@@ -1715,7 +1715,7 @@ async def _select_home_key(pilot: Any, app: SkillLensApp, key: str) -> None:
             break
         await pilot.press("down" if table.cursor_row < target else "up")
         await pilot.pause(0.01)
-    await pilot.pause(0.02)
+    await _until(pilot, lambda: app.controller.selected_key == key, "selection")
     assert app.controller.selected_key == key
 
 

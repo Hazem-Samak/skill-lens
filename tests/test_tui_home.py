@@ -1404,6 +1404,9 @@ def test_home_refresh_three_wins_over_stale_two_rows(
                 assert [row[0] for row in _row_texts(app)] == ["alpha", "beta"]
 
                 release_gen2.set()
+                await _wait_until(
+                    pilot, lambda: not app.workers._workers, "late generation 2 worker done"
+                )
                 await pilot.pause(0.2)
 
                 # The late generation 2 snapshot was rejected and changed nothing.

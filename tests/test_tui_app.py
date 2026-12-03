@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, ClassVar
@@ -51,6 +52,18 @@ from skill_lens.tui.app import (
 from skill_lens.tui.doctor import DoctorScreen
 from skill_lens.tui.home import HomeScreen
 from tests.fixtures.scenarios import build_scenario
+
+
+async def _wait_until(pilot: Pilot[Any], predicate: Any, label: str, timeout: float = 10.0) -> None:
+    """Pause until ``predicate()`` holds; fail after ``timeout`` seconds.
+
+    Worker threads finish on their own schedule, and slow CI runners can need
+    more than one pause. The caller still asserts the full state afterwards."""
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"timed out waiting for {label}")
+        await pilot.pause(0.01)
 
 
 def test_headless_open_and_quit_returns_zero(
@@ -113,7 +126,13 @@ def test_headless_refresh_race_publishes_newest(
             await pilot.press("r")
             await pilot.press("r")
             # Wait for workers to settle
-            await pilot.pause()
+            await _wait_until(
+                pilot,
+                lambda: (
+                    app.controller.current is not None and app.controller.pending_generation is None
+                ),
+                "newest generation published",
+            )
             assert app.controller.current is not None
             # Current snapshot must have published
             assert app.controller.pending_generation is None
@@ -136,7 +155,13 @@ def test_headless_report_adapter_success_and_caching(
         app = SkillLensApp(home=tmp_path, cwd=tmp_path)
         async with app.run_test() as pilot:
             # Wait for initial capture to settle
-            await pilot.pause()
+            await _wait_until(
+                pilot,
+                lambda: (
+                    app.controller.current is not None and app.controller.selected_key is not None
+                ),
+                "initial capture and selection",
+            )
             assert app.controller.current is not None
             key = app.controller.selected_key
             assert key is not None
@@ -147,7 +172,9 @@ def test_headless_report_adapter_success_and_caching(
             assert "why" in app.controller.active_requests
 
             # Allow worker thread to complete and post message
-            await pilot.pause()
+            await _wait_until(
+                pilot, lambda: "why" not in app.controller.active_requests, "why report"
+            )
             assert "why" not in app.controller.active_requests
 
             # Request report again (cache hit)
@@ -159,7 +186,9 @@ def test_headless_report_adapter_success_and_caching(
             assert diff1 is None
             assert "diff" in app.controller.active_requests
 
-            await pilot.pause()
+            await _wait_until(
+                pilot, lambda: "diff" not in app.controller.active_requests, "diff report"
+            )
             assert "diff" not in app.controller.active_requests
 
             diff2 = app.request_report("diff", (key,))
@@ -170,7 +199,11 @@ def test_headless_report_adapter_success_and_caching(
             assert cmp1 is None
             assert "compare" in app.controller.active_requests
 
-            await pilot.pause()
+            await _wait_until(
+                pilot,
+                lambda: "compare" not in app.controller.active_requests,
+                "compare report",
+            )
             assert "compare" not in app.controller.active_requests
 
             cmp2 = app.request_report("compare", ("claude", "codex"))
@@ -198,7 +231,13 @@ def test_headless_report_worker_unexpected_error_marks_failed_and_quits_with_3(
     async def _run() -> None:
         app = SkillLensApp(home=tmp_path, cwd=tmp_path)
         async with app.run_test() as pilot:
-            await pilot.pause()
+            await _wait_until(
+                pilot,
+                lambda: (
+                    app.controller.current is not None and app.controller.selected_key is not None
+                ),
+                "initial capture and selection",
+            )
             assert app.controller.current is not None
             key = app.controller.selected_key
             assert key is not None
@@ -209,7 +248,9 @@ def test_headless_report_worker_unexpected_error_marks_failed_and_quits_with_3(
             assert "why" in app.controller.active_requests
 
             # Allow worker thread to fail and post ViewReportFailed to UI thread
-            await pilot.pause()
+            await _wait_until(
+                pilot, lambda: "why" not in app.controller.active_requests, "why failure"
+            )
             assert "why" not in app.controller.active_requests
 
             # Assert controller failure and error details
@@ -246,7 +287,9 @@ def test_headless_expected_error_snapshot_changed(
     async def _run() -> None:
         app = SkillLensApp(home=tmp_path, cwd=tmp_path)
         async with app.run_test() as pilot:
-            await pilot.pause()
+            await _wait_until(
+                pilot, lambda: app.controller.retry_message is not None, "retry message"
+            )
             # Retry message is exposed
             assert not app.controller.is_failed
             assert app.controller.retry_message == "Files changed while scanning. Press r to retry."
@@ -274,7 +317,7 @@ def test_headless_unexpected_error_marks_failed_and_quits_with_3(
     async def _run() -> None:
         app = SkillLensApp(home=tmp_path, cwd=tmp_path)
         async with app.run_test() as pilot:
-            await pilot.pause()
+            await _wait_until(pilot, lambda: app.controller.is_failed, "capture failure")
             assert app.controller.is_failed
             assert "Unexpected disk storage fault" in (app.controller.last_error_details or "")
 
@@ -297,7 +340,7 @@ def test_headless_literal_markup_display(tmp_path: Path, monkeypatch: pytest.Mon
     async def _run() -> None:
         app = SkillLensApp(home=tmp_path, cwd=tmp_path)
         async with app.run_test() as pilot:
-            await pilot.pause()
+            await _wait_until(pilot, lambda: app.controller.is_failed, "capture failure")
             details_widget = app.query_one("#error-details", Static)
             rendered = str(details_widget.render())
             assert "[bold red]" in rendered
@@ -556,7 +599,7 @@ def test_real_worker_refresh3_finishes_before_refresh2_publishes_newest(
             app = SkillLensApp(home=tmp_path, cwd=tmp_path)
             async with app.run_test() as pilot:
                 # Let initial capture (gen 1) complete
-                await pilot.pause()
+                await _wait_until(pilot, lambda: app.controller.current is not None, "generation 1")
                 assert app.controller.current is not None
                 assert app.controller.current.generation == 1
 
@@ -570,7 +613,14 @@ def test_real_worker_refresh3_finishes_before_refresh2_publishes_newest(
 
                 # Trigger refresh 3 (runs immediately without blocking)
                 await pilot.press("r")
-                await pilot.pause()
+                await _wait_until(
+                    pilot,
+                    lambda: (
+                        app.controller.current is not None
+                        and app.controller.current.generation == 3
+                    ),
+                    "generation 3",
+                )
 
                 # Gen 3 must have published!
                 assert app.controller.current is not None
@@ -651,7 +701,7 @@ def test_real_worker_refresh3_finishes_before_refresh2_stale_error_rejected(
             app = SkillLensApp(home=tmp_path, cwd=tmp_path)
             async with app.run_test() as pilot:
                 # Let initial capture (gen 1) complete
-                await pilot.pause()
+                await _wait_until(pilot, lambda: app.controller.current is not None, "generation 1")
                 assert app.controller.current is not None
                 assert app.controller.current.generation == 1
 
@@ -665,7 +715,14 @@ def test_real_worker_refresh3_finishes_before_refresh2_stale_error_rejected(
 
                 # Trigger refresh 3 (runs immediately without blocking)
                 await pilot.press("r")
-                await pilot.pause()
+                await _wait_until(
+                    pilot,
+                    lambda: (
+                        app.controller.current is not None
+                        and app.controller.current.generation == 3
+                    ),
+                    "generation 3",
+                )
 
                 # Gen 3 must have published!
                 assert app.controller.current is not None
@@ -729,7 +786,13 @@ def test_real_worker_report_request2_before_request1_and_stale_rejection(
     async def _run() -> None:
         app = SkillLensApp(home=tmp_path, cwd=tmp_path)
         async with app.run_test() as pilot:
-            await pilot.pause()
+            await _wait_until(
+                pilot,
+                lambda: (
+                    app.controller.current is not None and app.controller.selected_key is not None
+                ),
+                "initial capture and selection",
+            )
             key = app.controller.selected_key
             assert key is not None
 
@@ -743,13 +806,18 @@ def test_real_worker_report_request2_before_request1_and_stale_rejection(
 
             # Request 2 for codex (completes immediately)
             app.request_report("why", (key, "codex"))
-            await pilot.pause()
+            await _wait_until(
+                pilot,
+                lambda: app.controller.get_cached_report("why", (key, "codex")) is not None,
+                "request 2 cached",
+            )
 
             # Request 2 cached
             assert app.controller.get_cached_report("why", (key, "codex")) is not None
 
             # Unblock request 1
             barrier_rep1.set()
+            await _wait_until(pilot, lambda: not app.workers._workers, "request 1 worker done")
             await pilot.pause()
 
             # Request 1 late result rejected: not in cache!
@@ -789,7 +857,14 @@ def test_real_worker_selection_change_invalidates_in_flight_report(
         app = SkillLensApp(home=tmp_path, cwd=tmp_path)
         try:
             async with app.run_test() as pilot:
-                await pilot.pause()
+                await _wait_until(
+                    pilot,
+                    lambda: (
+                        app.controller.current is not None
+                        and app.controller.selected_key is not None
+                    ),
+                    "initial capture and selection",
+                )
                 initial_key = app.controller.selected_key
                 assert initial_key is not None
 
@@ -821,6 +896,7 @@ def test_real_worker_selection_change_invalidates_in_flight_report(
                         break
                     await pilot.pause(0.02)
                 assert worker_finished.is_set()
+                await _wait_until(pilot, lambda: not app.workers._workers, "late worker done")
                 await pilot.pause()
 
                 # Late report was safely rejected: not in cache, session not failed
@@ -1156,7 +1232,7 @@ def test_headless_unexpected_fault_snapshot_changed_and_view_error_widgets(
         app = SkillLensApp(home=tmp_path, cwd=tmp_path)
         async with app.run_test() as pilot:
             # 1. Initial capture completes
-            await pilot.pause()
+            await _wait_until(pilot, lambda: app.controller.status == "ready", "initial capture")
             status_widget = app.query_one("#status-text", Static)
             details_widget = app.query_one("#error-details", Static)
             assert "Ready:" in str(status_widget.content)
@@ -1232,7 +1308,7 @@ def test_headless_report_error_during_refresh_widgets(
         app = SkillLensApp(home=tmp_path, cwd=tmp_path)
         async with app.run_test() as pilot:
             # 1. Initial capture completes
-            await pilot.pause()
+            await _wait_until(pilot, lambda: app.controller.status == "ready", "initial capture")
             status_widget = app.query_one("#status-text", Static)
             details_widget = app.query_one("#error-details", Static)
             assert "Ready:" in str(status_widget.content)
@@ -1289,7 +1365,7 @@ def test_headless_size_refusal_renders_and_quits_with_0(
     async def _run() -> None:
         app = SkillLensApp(home=tmp_path, cwd=tmp_path)
         async with app.run_test() as pilot:
-            await pilot.pause()
+            await _wait_until(pilot, lambda: app.controller.status == "refused", "refusal")
             assert not app.controller.is_failed
             assert app.controller.refusal_message == str(refusal)
             assert app.controller.retry_message is None

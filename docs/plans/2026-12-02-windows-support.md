@@ -537,3 +537,55 @@ Targeted confirmation (2026-12-02, same critics, existing contexts):
 Every blocker raised in planning is accepted and reflected above; none was
 rejected or deferred. The contract is frozen at this text.
 
+
+## Implementation and review record
+
+Appended after the freeze; nothing above this heading was changed.
+
+### Acceptance 5: mutation record (2026-12-03, Windows 11, Python 3.13)
+
+Each guard was broken on purpose, one at a time. The focused tests
+(`tests/test_windows_support.py` and `tests/test_windows_behaviour.py`) were
+run against the broken code, the failing tests were written down, and the file
+was restored byte for byte. `git status` showed the product files unchanged
+afterwards. No mutant survived.
+
+| Guard | What was broken | Tests that failed (count: examples) |
+|---|---|---|
+| D1 home | `USERPROFILE` and `HOME` order swapped in `oscompat.env_home` | 4: `test_env_home_windows_prefers_userprofile`, `test_expand_user_windows_uses_the_environment_home`, `test_tilde_cwd_agrees_with_the_home` |
+| D1 `~` | Windows `~` no longer goes through `env_home` (`oscompat.expand_user`) | 1: `test_expand_user_windows_uses_the_environment_home` |
+| D2 display | `paths.display` builds `~/{relative}` without `as_posix()` | 4: `test_display_is_idempotent_on_its_own_output`, `test_doctor_reports_a_junction_farm_and_a_broken_junction`, `test_home_given_by_its_short_name` |
+| D2 lexical | Windows branch of `resolver._lexical_display` switched off | 1: `test_lexical_display_windows_ignores_case_and_separators` |
+| D4 detect | `oscompat.is_link_stat` never reports a junction | 15: `test_broken_junction_is_reported_dangling`, `test_junction_cycle_ends_and_is_reported`, `test_doctor_reports_a_junction_farm_and_a_broken_junction` |
+| D4 cycle | file-ID-0 path no longer joins the cycle key | 1: `test_link_cycle_key_adds_the_path_only_for_a_zero_windows_file_id` |
+| D4 prefix | `\\?\C:\...` no longer stripped | 4: `test_canonicalize_follows_a_folder_link`, `test_junction_farm_is_one_canonical_skill_with_n_entrypoints` |
+| D4 walk descends a live junction | `oscompat.walk` no longer prunes junctions | 1: `test_walk_lets_the_caller_see_a_link_before_skipping_it` |
+| D4 broken junction dropped silently | `hasher.iter_files` no longer raises the link error | 3: `test_broken_junction_inside_a_skill_makes_it_incomplete`, `test_broken_folder_link_inside_a_skill_makes_the_tree_incomplete`, `test_self_pointing_folder_link_inside_a_skill_makes_the_tree_incomplete` |
+| D5 platform filter | `/...` roots kept on Windows | 3: `test_root_platform_filter`, `test_codex_has_six_roots_on_every_platform[win32-...]`, `test_system_root_is_scanned_live_only_and_built_unpatched[win32]` |
+| D5 system-root flag | `AgentRoot.is_absolute` false for `%ProgramData%` | 2: `test_codex_has_six_roots_on_every_platform[win32-...]`, `test_system_root_is_scanned_live_only_and_built_unpatched[win32]` |
+| D5 folder-building function | `system_root_folder` ignores the `ProgramData` variable | 1: `test_system_root_folder_unpatched` |
+| D6 Codex matching | Windows branch of `config.codex_path_disabled` switched off | 4: `test_codex_disabled_path_spellings[backslash/forward/other-case]`, `test_codex_disabled_windows_matching_ignores_case_and_separators` |
+| D7 encoding | `prepare_streams` no longer sets UTF-8 | 2: `test_prepare_streams_really_switches_a_text_stream_to_utf8_lf`, `test_prepare_streams_reconfigures_only_windows_non_consoles` |
+| D7 newline | `prepare_streams` no longer sets LF | 2: the same two tests |
+| D7 console test using `isatty` | `is_real_console` answers `isatty()` | 3: `test_real_console_is_decided_by_the_raw_object_not_isatty`, `test_interactive_gate_uses_the_console_test_on_windows` |
+| D7 per-stream console | `needs_modern_windows_console` ignores the stream | 1: `test_modern_console_needed_only_for_windows_non_consoles` |
+| D7 interactive gate using `isatty` | `cli._stream_isatty` answers `isatty()` on Windows | 1 in the focused tests: `test_interactive_gate_uses_the_console_test_on_windows`. Also run against `tests/test_output_bytes.py`: 2 failed (`test_bare_command_with_stdin_and_stdout_on_the_null_device_prints_help`, `test_tui_with_stdin_and_stdout_on_the_null_device_refuses`, both hung until the 120 s timeout) |
+| D7 start-up | `app.__call__` no longer calls `prepare_streams` | 1 in the focused tests: `test_app_call_prepares_streams_before_running`. Against `tests/test_output_bytes.py`: 20 of 29 failed (every piped or `NUL` byte test with non-ASCII text or a table) |
+| D9 real-profile guard | `check_not_real_profile` never fails | 1: `test_real_profile_guard_fails_on_the_real_profile` |
+| D9 protected root | Windows rule of `_is_protected_text` never matches | 1: `test_protected_root_guard_windows_rule` |
+| CI-matrix gate | `windows-latest` removed from the test matrix in `ci.yml` | `test_ci_matrix_covers_both_claimed_platforms` |
+| CI packaging gate | `windows-latest` removed from the packaging matrix in `ci.yml` | `test_ci_packaging_checks_run_on_windows_too` |
+
+The CI gates also have a permanent negative-control test
+(`test_ci_matrix_guard_rejects_a_matrix_without_windows`).
+
+Survivors: none.
+
+### Notes found during the mutation run
+
+- A Phase 1 test (`test_app_call_prepares_streams_before_running`) patched
+  the Rich console's `file` property. Undoing that pinned the shared console
+  to pytest's capture stream, so later in-process tests lost their output
+  whenever they ran after it. It now patches the private `_file` slot. It
+  did no harm in Phase 1 only because no test file that runs later used the
+  shared console; the new `test_windows_behaviour.py` does.

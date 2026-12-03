@@ -175,12 +175,49 @@ def test_ci_matrix_stays_inside_requires_python() -> None:
 
 
 def test_ci_matrix_covers_both_claimed_platforms() -> None:
-    """The spec declares macOS and Linux; CI must actually run both."""
+    """The spec declares macOS, Linux and Windows; CI must actually run all three."""
     matrix = _ci_workflow()["jobs"]["test"]["strategy"]["matrix"]
     systems = {str(entry) for entry in matrix["os"]}
-    assert {"ubuntu-latest", "macos-latest"} <= systems, (
-        f"CI must cover macOS and Linux; found {sorted(systems)}"
+    assert {"ubuntu-latest", "macos-latest", "windows-latest"} <= systems, (
+        f"CI must cover macOS, Linux and Windows; found {sorted(systems)}"
     )
+
+
+def test_ci_packaging_checks_run_on_windows_too() -> None:
+    """The wheel must be built, installed and run on Windows as well as Linux.
+
+    The Windows virtual-environment layout (``Scripts\\*.exe``) and its
+    environment variables differ, so a wheel that works on Linux proves
+    nothing about Windows.
+    """
+    job = _ci_workflow()["jobs"]["packaging"]
+    systems = {str(entry) for entry in job["strategy"]["matrix"]["os"]}
+    assert {"ubuntu-latest", "windows-latest"} <= systems, (
+        f"the packaging job must run on Linux and Windows; found {sorted(systems)}"
+    )
+    assert job["runs-on"] == "${{ matrix.os }}"
+    # The steps are bash scripts (``$(ls dist/*.whl)``); Windows needs it said.
+    assert job["defaults"]["run"]["shell"] == "bash"
+
+
+def test_ci_matrix_guard_rejects_a_matrix_without_windows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Negative control: dropping Windows from either matrix must fail the guards."""
+    original = _ci_workflow
+
+    def without_windows() -> dict:
+        workflow = copy.deepcopy(original())
+        for job in ("test", "packaging"):
+            matrix = workflow["jobs"][job]["strategy"]["matrix"]
+            matrix["os"] = [os_name for os_name in matrix["os"] if os_name != "windows-latest"]
+        return workflow
+
+    monkeypatch.setattr("tests.test_phase5_gate._ci_workflow", without_windows)
+    with pytest.raises(AssertionError, match="Windows"):
+        test_ci_matrix_covers_both_claimed_platforms()
+    with pytest.raises(AssertionError, match="Windows"):
+        test_ci_packaging_checks_run_on_windows_too()
 
 
 def test_ci_is_not_allowed_to_publish() -> None:

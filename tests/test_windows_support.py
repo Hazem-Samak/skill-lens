@@ -480,7 +480,10 @@ def test_app_call_prepares_streams_before_running(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(cli, "prepare_streams", lambda streams: seen.append(tuple(streams)))
     monkeypatch.setattr(sys, "argv", ["skill-lens", "--version"])
     out = io.StringIO()
-    monkeypatch.setattr(cli.console, "file", out)
+    # Patch the private slot, not the ``file`` property: undoing a property
+    # patch would pin the shared console to whatever ``sys.stdout`` was at the
+    # time, and later tests would lose its output.
+    monkeypatch.setattr(cli.console, "_file", out)
     with pytest.raises(SystemExit) as info:
         cli.app()
     assert info.value.code == 0

@@ -237,6 +237,22 @@ def venv_executable(
     return venv_dir / "bin" / name
 
 
+def is_inside(child: str, parent: pathlib.Path) -> bool:
+    """Whether the path text ``child`` lies inside the folder ``parent``.
+
+    The plain text test is tried first. A Windows runner may spell the same
+    folder two ways (an 8.3 short name such as ``RUNNER~1`` in ``TEMP``, or
+    another letter case), so both sides are then compared fully resolved.
+    """
+    if str(parent) in child:
+        return True
+    try:
+        pathlib.Path(child).resolve().relative_to(parent.resolve())
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def _clean_env(
     home_dir: pathlib.Path,
     platform: str = sys.platform,
@@ -313,6 +329,8 @@ def verify_base_install(
             timeout=timeout_seconds,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         subprocess.run(
             ["uv", "pip", "install", "--python", str(venv_dir), str(wheel_path)],
@@ -322,6 +340,8 @@ def verify_base_install(
             timeout=timeout_seconds,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
     else:
         subprocess.run(
@@ -332,6 +352,8 @@ def verify_base_install(
             timeout=timeout_seconds,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         pip_bin = venv_executable(venv_dir, "pip")
         subprocess.run(
@@ -342,6 +364,8 @@ def verify_base_install(
             timeout=timeout_seconds,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
 
     py_exe = venv_executable(venv_dir, "python")
@@ -355,10 +379,12 @@ def verify_base_install(
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout_seconds,
     )
     provenance = prov_res.stdout.strip()
-    if str(venv_dir) not in provenance:
+    if not is_inside(provenance, venv_dir):
         raise AssertionError(f"Expected skill_lens inside venv {venv_dir}; got: {provenance}")
 
     # 2. Assert Textual is truly absent
@@ -373,6 +399,8 @@ def verify_base_install(
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout_seconds,
     )
 
@@ -384,6 +412,8 @@ def verify_base_install(
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout_seconds,
     )
     subprocess.run(
@@ -393,6 +423,8 @@ def verify_base_install(
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout_seconds,
     )
 
@@ -403,6 +435,8 @@ def verify_base_install(
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout_seconds,
     )
     if bare_res.returncode != 0:
@@ -423,6 +457,8 @@ def verify_base_install(
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout_seconds,
     )
     if tui_res.returncode != 2:
@@ -492,6 +528,8 @@ def verify_tui_endpoint_install(
             timeout=timeout_seconds,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         subprocess.run(
             ["uv", "pip", "install", "--python", str(venv_dir), *install_packages],
@@ -501,6 +539,8 @@ def verify_tui_endpoint_install(
             timeout=timeout_seconds,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         pkg_list_res = subprocess.run(
             ["uv", "pip", "list", "--python", str(venv_dir), "--format=json"],
@@ -510,6 +550,8 @@ def verify_tui_endpoint_install(
             timeout=timeout_seconds,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         installed_packages = json.loads(pkg_list_res.stdout)
     else:
@@ -521,6 +563,8 @@ def verify_tui_endpoint_install(
             timeout=timeout_seconds,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         pip_bin = venv_executable(venv_dir, "pip")
         subprocess.run(
@@ -531,6 +575,8 @@ def verify_tui_endpoint_install(
             timeout=timeout_seconds,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         pkg_list_res = subprocess.run(
             [str(pip_bin), "list", "--format=json"],
@@ -540,6 +586,8 @@ def verify_tui_endpoint_install(
             timeout=timeout_seconds,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         installed_packages = json.loads(pkg_list_res.stdout)
 
@@ -562,6 +610,8 @@ def verify_tui_endpoint_install(
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout_seconds,
     )
     lines = prov_res.stdout.strip().splitlines()
@@ -577,6 +627,8 @@ def verify_tui_endpoint_install(
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout_seconds,
     )
     textual_ver = txt_res.stdout.strip()
@@ -595,6 +647,8 @@ def verify_tui_endpoint_install(
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout_seconds,
     )
     if tui_cli_res.returncode != 2:
@@ -638,6 +692,8 @@ def verify_tui_endpoint_install(
             env=env,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout_seconds,
         )
     except subprocess.TimeoutExpired as exc:
