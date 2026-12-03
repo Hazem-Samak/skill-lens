@@ -82,7 +82,11 @@ every other operation remains strictly read-only.
 ### Tests never touch the real `$HOME`
 
 - Use the `tmp_path` fixture and monkeypatch `HOME` through `skill_lens/core/paths.py`.
-- Never run a test against the live `~/.claude`, `~/.agents` or `~/.codex`.
+  Set it with `set_test_home` (`tests/fixtures/oshelpers.py`), which on Windows also
+  sets `USERPROFILE`, `HOMEDRIVE` and `HOMEPATH`. On Windows every test also starts
+  with an empty decoy home and fails if it ends with the real profile as its home.
+- Never run a test against the live `~/.claude`, `~/.agents` or `~/.codex`
+  (on Windows: under `%USERPROFILE%`).
 - Concurrent tests must not share output files.
 
 ### No module-level path expansion
@@ -110,7 +114,8 @@ is in the wrong place.
 
 ### Bloat rules
 
-No database. No AI API calls. No telemetry. No Windows in v1. The line-oriented CLI is
+No database. No AI API calls. No telemetry. Windows is supported alongside macOS and
+Linux, with no new dependency and no change to macOS/Linux output. The line-oriented CLI is
 the primary interface; the Textual TUI is an optional `[tui]` extra and stays
 presentation-only.
 

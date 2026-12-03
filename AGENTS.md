@@ -81,7 +81,11 @@ once per session and `herdr-app --skill` before window actions.
    - Skill Lens never writes, modifies, moves, or deletes user skills on their machine. It is 100% read-only.
 2. **Never Touch Real `$HOME` in Tests:**
    - All tests must use `tmp_path` fixtures and monkeypatched `HOME` via `skill_lens/core/paths.py`.
-   - Never run tests against live `~/.claude`, `~/.agents`, or `~/.codex`.
+     Set the home with `set_test_home` (`tests/fixtures/oshelpers.py`): it sets `HOME`
+     everywhere and, on Windows, also `USERPROFILE`, `HOMEDRIVE` and `HOMEPATH`,
+     because Windows programs read those instead of `HOME`.
+   - Never run tests against live `~/.claude`, `~/.agents`, or `~/.codex`
+     (on Windows: `%USERPROFILE%\.claude`, `.agents` and `.codex`).
 3. **No Lazy Module-Level Path Expansion:**
    - Do NOT write `DEFAULT_DIR = Path("~/.claude").expanduser()` at the module top level. It will evaluate at import time and bypass test monkeypatching. Always resolve paths inside functions via `paths.py`.
 4. **Machine-Readable JSON First:**
@@ -97,7 +101,9 @@ once per session and `herdr-app --skill` before window actions.
      or missing Textual prints help instead.
    - NO SQLite or databases in v1.
    - NO AI API calls or telemetry.
-   - NO Windows support in v1. macOS and Linux only.
+   - Supported platforms: macOS, Linux and Windows (10 and 11). Windows support
+     must not change macOS/Linux output, exit codes or JSON, and must not add a
+     dependency (no `pywin32`, no `colorama`). WSL counts as Linux.
 6. **Provenance Over Hallucination:**
    - Never invent or guess an agent's collision or precedence behavior. Every rule in `registry/agents/*.toml` must declare its evidence kind (`documented`, `empirical`, `inferred`). If undocumented, emit `ambiguous` or `unverified`.
 
