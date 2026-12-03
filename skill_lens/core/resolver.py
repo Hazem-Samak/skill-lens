@@ -15,9 +15,11 @@ The three axes:
 from __future__ import annotations
 
 import json
+import ntpath
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from skill_lens.core import paths
 from skill_lens.core.config import (
@@ -723,8 +725,25 @@ def _label_resolution(
     )
 
 
-def _lexical_display(path: str, home_path: str | Path) -> str:
+def _lexical_display_windows(path: str, home_path: str) -> str:
+    """Windows form of :func:`_lexical_display` (pure, no filesystem access).
+
+    The home prefix is matched ignoring letter case and ``\\`` versus ``/``;
+    the part under home is shown with ``/`` like on every platform (D2).
+    """
+    home_str = home_path.rstrip("\\/")
+    if ntpath.normcase(path).rstrip("\\") == ntpath.normcase(home_str):
+        return "~"
+    head = path[: len(home_str) + 1]
+    if len(path) > len(home_str) + 1 and ntpath.normcase(head) == ntpath.normcase(home_str + "\\"):
+        return "~/" + PureWindowsPath(path[len(home_str) + 1 :]).as_posix()
+    return path
+
+
+def _lexical_display(path: str, home_path: str | Path, platform: str = sys.platform) -> str:
     """Format path collapsing home prefix purely in-memory without filesystem access."""
+    if platform == "win32":
+        return _lexical_display_windows(str(path), str(home_path))
     home_str = str(home_path).rstrip("/")
     p_str = str(path)
     if p_str == home_str:

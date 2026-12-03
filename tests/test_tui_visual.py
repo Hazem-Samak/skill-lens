@@ -45,7 +45,12 @@ from skill_lens.tui.theme import (
     state_cell,
 )
 from tests.fixtures.builders import make_skill, write_skill
+from tests.fixtures.oshelpers import IS_WINDOWS
 from tests.fixtures.scenarios import build_scenario
+
+# ``<`` and ``>`` cannot appear in a Windows file name (D10 (b)); there the same
+# property is checked with a name that is Rich markup syntax itself.
+MARKUP_NAME = "[x]y" if IS_WINDOWS else "<x>y"
 
 
 def _rendered_text(app: SkillLensApp) -> str:
@@ -269,13 +274,13 @@ def test_markup_looking_names_are_never_interpreted(
     """A skill whose name looks like markup still shows as itself."""
     monkeypatch.setattr(paths, "home", lambda: tmp_path)
     write_skill(
-        tmp_path / ".claude" / "skills" / "<x>y",
-        '---\nname: "<x>y"\ndescription: "[bold red]literal[/bold red]"\n---\n# Body\n',
+        tmp_path / ".claude" / "skills" / MARKUP_NAME,
+        f'---\nname: "{MARKUP_NAME}"\ndescription: "[bold red]literal[/bold red]"\n---\n# Body\n',
     )
     snapshot = capture_session(generation=1, home=paths.home(), cwd=tmp_path)
     row = build_home_rows(snapshot)[0]
     plain = preview_text(row, snapshot)
-    assert "Name: <x>y" in plain
+    assert f"Name: {MARKUP_NAME}" in plain
     assert "[bold red]literal[/bold red]" in plain
     styled = preview_content(row, snapshot)
     assert "[bold red]literal[/bold red]" in str(styled)

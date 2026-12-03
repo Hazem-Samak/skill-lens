@@ -55,6 +55,7 @@ from skill_lens.models.enums import (
 )
 from skill_lens.registry.loader import load_agent, load_registry
 from tests.fixtures.builders import make_skill, write_skill
+from tests.fixtures.oshelpers import make_link, toml_text
 
 # ============================================================================
 # 1. Claude Tests: Hybrid Identity, 4-State Overrides, Settings Precedence
@@ -183,7 +184,9 @@ def test_codex_path_based_disabled_config(tmp_path: Path) -> None:
     abs_skill_md = str((skill_dir / "SKILL.md").resolve())
     codex_cfg = tmp_path / ".codex" / "config.toml"
     codex_cfg.parent.mkdir(parents=True, exist_ok=True)
-    codex_cfg.write_text(f'[[skills.config]]\npath = "{abs_skill_md}"\nenabled = false\n')
+    codex_cfg.write_text(
+        f'[[skills.config]]\npath = "{toml_text(abs_skill_md)}"\nenabled = false\n'
+    )
 
     reg = load_registry()
     idx = discover(home=tmp_path, cwd=tmp_path, registry=reg)
@@ -255,7 +258,7 @@ def test_opencode_v2_source_registration_precedence(tmp_path: Path) -> None:
     # Highest rank root is .opencode/skills (project, rank 80)
     winner = res.candidates[0]
     assert winner.state is HeadlineState.ACTIVE
-    assert ".opencode/skills" in winner.installation.entrypoint_path
+    assert ".opencode/skills" in Path(winner.installation.entrypoint_path).as_posix()
     assert winner.rank == 80
 
 
@@ -935,7 +938,7 @@ def test_coordinator_r1_repro_1_codex_frozen_is_dir_pure_lexical(tmp_path: Path)
     cfg.parent.mkdir(parents=True, exist_ok=True)
     skill_md_str = str(skill_p / "SKILL.md")
     cfg.write_text(f"""[[skills.config]]
-path = "{skill_md_str}"
+path = "{toml_text(skill_md_str)}"
 enabled = false
 """)
 
@@ -1020,11 +1023,11 @@ def test_coordinator_r1_repro_5_opencode_hit_id_permissions(tmp_path: Path) -> N
 
     c = tmp_path / ".claude" / "skills" / "c-alias"
     c.parent.mkdir(parents=True, exist_ok=True)
-    c.symlink_to(target, target_is_directory=True)
+    make_link(target, c, directory=True)
 
     o = tmp_path / ".opencode" / "skills" / "o-alias"
     o.parent.mkdir(parents=True, exist_ok=True)
-    o.symlink_to(target, target_is_directory=True)
+    make_link(target, o, directory=True)
 
     (tmp_path / "opencode.json").write_text(
         '{"permissions":[{"action":"skill","resource":"o-alias","effect":"deny"}]}'
@@ -1159,13 +1162,13 @@ def test_codex_symlink_parent_and_extra_aliases_parity(tmp_path: Path) -> None:
     make_skill(skill_dir, "my_skill", "My skill description")
 
     parent_symlink = tmp_path / "sym_parent"
-    parent_symlink.symlink_to(tmp_path / ".agents" / "skills", target_is_directory=True)
+    make_link(tmp_path / ".agents" / "skills", parent_symlink, directory=True)
 
     symlink_skill_md = parent_symlink / "my_skill" / "SKILL.md"
     cfg = tmp_path / ".codex" / "config.toml"
     cfg.parent.mkdir(parents=True, exist_ok=True)
     cfg.write_text(f"""[[skills.config]]
-path = \"{symlink_skill_md}\"
+path = \"{toml_text(symlink_skill_md)}\"
 enabled = false
 """)
 
@@ -1579,7 +1582,8 @@ def test_privacy_synthetic_secrets_not_leaked(tmp_path: Path) -> None:
     codex_cfg = tmp_path / ".codex" / "config.toml"
     codex_cfg.parent.mkdir(parents=True, exist_ok=True)
     codex_cfg.write_text(
-        f'[[skills.config]]\npath = "{secret_codex}"\nenabled = false\n', encoding="utf-8"
+        f'[[skills.config]]\npath = "{toml_text(secret_codex)}"\nenabled = false\n',
+        encoding="utf-8",
     )
 
     # 1. Test OpenCode live and captured resolution
@@ -1683,15 +1687,15 @@ def test_cyclic_symlink_config_error_containment(tmp_path: Path) -> None:
     # Synthetic symlink cycle: cycle-a -> cycle-b -> cycle-a
     cycle_a = tmp_path / "cycle-a"
     cycle_b = tmp_path / "cycle-b"
-    cycle_a.symlink_to(cycle_b)
-    cycle_b.symlink_to(cycle_a)
+    make_link(cycle_b, cycle_a)
+    make_link(cycle_a, cycle_b)
 
     cyclic_skill_md = str(cycle_a / "SKILL.md")
     cfg = tmp_path / ".codex" / "config.toml"
     cfg.parent.mkdir(parents=True, exist_ok=True)
     cfg.write_text(
         f"""[[skills.config]]
-path = "{cyclic_skill_md}"
+path = "{toml_text(cyclic_skill_md)}"
 enabled = false
 """,
         encoding="utf-8",

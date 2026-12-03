@@ -52,6 +52,7 @@ from skill_lens.tui.home import HomeScreen, _OwnedWhy
 from skill_lens.tui.session import ReportValue, ViewName, ViewRequest
 from skill_lens.tui.why import WhyScreen
 from tests.fixtures.builders import make_skill, symlink
+from tests.fixtures.oshelpers import is_link, make_link
 from tests.fixtures.scenarios import build_scenario
 
 # ---------------------------------------------------------------------------
@@ -1991,7 +1992,7 @@ def test_broad_read_sentinels_and_target_preservation_manifest(
     shared_md = mock_home / ".agents" / "skills" / "shared" / "SKILL.md"
     assert shared_md.exists()
     claude_link = mock_home / ".claude" / "skills" / "shared"
-    assert claude_link.is_symlink()
+    assert is_link(claude_link)
     extra_skill = mock_home / ".claude" / "skills" / "extra"
     make_skill(extra_skill, "extra", "Extra skill")
     assert extra_skill.exists()
@@ -2065,7 +2066,7 @@ def test_broad_read_sentinels_and_target_preservation_manifest(
             make_skill(retargeted_dir, "shared", "Retargeted shared capability")
             claude_link.unlink()
             symlink(retargeted_dir, claude_link)
-            assert claude_link.is_symlink()
+            assert is_link(claude_link)
             claude_settings.write_text('{"skillOverrides": {"shared": "off"}}')
 
             baseline_manifest = safe_snapshot(mock_home)
@@ -2204,7 +2205,7 @@ def test_identity_cases_frontmatter_directory_unresolved_entrypoints_and_order(
 
     # 4. Broken symlink / unresolved canonical fallback
     broken_link = mock_home / ".agents" / "skills" / "broken_link"
-    broken_link.symlink_to(mock_home / "nonexistent" / "target")
+    make_link(mock_home / "nonexistent" / "target", broken_link)
 
     # 5. Multiple entrypoints via symlinks (canonical in .agents, symlink in .claude)
     canonical = mock_home / ".agents" / "skills" / "shared"
@@ -2214,7 +2215,7 @@ def test_identity_cases_frontmatter_directory_unresolved_entrypoints_and_order(
     )
     claude_symlink = mock_home / ".claude" / "skills" / "shared"
     claude_symlink.parent.mkdir(parents=True, exist_ok=True)
-    claude_symlink.symlink_to(canonical)
+    make_link(canonical, claude_symlink)
 
     async def _run() -> None:
         app = SkillLensApp(home=mock_home, cwd=mock_home)

@@ -15,8 +15,10 @@ Security & privacy:
 from __future__ import annotations
 
 import json
+import ntpath
 import os
 import re
+import sys
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -210,7 +212,9 @@ def decode_codex_config_with_status(
     if len(data) == 0:
         return {}, [], "malformed"
     try:
-        text = data.decode("utf-8")
+        # "utf-8-sig": a file saved with a byte-order mark (common on Windows)
+        # is the same TOML, not a malformed one.
+        text = data.decode("utf-8-sig")
         parsed = tomllib.loads(text)
     except (UnicodeDecodeError, tomllib.TOMLDecodeError):
         return {}, [], "malformed"
@@ -517,21 +521,56 @@ class ResolvedAgentControls:
         """
         if not self.codex_disabled_paths:
             return False
+        return codex_path_disabled(
+            self.codex_disabled_paths, entrypoint_path, canonical_path, sys.platform
+        )
 
-        cands = [entrypoint_path]
-        if not entrypoint_path.endswith("/SKILL.md"):
-            cands.append(f"{entrypoint_path}/SKILL.md")
+
+def _windows_codex_key(path: str) -> str:
+    """One Windows spelling of a Codex skill path: case and separators folded.
+
+    A trailing ``SKILL.md`` is dropped, so the folder and its document match
+    each other in either direction, as the POSIX rule below does.
+    """
+    key = ntpath.normcase(path).rstrip("\\")
+    suffix = "\\skill.md"
+    if key.endswith(suffix):
+        key = key[: -len(suffix)]
+    return key
+
+
+def codex_path_disabled(
+    disabled_paths: Mapping[str, bool],
+    entrypoint_path: str,
+    canonical_path: str | None,
+    platform: str,
+) -> bool:
+    """Pure lexical Codex disabled-path match (no filesystem access).
+
+    On Windows the comparison ignores ``\\`` versus ``/`` and letter case,
+    because Windows paths do. macOS/Linux compare the exact strings, byte for
+    byte, as before (a backslash there is part of a file name).
+    """
+    if platform == "win32":
+        disabled = {_windows_codex_key(k) for k, v in disabled_paths.items() if v is False}
+        return any(
+            _windows_codex_key(c) in disabled for c in (entrypoint_path, canonical_path) if c
+        )
+
+    cands = [entrypoint_path]
+    if not entrypoint_path.endswith("/SKILL.md"):
+        cands.append(f"{entrypoint_path}/SKILL.md")
+    else:
+        cands.append(entrypoint_path.rsplit("/SKILL.md", 1)[0])
+
+    if canonical_path:
+        cands.append(canonical_path)
+        if not canonical_path.endswith("/SKILL.md"):
+            cands.append(f"{canonical_path}/SKILL.md")
         else:
-            cands.append(entrypoint_path.rsplit("/SKILL.md", 1)[0])
+            cands.append(canonical_path.rsplit("/SKILL.md", 1)[0])
 
-        if canonical_path:
-            cands.append(canonical_path)
-            if not canonical_path.endswith("/SKILL.md"):
-                cands.append(f"{canonical_path}/SKILL.md")
-            else:
-                cands.append(canonical_path.rsplit("/SKILL.md", 1)[0])
-
-        return any(self.codex_disabled_paths.get(c) is False for c in cands)
+    return any(disabled_paths.get(c) is False for c in cands)
 
 
 def _ancestor_chain(cwd: Path, boundary: Path | None) -> list[Path]:

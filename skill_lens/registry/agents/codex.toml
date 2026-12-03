@@ -60,6 +60,28 @@ rule_id = "codex_global_skills"
 evidence = "documented"
 entry_format = "directory"
 
+# Windows admin root: the same root as codex_etc, under the ProgramData known
+# folder. The loader keeps exactly one of codex_etc / codex_programdata per
+# platform. Vendor source (openai/codex at 986dc881be1b9c87e23ef45ffdc1fb2c33b2c285):
+# - admin root = system config folder + "skills":
+#   https://github.com/openai/codex/blob/986dc881be1b9c87e23ef45ffdc1fb2c33b2c285/codex-rs/ext/skills/src/host_roots.rs#L174-L179
+# - system config folder = parent of the system config.toml:
+#   https://github.com/openai/codex/blob/986dc881be1b9c87e23ef45ffdc1fb2c33b2c285/codex-rs/config/src/state.rs#L231
+# - ProgramData known folder (default C:\ProgramData) + OpenAI\Codex\config.toml:
+#   https://github.com/openai/codex/blob/986dc881be1b9c87e23ef45ffdc1fb2c33b2c285/codex-rs/config/src/loader/mod.rs#L95-L98
+#   https://github.com/openai/codex/blob/986dc881be1b9c87e23ef45ffdc1fb2c33b2c285/codex-rs/config/src/loader/mod.rs#L855-L887
+# Codex asks Windows for the known folder; Skill Lens reads the %ProgramData%
+# environment variable as its stand-in for that call.
+[[roots]]
+id = "codex_programdata"
+kind = "global"
+path = "%ProgramData%/OpenAI/Codex/skills"
+scope = "system"
+rank = 75
+rule_id = "codex_global_skills"
+evidence = "documented"
+entry_format = "directory"
+
 [[roots]]
 id = "codex_plugin"
 kind = "plugin"

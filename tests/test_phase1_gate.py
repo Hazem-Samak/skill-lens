@@ -18,6 +18,7 @@ from skill_lens.core.parser import canonicalize, parse_skill
 from skill_lens.models.enums import Scope
 from skill_lens.models.parsing import CanonicalStatus
 from tests.fixtures.discovery import list_skill_entrypoints
+from tests.fixtures.oshelpers import is_link
 from tests.fixtures.scenarios import (
     SCENARIO_NAMES,
     build_scenario,
@@ -139,7 +140,7 @@ def test_antigravity_standalone_file_parsed(mock_home: Path) -> None:
 def test_symlink_farm_shares_one_hash(mock_home: Path) -> None:
     """All entrypoints of a symlink farm fingerprint to the same content hash."""
     build_scenario("symlink_farm_multi_agent", mock_home)
-    entries = [e for e in list_skill_entrypoints(mock_home) if e.is_symlink()]
+    entries = [e for e in list_skill_entrypoints(mock_home) if is_link(e)]
     assert len(entries) == 3
     hashes = {hash_path(e) for e in entries}
     assert len(hashes) == 1

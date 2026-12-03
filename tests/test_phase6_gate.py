@@ -32,6 +32,7 @@ from skill_lens.core.exitcodes import ExitCode, FailOn, exit_code_for, fail_on_h
 from skill_lens.core.health import HealthCondition
 from skill_lens.core.scanner import ScanEntry, ScanReport, ScanSummary, scan_severities
 from skill_lens.models.enums import ParseStatus, Scope, Severity
+from tests.fixtures.oshelpers import is_link, make_link
 
 _ANSI_ESCAPE = re.compile(rb"\x1b\[[0-9;]*m")
 
@@ -262,9 +263,9 @@ def test_agreement_dangling_symlink(sandbox: Path) -> None:
     skills_dir = sandbox / ".claude" / "skills"
     skills_dir.mkdir(parents=True, exist_ok=True)
     dangling = skills_dir / "dangling"
-    if dangling.is_symlink() or dangling.exists():
+    if is_link(dangling) or dangling.exists():
         dangling.unlink()
-    dangling.symlink_to(sandbox / "nonexistent")
+    make_link(sandbox / "nonexistent", dangling)
     idx = discover(sandbox, sandbox)
     scan = build_scan_report(sandbox, sandbox, idx)
     doc = run_doctor(sandbox, index=idx)
@@ -285,9 +286,9 @@ def test_agreement_invalid_skill_missing_document(sandbox: Path) -> None:
     docs.mkdir(parents=True, exist_ok=True)
     stray = sandbox / ".claude" / "skills" / "stray"
     stray.parent.mkdir(parents=True, exist_ok=True)
-    if stray.is_symlink() or stray.exists():
+    if is_link(stray) or stray.exists():
         stray.unlink()
-    stray.symlink_to(docs)
+    make_link(docs, stray)
 
     idx = discover(sandbox, sandbox)
     scan = build_scan_report(sandbox, sandbox, idx)
@@ -307,9 +308,9 @@ def test_agreement_invalid_skill_cli_parity_and_output(sandbox: Path) -> None:
     docs.mkdir(parents=True, exist_ok=True)
     stray = sandbox / ".claude" / "skills" / "stray"
     stray.parent.mkdir(parents=True, exist_ok=True)
-    if stray.is_symlink() or stray.exists():
+    if is_link(stray) or stray.exists():
         stray.unlink()
-    stray.symlink_to(docs)
+    make_link(docs, stray)
 
     # Threshold parity
     scan_never = runner.invoke(app, ["scan", "--sandbox", str(sandbox), "--fail-on", "never"])

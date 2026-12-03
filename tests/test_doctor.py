@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import ast
 import json
-import os
 from pathlib import Path
 
 import skill_lens.core.doctor as doctor_module
@@ -23,6 +22,7 @@ from skill_lens.models.doctor import DoctorFinding, DoctorReport
 from skill_lens.models.enums import Evidence, Severity
 from skill_lens.models.parsing import ERR_DANGLING_SYMLINK, ERR_SYMLINK_CYCLE
 from tests.fixtures.builders import make_skill, symlink, write_text
+from tests.fixtures.oshelpers import deny_read, restore_read
 from tests.fixtures.scenarios import build_scenario, teardown_scenario
 
 
@@ -103,7 +103,7 @@ def test_an_unreadable_root_is_a_warning(mock_home: Path) -> None:
     make_skill(skills / "hidden", "hidden", "Behind the wall.")
     blocked = home / ".codex" / "skills"
     blocked.mkdir(parents=True)
-    os.chmod(blocked, 0o000)
+    deny_read(blocked)
     try:
         report = build_doctor_report(home, home)
         finding = _finding(report, "unreadable_root")
@@ -112,7 +112,7 @@ def test_an_unreadable_root_is_a_warning(mock_home: Path) -> None:
         assert finding.detail == "permission_denied"
         assert str(blocked) in finding.path
     finally:
-        os.chmod(blocked, 0o755)
+        restore_read(blocked, 0o755)
 
 
 # --- Frontmatter ------------------------------------------------------------

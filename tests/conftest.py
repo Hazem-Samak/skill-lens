@@ -7,7 +7,9 @@ Every test runs against a mock ``$HOME`` under ``tmp_path``. The real
 
 from __future__ import annotations
 
+import ntpath
 import os
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -15,9 +17,40 @@ from typing import Any
 import pytest
 
 from skill_lens.core import paths
+from tests.fixtures.oshelpers import IS_WINDOWS, restore_all_denied, set_test_home
 from tests.fixtures.scenarios import build_scenario
 
 _PROTECTED_ROOTS = ("/etc/codex", "/private/etc/codex")
+
+
+def _windows_protected_roots(environ: Any) -> tuple[str, ...]:
+    """The protected roots as Windows spells them, case and separators folded.
+
+    ``Path("/etc/codex")`` is ``\\etc\\codex`` on Windows (on the current
+    drive once resolved), and the Codex admin folder is
+    ``%ProgramData%\\OpenAI\\Codex``.
+    """
+    program_data = environ.get("ProgramData") or "C:\\ProgramData"
+    return (
+        ntpath.normcase("\\etc\\codex"),
+        ntpath.normcase("\\private\\etc\\codex"),
+        ntpath.normcase(ntpath.join(program_data, "OpenAI", "Codex")),
+    )
+
+
+def _is_protected_text(s: str, platform: str, environ: Any) -> bool:
+    """Pure protected-root test; ``platform`` is a parameter so both rules are testable."""
+    if platform != "win32":
+        return any(s == root or s.startswith(root + "/") for root in _PROTECTED_ROOTS)
+    folded = ntpath.normcase(s).rstrip("\\")
+    drive, rest = ntpath.splitdrive(folded)
+    for root in _windows_protected_roots(environ):
+        root_drive, root_rest = ntpath.splitdrive(root)
+        candidates = (folded,) if root_drive else (folded, rest)
+        target = root if root_drive else root_rest
+        if any(c == target or c.startswith(target + "\\") for c in candidates):
+            return True
+    return False
 
 
 def _is_protected_target(p: Any) -> bool:
@@ -25,7 +58,7 @@ def _is_protected_target(p: Any) -> bool:
         s = os.fspath(p)
         if isinstance(s, bytes):
             s = s.decode("utf-8", "surrogateescape")
-        return any(s == root or s.startswith(root + "/") for root in _PROTECTED_ROOTS)
+        return _is_protected_text(s, sys.platform, os.environ)
     except Exception:
         return False
 
@@ -118,8 +151,20 @@ def _uninstall_system_root_guard() -> None:
     _OS_PATH_ORIGINALS.clear()
 
 
+# The real user profile, captured once before any test runs (D9). The
+# autouse ``decoy_home`` fixture asserts after every test that the effective
+# home is not this folder.
+_REAL_PROFILE: list[Path] = []
+
+
+def _real_profile_key(path: Path) -> str:
+    return ntpath.normcase(os.path.abspath(path))
+
+
 def pytest_configure(config: pytest.Config) -> None:
     _install_system_root_guard()
+    if IS_WINDOWS and not _REAL_PROFILE:
+        _REAL_PROFILE.append(paths.home())
 
 
 def pytest_unconfigure(config: pytest.Config) -> None:
@@ -161,6 +206,56 @@ def update_goldens(request: pytest.FixtureRequest) -> bool:
 
 
 @pytest.fixture(autouse=True)
+def decoy_home(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """On Windows, point every home variable at an empty decoy before each test.
+
+    It uses its own ``MonkeyPatch``, so a test that sets nothing -- or calls
+    ``monkeypatch.undo()`` -- still cannot reach the real profile. After the
+    test it asserts that the effective home is not the real profile (D9) and
+    removes any deny entry a test left in force (D8). macOS/Linux: no-op.
+    """
+    if not IS_WINDOWS:
+        yield
+        return
+    decoy = tmp_path_factory.mktemp("decoy_home")
+    mp = pytest.MonkeyPatch()
+    set_test_home(mp, decoy)
+    try:
+        yield
+        check_not_real_profile(paths.home())
+    finally:
+        try:
+            restore_all_denied()
+        finally:
+            mp.undo()
+
+
+def check_not_real_profile(home: Path) -> None:
+    """Fail loudly if ``home`` is the real user profile captured at start-up."""
+    for real in _REAL_PROFILE:
+        if _real_profile_key(home) == _real_profile_key(real):
+            raise AssertionError(f"a test reached the real user profile: {home}")
+
+
+@pytest.fixture(autouse=True)
+def modern_rich_consoles() -> Iterator[None]:
+    """Pin ``legacy_windows=False`` on every Rich console a test builds (D7).
+
+    Rich decides "old Windows console" from the process, not from the stream
+    it writes to, so under pytest on Windows it can pick square boxes. Tests
+    pin the modern setting here; on macOS/Linux Rich already answers False.
+    """
+    import rich.console
+
+    mp = pytest.MonkeyPatch()
+    mp.setattr(rich.console, "detect_legacy_windows", lambda: False)
+    try:
+        yield
+    finally:
+        mp.undo()
+
+
+@pytest.fixture(autouse=True)
 def isolate_system_roots(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
     """Isolate protected system root lookup in every test by default."""
     from skill_lens.core import discovery
@@ -198,7 +293,7 @@ def mock_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]
     """
     home = tmp_path / "home"
     home.mkdir()
-    monkeypatch.setenv("HOME", str(home))
+    set_test_home(monkeypatch, home)
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     paths.set_sandbox(home)
     try:
@@ -216,7 +311,7 @@ def bare_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]
     """
     home = tmp_path / "home"
     home.mkdir()
-    monkeypatch.setenv("HOME", str(home))
+    set_test_home(monkeypatch, home)
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     paths.set_sandbox(None)
     try:

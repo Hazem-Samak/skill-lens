@@ -16,7 +16,6 @@ content, so a snapshot can never smuggle in the path of whoever generated it.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
@@ -45,6 +44,7 @@ from skill_lens.render import (
 )
 from tests.fixtures.builders import make_skill
 from tests.fixtures.farm import build_acceptance_farm
+from tests.fixtures.oshelpers import make_link
 from tests.fixtures.scenarios import build_scenario
 
 SNAPSHOT_DIR = Path(__file__).parent / "fixtures" / "snapshots"
@@ -310,7 +310,7 @@ def test_doctor_snapshot_findings(mock_home: Path, update_snapshots: bool) -> No
     # error: a dangling symlink
     link = home / ".claude" / "skills" / "ghost"
     link.parent.mkdir(parents=True)
-    os.symlink(home / "gone", link, target_is_directory=True)
+    make_link(home / "gone", link, directory=True)
     # error: malformed frontmatter
     broken = home / ".claude" / "skills" / "broken"
     broken.mkdir(parents=True)
@@ -377,7 +377,7 @@ def test_doctor_snapshot_escapes_skill_text(mock_home: Path, update_snapshots: b
     home = mock_home.resolve()
     skills = home / ".claude" / "skills"
     skills.mkdir(parents=True)
-    os.symlink(home / "gone", skills / "[bold evil]", target_is_directory=True)
+    make_link(home / "gone", skills / "[bold evil]", directory=True)
     rendered = _check(
         "doctor_markup_is_literal",
         update_snapshots,

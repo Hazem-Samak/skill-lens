@@ -58,6 +58,7 @@ import yaml
 import skill_lens
 from skill_lens import cli
 from skill_lens.core import paths
+from tests.fixtures.oshelpers import IS_WINDOWS, make_link, set_test_home
 
 _REAL_SUBPROCESS_RUN = subprocess.run
 
@@ -588,7 +589,7 @@ def test_installed_extra_output_parity(mock_home: Path, monkeypatch: pytest.Monk
     def _make_home(label: str) -> Path:
         h = (mock_home / label).resolve()
         h.mkdir(parents=True, exist_ok=True)
-        monkeypatch.setenv("HOME", str(h))
+        set_test_home(monkeypatch, h)
         paths.set_sandbox(h)
         return h
 
@@ -633,6 +634,12 @@ def test_installed_extra_output_parity(mock_home: Path, monkeypatch: pytest.Monk
         assert len(goldens) == 16, f"Expected 16 golden JSON files; found {len(goldens)}"
     finally:
         paths.set_sandbox(None)
+
+
+def _program_name(program: str) -> str:
+    """The program's name without the ``.exe`` suffix Windows virtualenvs use."""
+    name = Path(program).name
+    return name[: -len(".exe")] if IS_WINDOWS and name.endswith(".exe") else name
 
 
 def _make_packaging_subprocess_runner(
@@ -682,9 +689,9 @@ def _make_packaging_subprocess_runner(
                     )
 
         # Mock standard subprocess responses expected by smoke_wheel
-        cmd_exe = Path(cmd[0]).name if cmd else ""
+        cmd_exe = _program_name(cmd[0]) if cmd else ""
 
-        if cmd_exe == "uv":
+        if cmd_exe in ("uv", "pip"):  # pip: the fallback when uv is not installed
             if "list" in cmd:
                 list_json = json.dumps(
                     [
@@ -817,12 +824,12 @@ def test_expanded_installed_selection_reaches_the_real_pytest_command(
         repo_root=REPO_ROOT,
     )
 
-    pytest_calls = [call for call in captured_calls if Path(call["cmd"][0]).name == "pytest"]
+    pytest_calls = [call for call in captured_calls if _program_name(call["cmd"][0]) == "pytest"]
     assert len(pytest_calls) == 1, pytest_calls
     argv = pytest_calls[0]["cmd"]
 
     lane_dir = (tmp_path / "work_dir" / "min_lane").resolve()
-    assert Path(argv[0]).parent == lane_dir / "venv" / "bin", (
+    assert Path(argv[0]).parent == lane_dir / "venv" / ("Scripts" if IS_WINDOWS else "bin"), (
         f"the lane must run its own pytest, not the repository one: {argv[0]!r}"
     )
     assert Path(pytest_calls[0]["cwd"]) == lane_dir / "test_lane"
@@ -1231,3 +1238,70 @@ def test_verify_tui_endpoint_install_fails_when_source_copied_into_test_lane(
             textual_spec="textual==8.2.8",
             repo_root=REPO_ROOT,
         )
+
+
+# ---------------------------------------------------------------------------
+# Windows layout and environment of the smoke lanes (plan 2026-12-02, step 7c)
+# ---------------------------------------------------------------------------
+
+
+def test_venv_executable_follows_the_platform_layout(tmp_path: Path) -> None:
+    venv = tmp_path / "venv"
+    assert smoke_wheel.venv_executable(venv, "python", "linux") == venv / "bin" / "python"
+    assert smoke_wheel.venv_executable(venv, "python", "darwin") == venv / "bin" / "python"
+    assert smoke_wheel.venv_executable(venv, "skill-lens", "win32") == (
+        venv / "Scripts" / "skill-lens.exe"
+    )
+
+
+def test_clean_env_keeps_windows_children_inside_the_scratch_home(tmp_path: Path) -> None:
+    scratch = tmp_path / "scratch-home"
+    real = {
+        "PATH": "p",
+        "SYSTEMROOT": r"C:\Windows",
+        "USERPROFILE": r"C:\Users\real",
+        "APPDATA": r"C:\Users\real\AppData\Roaming",
+        "PYTHONIOENCODING": "utf-8",
+        "PROGRAMDATA": "D:/Data",
+    }
+    env = smoke_wheel._clean_env(scratch, "win32", real)
+    for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"):
+        assert Path(env[key]).is_relative_to(scratch), key
+    assert env["SYSTEMROOT"] == r"C:\Windows"
+    assert "PYTHONIOENCODING" not in env
+    assert env["PROGRAMDATA"] == "D:/Data"
+    posix = smoke_wheel._clean_env(scratch, "linux", real)
+    assert set(posix) == {
+        "PATH",
+        "HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "PYTHONUNBUFFERED",
+        "PYTHONNOUSERSITE",
+    }
+
+
+def test_is_inside_accepts_another_spelling_of_the_same_folder(tmp_path: Path) -> None:
+    venv = tmp_path / "venv"
+    module = venv / "Lib" / "site-packages" / "skill_lens" / "__init__.py"
+    module.parent.mkdir(parents=True)
+    module.write_text("", encoding="utf-8")
+    assert smoke_wheel.is_inside(str(module), venv)
+    # The same file reached through another spelling of the folder (a link here;
+    # an 8.3 short name on a Windows runner) is not a text match.
+    alias = make_link(venv, tmp_path / "alias", directory=True)
+    through_alias = str(alias / "Lib" / "site-packages" / "skill_lens" / "__init__.py")
+    assert str(venv) not in through_alias
+    assert smoke_wheel.is_inside(through_alias, venv)
+    if IS_WINDOWS:
+        assert smoke_wheel.is_inside(str(module).swapcase(), venv)
+    outside = tmp_path / "elsewhere" / "skill_lens" / "__init__.py"
+    assert not smoke_wheel.is_inside(str(outside), venv)
+
+
+def test_every_smoke_subprocess_decodes_child_output_as_utf8() -> None:
+    """Text-mode child output must not be decoded with the Windows code page."""
+    source = (REPO_ROOT / "scripts" / "smoke_wheel.py").read_text(encoding="utf-8")
+    text_calls = source.count("text=True,")
+    assert text_calls > 0
+    assert source.count('encoding="utf-8",\n') >= text_calls

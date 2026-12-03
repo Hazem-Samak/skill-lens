@@ -34,6 +34,7 @@ from skill_lens.tui.compare import CompareScreen, _fit_cell
 from skill_lens.tui.home import HomeScreen
 from skill_lens.tui.json_view import JsonView
 from tests.fixtures.builders import make_skill, symlink
+from tests.fixtures.oshelpers import make_link, read_link
 
 runner = CliRunner()
 
@@ -1133,7 +1134,7 @@ def test_compare_narrow_table_truncates_paths_but_json_keeps_them(mock_home: Pat
             await pilot.pause()
             document = screen.query_one("#compare-json", JsonView).document
             assert document is not None
-            assert entry.path_b in document
+            assert json.dumps(entry.path_b)[1:-1] in document
             await pilot.press("q")
 
     asyncio.run(_run())
@@ -1264,7 +1265,7 @@ def test_compare_first_visit_uses_frozen_files_and_registry_only(
     skill_bytes = skill_file.read_bytes()
     skill_mode = S_IMODE(skill_file.stat().st_mode)
     link = mock_home / ".claude" / "skills" / "shared-link"
-    target_before = os.readlink(link)
+    target_before = read_link(link)
     original_run_compare = snapshot_service.run_compare
 
     def frozen_run_compare(*args: Any, **kwargs: Any) -> Any:
@@ -1289,7 +1290,7 @@ def test_compare_first_visit_uses_frozen_files_and_registry_only(
                 encoding="utf-8",
             )
             link.unlink()
-            link.symlink_to(mock_home / ".agents" / "skills" / "only-b", target_is_directory=True)
+            make_link(mock_home / ".agents" / "skills" / "only-b", link, directory=True)
 
             def forbidden(*args: Any, **kwargs: Any) -> Any:
                 raise AssertionError(
@@ -1390,7 +1391,7 @@ def test_compare_first_visit_uses_frozen_files_and_registry_only(
         skill_file.write_bytes(skill_bytes)
         skill_file.chmod(skill_mode)
         link.unlink()
-        link.symlink_to(target_before, target_is_directory=True)
+        make_link(target_before, link, directory=True)
     assert skill_file.read_bytes() == skill_bytes
     assert S_IMODE(skill_file.stat().st_mode) == skill_mode
-    assert os.readlink(link) == target_before
+    assert read_link(link) == target_before

@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from skill_lens.core import paths
+from tests.fixtures.oshelpers import make_link, set_test_home
 
 
 def test_home_follows_monkeypatched_env(bare_home: Path) -> None:
@@ -15,7 +16,7 @@ def test_home_reflects_later_env_change(bare_home: Path, monkeypatch, tmp_path: 
     """A change to HOME after import must be visible: proves no import-time freeze."""
     moved = tmp_path / "moved_home"
     moved.mkdir()
-    monkeypatch.setenv("HOME", str(moved))
+    set_test_home(monkeypatch, moved)
     assert paths.home() == moved
 
 
@@ -85,8 +86,8 @@ def test_display_collapses_a_symlinked_home(tmp_path: Path, monkeypatch) -> None
     real = tmp_path / "real_home"
     (real / ".claude" / "skills").mkdir(parents=True)
     link = tmp_path / "link_home"
-    link.symlink_to(real, target_is_directory=True)
-    monkeypatch.setenv("HOME", str(link))
+    make_link(real, link, directory=True)
+    set_test_home(monkeypatch, link)
     paths.set_sandbox(None)
     # Both the as-written and the fully resolved spelling must collapse.
     assert paths.display(link / ".claude" / "skills" / "deploy") == "~/.claude/skills/deploy"
@@ -104,7 +105,7 @@ def test_same_location_sees_through_symlinked_parents(tmp_path: Path) -> None:
     real.mkdir()
     (real / "skill").mkdir()
     link = tmp_path / "link"
-    link.symlink_to(real, target_is_directory=True)
+    make_link(real, link, directory=True)
     assert paths.same_location(link / "skill", real / "skill")
     assert not paths.same_location(real / "skill", real / "other")
 

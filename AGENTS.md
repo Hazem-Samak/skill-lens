@@ -81,7 +81,11 @@ once per session and `herdr-app --skill` before window actions.
    - Skill Lens never writes, modifies, moves, or deletes user skills on their machine. It is 100% read-only.
 2. **Never Touch Real `$HOME` in Tests:**
    - All tests must use `tmp_path` fixtures and monkeypatched `HOME` via `skill_lens/core/paths.py`.
-   - Never run tests against live `~/.claude`, `~/.agents`, or `~/.codex`.
+     Set the home with `set_test_home` (`tests/fixtures/oshelpers.py`): it sets `HOME`
+     everywhere and, on Windows, also `USERPROFILE`, `HOMEDRIVE` and `HOMEPATH`,
+     because Windows programs read those instead of `HOME`.
+   - Never run tests against live `~/.claude`, `~/.agents`, or `~/.codex`
+     (on Windows: `%USERPROFILE%\.claude`, `.agents` and `.codex`).
 3. **No Lazy Module-Level Path Expansion:**
    - Do NOT write `DEFAULT_DIR = Path("~/.claude").expanduser()` at the module top level. It will evaluate at import time and bypass test monkeypatching. Always resolve paths inside functions via `paths.py`.
 4. **Machine-Readable JSON First:**
@@ -97,7 +101,10 @@ once per session and `herdr-app --skill` before window actions.
      or missing Textual prints help instead.
    - NO SQLite or databases in v1.
    - NO AI API calls or telemetry.
-   - NO Windows support in v1. macOS and Linux only.
+   - Supported platforms: macOS, Linux and Windows (Windows 10 and 11 are the
+     target; CI runs `windows-latest` on Python 3.11–3.14). Windows support
+     must not change macOS/Linux output, exit codes or JSON, and must not add a
+     dependency (no `pywin32`, no `colorama`). WSL counts as Linux.
 6. **Provenance Over Hallucination:**
    - Never invent or guess an agent's collision or precedence behavior. Every rule in `registry/agents/*.toml` must declare its evidence kind (`documented`, `empirical`, `inferred`). If undocumented, emit `ambiguous` or `unverified`.
 
@@ -149,6 +156,7 @@ skill_lens/
 │   ├── system.py           # Phase 4: TCC-resilient live discovery adapter
 │   ├── exitcodes.py        # Phase 6: exit-code contract + --fail-on policy (pure; no Typer/Rich)
 │   ├── cancellation.py     # Cancellation exception and checkpoint helper (Assignment C3)
+│   ├── oscompat.py         # Platform helpers: links and junctions, home, consoles, system roots
 │   ├── snapshot_models.py  # Captured input and session dataclasses (Assignment C2)
 │   └── snapshot.py         # Capture, validation and report services (Assignment C3)
 ├── presentation/           # Shared plain-text/heading parts (Assignment C4)

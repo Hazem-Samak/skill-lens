@@ -4,7 +4,7 @@
 
 **Technical Positioning:** A local diagnostics and resolution engine for AI agent capabilities (`SKILL.md` and file-based skills).  
 **Primary Interface:** Line-oriented Python CLI with `Rich` terminal formatting. From **0.2**, an additive, optional full-screen TUI (Textual) may be layered on top as a browsing surface; the line-oriented CLI remains the primary interface. Bare `skill-lens` opens the TUI when Textual is installed and both stdin and stdout (terminal input and output) are interactive; `--plain`, either stream being non-interactive, or missing Textual prints help instead.<br>
-**Supported Platforms:** macOS and Linux (Windows is out of scope for v1).  
+**Supported Platforms:** macOS, Linux and Windows (Windows 10 and 11 are the target; CI runs `windows-latest`; checked by hand on Windows 11 with Python 3.13). On Windows the home folder is `%USERPROFILE%`, and a folder junction counts as a link.  
 **Target Audience:** Multi-agent developers using AI coding assistants (Codex, Claude Code, Antigravity, OpenCode, Pi, Grok, Qoder, Windsurf, OMP, DSH).  
 **Execution Strategy:** Built for AI-assisted development — Modular, Provenance-Tagged, Golden Fixture-Driven, Zero Systems Overhead.
 
@@ -73,7 +73,7 @@ Collision      (winning_entry | suppressed_shadow | coexisting_merged | qualifie
 
 | Agent | Global Roots | Project Roots | Collision Policy | Identity Source | Walk Boundary | Evidence / Status |
 |---|---|---|---|---|---|---|
-| **OpenAI Codex** | `~/.codex/skills`, `~/.agents/skills`, `/etc/codex/skills` | `.agents/skills` (ancestor walk) | **Unverified / Merged** (Both listed; 8,000 char budget warning) | Frontmatter `name` | `project_root_markers` (fallback `.git`) | `empirical` + `documented` (`developers.openai.com/codex/skills`) |
+| **OpenAI Codex** | `~/.codex/skills`, `~/.agents/skills`, `/etc/codex/skills` (Windows: `%ProgramData%\OpenAI\Codex\skills`) | `.agents/skills` (ancestor walk) | **Unverified / Merged** (Both listed; 8,000 char budget warning) | Frontmatter `name` | `project_root_markers` (fallback `.git`) | `empirical` + `documented` (`developers.openai.com/codex/skills`) |
 | **Claude Code** | `~/.claude/skills` (Personal), Enterprise managed | `.claude/skills` | **Personal > Project** (Personal wins `/cmd`; nested qualify as `dir:cmd`) | **Directory Name** (frontmatter `name` is display label) | Git worktree root | `documented` (`code.claude.com/docs/en/skills.md`) |
 | **Antigravity CLI** | `~/.gemini/config/skills/`, `builtin/skills/` | `.agents/skills`, `.agent/skills` (legacy) | **Shadow** (Project > User > Builtin; supports standalone `.md`) | Hybrid | Git repository root | `empirical` (25 live skills) + `documented` |
 | **Pi Agent (`pi`)** | `~/.pi/agent/skills` (live 83-link farm), `~/.pi/skills` | `.pi/skills`, `.agents/skills` | **Shadow** (Project `.pi` > Project `.agents` > Global) | Directory Name | Git repository root | `empirical` (83 symlinks verified) |
@@ -107,9 +107,10 @@ On modern developer setups, agents share a canonical library via symlinks (e.g. 
 * **`scope: system`**: Skills bundled into CLI runtimes (e.g. `~/.codex/skills/.system`). Hidden directories (`.system/`) are treated as transparent containers, not skill names.
 * **`scope: plugin`**: Skills downloaded by plugins (e.g. `~/.codex/.tmp/plugins`). These are indexed separately and not mixed into the primary user catalog count.
 
-### macOS TCC & Walk Resilience
+### macOS TCC, Windows Access Denied & Walk Resilience
 * All filesystem walks catch `OSError` at the **per-directory iteration layer**.
 * If a protected directory (Desktop/Documents) is denied by macOS TCC permissions, Skill Lens records that root as `unreadable` and continues scanning remaining paths.
+* Windows works the same way: a folder the account may not read (an access-control deny entry), or a file another program has locked, is reported as `unreadable` (permission denied) and the scan continues.
 
 ---
 

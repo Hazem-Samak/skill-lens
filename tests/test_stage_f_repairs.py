@@ -36,6 +36,7 @@ from skill_lens.models.enums import Evidence, HeadlineState, Scope
 from skill_lens.registry.loader import AgentDefinition, AgentRoot, load_registry
 from skill_lens.render import render_agents, render_diff
 from tests.fixtures.builders import make_skill
+from tests.fixtures.oshelpers import posix_text
 from tests.test_render_snapshots import EXPECTED_AGENTS_TABLE, EXPECTED_MARKUP_AGENT_TABLE
 
 # =============================================================================
@@ -678,7 +679,7 @@ def test_opencode_specificity_tiebreaker_carries_causal_winner(mock_home: Path) 
     assert len(report.candidates) == 2
     active = next(c for c in report.candidates if c.state is HeadlineState.ACTIVE)
     shadowed = next(c for c in report.candidates if c.state is HeadlineState.SHADOWED)
-    assert active.installation.canonical_path.endswith("deep/nested/.skills/spec_test")
+    assert posix_text(active.installation.canonical_path).endswith("deep/nested/.skills/spec_test")
     assert shadowed.rule_id == "opencode_proj_rule"
 
 
@@ -740,10 +741,14 @@ def test_disabled_high_ranked_candidate_cannot_be_causal_winner(mock_home: Path)
     )
     assert len(report.candidates) == 2
     high_cand = next(
-        c for c in report.candidates if c.installation.canonical_path.endswith(".high/myskill")
+        c
+        for c in report.candidates
+        if posix_text(c.installation.canonical_path).endswith(".high/myskill")
     )
     low_cand = next(
-        c for c in report.candidates if c.installation.canonical_path.endswith(".low/myskill")
+        c
+        for c in report.candidates
+        if posix_text(c.installation.canonical_path).endswith(".low/myskill")
     )
     assert high_cand.state is HeadlineState.DISABLED
     assert low_cand.state is HeadlineState.ACTIVE
@@ -796,10 +801,14 @@ def test_invalid_high_ranked_candidate_cannot_be_causal_winner(mock_home: Path) 
     )
     report = resolve_skill("broken", "syn_validity", cwd, home, registry={"syn_validity": agent})
     low_cand = next(
-        c for c in report.candidates if c.installation.canonical_path.endswith(".low/broken")
+        c
+        for c in report.candidates
+        if posix_text(c.installation.canonical_path).endswith(".low/broken")
     )
     high_cand = next(
-        c for c in report.candidates if c.installation.canonical_path.endswith(".high/broken")
+        c
+        for c in report.candidates
+        if posix_text(c.installation.canonical_path).endswith(".high/broken")
     )
     assert low_cand.state is HeadlineState.ACTIVE
     assert high_cand.state is HeadlineState.INVALID

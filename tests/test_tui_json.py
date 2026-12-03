@@ -43,6 +43,7 @@ from skill_lens.tui.home import HomeScreen
 from skill_lens.tui.json_view import JsonView
 from skill_lens.tui.why import WhyScreen
 from tests.fixtures.builders import make_skill, write_skill
+from tests.fixtures.oshelpers import posix_text
 from tests.fixtures.scenarios import build_scenario
 
 _ANSI_ESCAPE = re.compile(rb"\x1b\[[0-9;]*m")
@@ -148,7 +149,11 @@ def _live_key(cwd: Path, needle: str) -> str:
     """The canonical key of the first discovered entry whose path contains ``needle``."""
     registry = load_registry()
     index = live_discovery(cwd=cwd, registry=registry)
-    return next(canonical_key(entry) for entry in index.entries if needle in entry.entrypoint_path)
+    return next(
+        canonical_key(entry)
+        for entry in index.entries
+        if needle in posix_text(entry.entrypoint_path)
+    )
 
 
 def _build_mismatch_fixture(home: Path) -> tuple[Path, str]:
@@ -180,7 +185,7 @@ async def _select_key(pilot: Any, app: SkillLensApp, key: str) -> None:
         if table.cursor_row == index:
             break
         await pilot.press("down" if table.cursor_row < index else "up")
-    await pilot.pause(0.02)
+    await _wait_until(pilot, lambda: app.controller.selected_key == key, "selection")
     assert app.controller.selected_key == key
 
 
