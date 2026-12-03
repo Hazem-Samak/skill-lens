@@ -10,12 +10,12 @@ that is the resolver's job (Phase 2). Here we only answer two questions:
 from __future__ import annotations
 
 import os
-import stat
 from collections.abc import Callable
 from pathlib import Path
 
 import yaml
 
+from skill_lens.core.oscompat import is_link, is_link_stat, link_cycle_key, strip_extended_prefix
 from skill_lens.models.enums import ParseStatus
 from skill_lens.models.parsing import (
     ERR_DANGLING_SYMLINK,
@@ -371,8 +371,8 @@ def canonicalize(entrypoint: Path) -> CanonicalResult:
     report ``BROKEN``; permission failures report ``UNREADABLE``.
     """
     path = Path(entrypoint)
-    is_symlink = path.is_symlink()
-    visited: set[tuple[int, int]] = set()
+    is_symlink = is_link(path)
+    visited: set[tuple[int, int] | tuple[int, int, str]] = set()
 
     for _ in range(64):  # hard stop; real chains are far shorter
         try:
@@ -394,7 +394,7 @@ def canonicalize(entrypoint: Path) -> CanonicalResult:
                 error=ERR_PERMISSION_DENIED,
             )
 
-        if not stat.S_ISLNK(link_stat.st_mode):
+        if not is_link_stat(link_stat):
             return CanonicalResult(
                 status=CanonicalStatus.OK,
                 entrypoint_path=str(entrypoint),
@@ -402,7 +402,7 @@ def canonicalize(entrypoint: Path) -> CanonicalResult:
                 is_symlink=is_symlink,
             )
 
-        key = (link_stat.st_dev, link_stat.st_ino)
+        key = link_cycle_key(link_stat, path)
         if key in visited:
             return CanonicalResult(
                 status=CanonicalStatus.CYCLE,
@@ -414,7 +414,7 @@ def canonicalize(entrypoint: Path) -> CanonicalResult:
         visited.add(key)
 
         try:
-            target = os.readlink(path)
+            target = strip_extended_prefix(os.readlink(path))
         except OSError:
             return CanonicalResult(
                 status=CanonicalStatus.UNREADABLE,

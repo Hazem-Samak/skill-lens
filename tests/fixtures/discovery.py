@@ -13,6 +13,7 @@ from pathlib import Path
 
 from skill_lens.core.parser import find_skill_document
 from skill_lens.registry.loader import load_registry
+from tests.fixtures.oshelpers import is_link
 
 
 def _candidate_roots(home: Path) -> list[Path]:
@@ -23,13 +24,13 @@ def _candidate_roots(home: Path) -> list[Path]:
     registry declares (e.g. ``~/.omp/agent``). Project roots are already covered
     by the ``skills`` directories beneath the fixture's project tree.
     """
-    roots = {p for p in home.rglob("skills") if p.is_dir() and not p.is_symlink()}
+    roots = {p for p in home.rglob("skills") if p.is_dir() and not is_link(p)}
     for agent in load_registry().values():
         for root in agent.roots:
             if root.is_project or root.is_absolute:
                 continue
             candidate = home / root.path
-            if candidate.is_dir() and not candidate.is_symlink():
+            if candidate.is_dir() and not is_link(candidate):
                 roots.add(candidate)
     return sorted(roots)
 
@@ -45,7 +46,7 @@ def list_skill_entrypoints(home: Path) -> list[Path]:
     entries: list[Path] = []
     for root in _candidate_roots(home):
         for child in _safe_list(root):
-            if child.is_symlink():
+            if is_link(child):
                 entries.append(child)
             elif child.is_dir():
                 if child.name == ".system":

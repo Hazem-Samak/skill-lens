@@ -7,11 +7,13 @@ guess precedence and every emitted reason is traceable to a provenance tag.
 
 from __future__ import annotations
 
+import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from skill_lens.core.oscompat import PROGRAM_DATA_PREFIX, root_applies_to_platform
 from skill_lens.models.enums import EntryFormat, Evidence, RootBase, Scope
 from skill_lens.registry import REGISTRY_DIR
 
@@ -40,7 +42,11 @@ class AgentRoot:
 
     @property
     def is_absolute(self) -> bool:
-        return self.path.startswith("/")
+        """True for a system root outside the home folder.
+
+        ``/...`` on macOS/Linux, ``%ProgramData%/...`` on Windows.
+        """
+        return self.path.startswith("/") or self.path.startswith(PROGRAM_DATA_PREFIX)
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,10 +103,20 @@ def _parse_root(raw: dict[str, Any]) -> AgentRoot:
     )
 
 
-def load_agent_file(path: Path) -> AgentDefinition:
+def roots_for_platform(roots: tuple[AgentRoot, ...], platform: str) -> tuple[AgentRoot, ...]:
+    """Keep only the roots that exist on ``platform``, in registry order.
+
+    The filter runs once, at load time, so nothing downstream ever sees a
+    root that cannot apply: on macOS/Linux the loaded definitions are exactly
+    what they were before Windows support existed.
+    """
+    return tuple(root for root in roots if root_applies_to_platform(root.path, platform))
+
+
+def load_agent_file(path: Path, platform: str = sys.platform) -> AgentDefinition:
     """Load one agent TOML file into an :class:`AgentDefinition`."""
     data = tomllib.loads(path.read_text(encoding="utf-8"))
-    roots = tuple(_parse_root(raw) for raw in data.get("roots", ()))
+    roots = roots_for_platform(tuple(_parse_root(raw) for raw in data.get("roots", ())), platform)
     return AgentDefinition(
         id=data["id"],
         name=data["name"],
@@ -151,4 +167,5 @@ __all__ = [
     "load_agent",
     "load_agent_file",
     "load_registry",
+    "roots_for_platform",
 ]

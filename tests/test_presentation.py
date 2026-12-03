@@ -44,6 +44,7 @@ from skill_lens.presentation import (
     unreadable_reason,
 )
 from skill_lens.render import _copy_heading, _render_file, render_diff
+from tests.fixtures.oshelpers import IS_WINDOWS
 
 # --- 1. Public dictionaries -------------------------------------------------
 
@@ -588,6 +589,15 @@ def test_shared_helpers_do_not_access_filesystem() -> None:
 def test_render_adapter_literal_markup_and_backslashes(mock_home: Path) -> None:
     """Renderer escapes paths and labels at Rich boundary so brackets and slashes are literal."""
     special_path = str(mock_home / "[bold red]evil[/bold red]\\dir")
+    shown = "~/[bold red]evil[/bold red]\\dir"
+    literal = "[bold red]evil[/bold red]\\dir"
+    if IS_WINDOWS:
+        # A backslash cannot be part of a Windows file name (D10 (b)), and a
+        # path under home is shown with ``/`` (D2). The same property --
+        # backslashes next to markup survive literally -- is checked on a path
+        # outside home, which Windows shows in its own form.
+        special_path = "Q:\\outside\\[bold red]evil[\\bold red]\\dir"
+        shown = literal = special_path
     copy = DiffCopy(
         path=special_path,
         scope=Scope.USER,
@@ -605,9 +615,9 @@ def test_render_adapter_literal_markup_and_backslashes(mock_home: Path) -> None:
     output = console.file.getvalue()  # type: ignore[attr-defined]
 
     # Literal strings survive in terminal output without being parsed as Rich tags
-    assert "~/[bold red]evil[/bold red]\\dir" in output
+    assert shown in output
     assert str(mock_home) not in output
-    assert "[bold red]evil[/bold red]\\dir" in output
+    assert literal in output
     assert "[Variant [A]]" in output
 
 

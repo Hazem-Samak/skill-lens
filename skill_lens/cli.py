@@ -11,10 +11,9 @@ import importlib
 import importlib.util
 import sys
 from pathlib import Path
-from typing import Annotated, Protocol, cast
+from typing import Annotated, Any, Protocol, cast
 
 import typer
-from rich.console import Console
 
 from skill_lens import __version__
 from skill_lens.core import paths
@@ -24,6 +23,7 @@ from skill_lens.core.discovery import SearchRefused
 from skill_lens.core.doctor import run_doctor
 from skill_lens.core.exitcodes import ExitCode, FailOn, exit_code_for, fail_on_help
 from skill_lens.core.hasher import IncompleteTreeError
+from skill_lens.core.oscompat import expand_user, is_real_console, prepare_streams
 from skill_lens.core.report import run_report
 from skill_lens.core.resolver import resolve_skill
 from skill_lens.core.scanner import build_scan_report, scan_severities
@@ -34,6 +34,7 @@ from skill_lens.models.enums import Severity
 from skill_lens.presentation import agents_payload, markdown_text
 from skill_lens.registry.loader import AgentDefinition, list_agents, load_registry
 from skill_lens.render import (
+    make_console,
     render_agents,
     render_compare,
     render_diff,
@@ -43,15 +44,32 @@ from skill_lens.render import (
     render_why,
 )
 
-app = typer.Typer(
+
+class _SkillLensTyper(typer.Typer):
+    """``typer.Typer`` that prepares the output streams before running.
+
+    Both real start-up routes (the ``skill-lens`` console script and
+    ``python -m skill_lens.cli``) call the app object, so piped and
+    redirected output is made UTF-8 with LF line ends on Windows before any
+    command, ``--help`` or ``--version`` runs. Nothing changes on
+    macOS/Linux. Test runners invoke the command object directly and never
+    reach this.
+    """
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        prepare_streams((sys.stdout, sys.stderr))
+        return super().__call__(*args, **kwargs)
+
+
+app = _SkillLensTyper(
     name="skill-lens",
     help="Local, read-only diagnostics and resolution for AI agent skills.",
     no_args_is_help=False,
     add_completion=False,
 )
 
-console = Console()
-error_console = Console(stderr=True)
+console = make_console()
+error_console = make_console(stderr=True)
 
 
 class TuiRunner(Protocol):
@@ -80,8 +98,14 @@ def _is_textual_available() -> bool:
     return spec is not None
 
 
-def _stream_isatty(stream: object) -> bool:
-    """Return True if the stream is an interactive terminal."""
+def _stream_isatty(stream: object, platform: str = sys.platform) -> bool:
+    """Return True if the stream is an interactive terminal.
+
+    On Windows only a real console counts (``NUL`` answers ``isatty()`` yet is
+    no terminal); macOS/Linux keep ``isatty()``.
+    """
+    if platform == "win32":
+        return is_real_console(stream)
     try:
         return bool(stream is not None and hasattr(stream, "isatty") and stream.isatty())
     except Exception:
@@ -231,7 +255,7 @@ def _effective_cwd(cwd: Path | None, sandbox: Path | None) -> Path:
             except ValueError:
                 resolved = base
         else:
-            expanded = Path(cwd).expanduser()
+            expanded = expand_user(Path(cwd))
             resolved = expanded.resolve() if expanded.is_absolute() else (base / expanded).resolve()
         _assert_inside_sandbox(resolved, effective_sb)
         return resolved
@@ -239,7 +263,7 @@ def _effective_cwd(cwd: Path | None, sandbox: Path | None) -> Path:
     base = paths.terminal_cwd().resolve()
     if cwd is None:
         return base
-    expanded = Path(cwd).expanduser()
+    expanded = expand_user(Path(cwd))
     return expanded.resolve() if expanded.is_absolute() else (base / expanded).resolve()
 
 

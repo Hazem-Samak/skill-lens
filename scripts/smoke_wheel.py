@@ -224,16 +224,59 @@ def verify_sdist_contents(sdist_path: pathlib.Path) -> dict[str, Any]:
     }
 
 
-def _clean_env(home_dir: pathlib.Path) -> dict[str, str]:
-    """Create a pristine environment dictionary outside user home and repo."""
+def venv_executable(
+    venv_dir: pathlib.Path, name: str, platform: str = sys.platform
+) -> pathlib.Path:
+    """Path of a console program inside a virtual environment.
+
+    POSIX virtual environments keep programs in ``bin/``; Windows ones keep
+    them in ``Scripts\\`` with an ``.exe`` suffix.
+    """
+    if platform == "win32":
+        return venv_dir / "Scripts" / f"{name}.exe"
+    return venv_dir / "bin" / name
+
+
+def _clean_env(
+    home_dir: pathlib.Path,
+    platform: str = sys.platform,
+    environ: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Create a pristine environment dictionary outside user home and repo.
+
+    On Windows the scratch home is also given through ``USERPROFILE`` (which
+    Windows programs read instead of ``HOME``), ``APPDATA``, ``LOCALAPPDATA``,
+    ``TEMP`` and ``TMP`` point into it, and ``SystemRoot`` is passed through
+    because Windows programs need it. The real profile is never inherited.
+    """
+    source = os.environ if environ is None else environ
     env = {
-        "PATH": os.environ.get("PATH", ""),
+        "PATH": source.get("PATH", ""),
         "HOME": str(home_dir),
         "XDG_CONFIG_HOME": str(home_dir / ".config"),
         "XDG_DATA_HOME": str(home_dir / ".local" / "share"),
         "PYTHONUNBUFFERED": "1",
         "PYTHONNOUSERSITE": "1",
     }
+    if platform == "win32":
+        temp_dir = home_dir / "AppData" / "Local" / "Temp"
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        drive, rest = os.path.splitdrive(str(home_dir))
+        env.update(
+            {
+                "USERPROFILE": str(home_dir),
+                "HOMEDRIVE": drive,
+                "HOMEPATH": rest or "\\",
+                "APPDATA": str(home_dir / "AppData" / "Roaming"),
+                "LOCALAPPDATA": str(home_dir / "AppData" / "Local"),
+                "TEMP": str(temp_dir),
+                "TMP": str(temp_dir),
+            }
+        )
+        for key in ("SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "PATHEXT", "WINDIR"):
+            value = source.get(key)
+            if value:
+                env[key] = value
     # Explicitly clear any PYTHONPATH or source-shadowing variables
     for key in ("PYTHONPATH", "VIRTUAL_ENV", "PIP_REQUIRE_VIRTUALENV"):
         env.pop(key, None)
@@ -290,7 +333,7 @@ def verify_base_install(
             capture_output=True,
             text=True,
         )
-        pip_bin = venv_dir / "bin" / "pip"
+        pip_bin = venv_executable(venv_dir, "pip")
         subprocess.run(
             [str(pip_bin), "install", str(wheel_path)],
             cwd=str(lane_dir),
@@ -301,8 +344,8 @@ def verify_base_install(
             text=True,
         )
 
-    py_exe = venv_dir / "bin" / "python"
-    cli_exe = venv_dir / "bin" / "skill-lens"
+    py_exe = venv_executable(venv_dir, "python")
+    cli_exe = venv_executable(venv_dir, "skill-lens")
 
     # 1. Assert provenance is inside the virtualenv
     prov_res = subprocess.run(
@@ -479,7 +522,7 @@ def verify_tui_endpoint_install(
             capture_output=True,
             text=True,
         )
-        pip_bin = venv_dir / "bin" / "pip"
+        pip_bin = venv_executable(venv_dir, "pip")
         subprocess.run(
             [str(pip_bin), "install", *install_packages],
             cwd=str(lane_dir),
@@ -500,9 +543,9 @@ def verify_tui_endpoint_install(
         )
         installed_packages = json.loads(pkg_list_res.stdout)
 
-    py_exe = venv_dir / "bin" / "python"
-    cli_exe = venv_dir / "bin" / "skill-lens"
-    pytest_exe = venv_dir / "bin" / "pytest"
+    py_exe = venv_executable(venv_dir, "python")
+    cli_exe = venv_executable(venv_dir, "skill-lens")
+    pytest_exe = venv_executable(venv_dir, "pytest")
 
     # 1. Assert provenance is inside virtualenv
     prov_res = subprocess.run(

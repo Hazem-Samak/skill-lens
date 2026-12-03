@@ -58,6 +58,7 @@ import yaml
 import skill_lens
 from skill_lens import cli
 from skill_lens.core import paths
+from tests.fixtures.oshelpers import IS_WINDOWS, set_test_home
 
 _REAL_SUBPROCESS_RUN = subprocess.run
 
@@ -588,7 +589,7 @@ def test_installed_extra_output_parity(mock_home: Path, monkeypatch: pytest.Monk
     def _make_home(label: str) -> Path:
         h = (mock_home / label).resolve()
         h.mkdir(parents=True, exist_ok=True)
-        monkeypatch.setenv("HOME", str(h))
+        set_test_home(monkeypatch, h)
         paths.set_sandbox(h)
         return h
 
@@ -633,6 +634,12 @@ def test_installed_extra_output_parity(mock_home: Path, monkeypatch: pytest.Monk
         assert len(goldens) == 16, f"Expected 16 golden JSON files; found {len(goldens)}"
     finally:
         paths.set_sandbox(None)
+
+
+def _program_name(program: str) -> str:
+    """The program's name without the ``.exe`` suffix Windows virtualenvs use."""
+    name = Path(program).name
+    return name[: -len(".exe")] if IS_WINDOWS and name.endswith(".exe") else name
 
 
 def _make_packaging_subprocess_runner(
@@ -682,9 +689,9 @@ def _make_packaging_subprocess_runner(
                     )
 
         # Mock standard subprocess responses expected by smoke_wheel
-        cmd_exe = Path(cmd[0]).name if cmd else ""
+        cmd_exe = _program_name(cmd[0]) if cmd else ""
 
-        if cmd_exe == "uv":
+        if cmd_exe in ("uv", "pip"):  # pip: the fallback when uv is not installed
             if "list" in cmd:
                 list_json = json.dumps(
                     [
@@ -817,12 +824,12 @@ def test_expanded_installed_selection_reaches_the_real_pytest_command(
         repo_root=REPO_ROOT,
     )
 
-    pytest_calls = [call for call in captured_calls if Path(call["cmd"][0]).name == "pytest"]
+    pytest_calls = [call for call in captured_calls if _program_name(call["cmd"][0]) == "pytest"]
     assert len(pytest_calls) == 1, pytest_calls
     argv = pytest_calls[0]["cmd"]
 
     lane_dir = (tmp_path / "work_dir" / "min_lane").resolve()
-    assert Path(argv[0]).parent == lane_dir / "venv" / "bin", (
+    assert Path(argv[0]).parent == lane_dir / "venv" / ("Scripts" if IS_WINDOWS else "bin"), (
         f"the lane must run its own pytest, not the repository one: {argv[0]!r}"
     )
     assert Path(pytest_calls[0]["cwd"]) == lane_dir / "test_lane"

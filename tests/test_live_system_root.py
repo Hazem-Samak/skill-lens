@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from skill_lens.core import discovery, paths
+from tests.fixtures.oshelpers import set_test_home
 
 
 def test_synthetic_live_system_root_discovery(
@@ -21,7 +22,7 @@ def test_synthetic_live_system_root_discovery(
     """When a synthetic system root is mapped, live discovery (sandbox=None) discovers it."""
     fake_home = tmp_path / "home"
     fake_home.mkdir()
-    monkeypatch.setenv("HOME", str(fake_home))
+    set_test_home(monkeypatch, fake_home)
     paths.set_sandbox(None)
 
     synthetic_root = tmp_path / "custom_etc_codex_skills"
@@ -72,7 +73,7 @@ def test_autouse_isolation_survives_test_monkeypatch_undo(
     """Proves that a test calling monkeypatch.undo() cannot remove the autouse boundary."""
     fake_home = tmp_path / "home"
     fake_home.mkdir()
-    monkeypatch.setenv("HOME", str(fake_home))
+    set_test_home(monkeypatch, fake_home)
     paths.set_sandbox(None)
 
     # Test monkeypatch.undo() resets test vars, but must NOT undo isolate_system_roots

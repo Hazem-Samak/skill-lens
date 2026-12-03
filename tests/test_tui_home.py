@@ -54,11 +54,16 @@ from skill_lens.tui.home import (
     resolution_text,
 )
 from tests.fixtures.builders import make_skill, write_skill
+from tests.fixtures.oshelpers import IS_WINDOWS
 from tests.fixtures.scenarios import build_scenario
 
 # ---------------------------------------------------------------------------
 # Small helpers
 # ---------------------------------------------------------------------------
+
+# ``<`` and ``>`` cannot appear in a Windows file name (D10 (b)); there the same
+# property is checked with a name that is Rich markup syntax itself.
+MARKUP_NAME = "[x]y" if IS_WINDOWS else "<x>y"
 
 
 def _table(app: SkillLensApp) -> DataTable:
@@ -286,15 +291,15 @@ def test_resolution_text_matches_canonical_entrypoint_and_unknown() -> None:
 
 def test_preview_text_reports_captured_fields_literally(mock_home: Path) -> None:
     write_skill(
-        mock_home / ".claude" / "skills" / "<x>y",
-        '---\nname: "<x>y"\ndescription: "[bold red]literal[/bold red]"\n---\n# Body\n',
+        mock_home / ".claude" / "skills" / MARKUP_NAME,
+        f'---\nname: "{MARKUP_NAME}"\ndescription: "[bold red]literal[/bold red]"\n---\n# Body\n',
     )
     snapshot = capture_session(generation=1, home=paths.home(), cwd=mock_home)
     row = build_home_rows(snapshot)[0]
 
     preview = preview_text(row, snapshot)
 
-    assert "Name: <x>y" in preview
+    assert f"Name: {MARKUP_NAME}" in preview
     assert "Scope: Global" in preview
     assert "Description:\n[bold red]literal[/bold red]" in preview
     assert "Parse: valid (*)" in preview
@@ -514,8 +519,8 @@ def test_home_literal_markup_strings_render_without_interpretation(
     mock_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write_skill(
-        mock_home / ".claude" / "skills" / "<x>y",
-        '---\nname: "<x>y"\ndescription: "[bold red]literal[/bold red]"\n---\n# Body\n',
+        mock_home / ".claude" / "skills" / MARKUP_NAME,
+        f'---\nname: "{MARKUP_NAME}"\ndescription: "[bold red]literal[/bold red]"\n---\n# Body\n',
     )
 
     async def _run() -> None:
@@ -523,9 +528,9 @@ def test_home_literal_markup_strings_render_without_interpretation(
         async with app.run_test(size=(100, 30)) as pilot:
             await _wait_ready(pilot, app)
 
-            assert _row_texts(app)[0][0] == "<x>y"
+            assert _row_texts(app)[0][0] == MARKUP_NAME
             preview = _preview(app)
-            assert "<x>y" in preview
+            assert MARKUP_NAME in preview
             assert "[bold red]literal[/bold red]" in preview
 
             await pilot.press("q")

@@ -54,6 +54,14 @@ from skill_lens.models import dumps
 from skill_lens.models.enums import HeadlineState, Visibility
 from skill_lens.registry.loader import list_agents, load_registry
 from tests.fixtures.builders import make_skill, symlink, write_skill
+from tests.fixtures.oshelpers import (
+    deny_read,
+    is_link,
+    make_link,
+    posix_text,
+    read_link,
+    restore_read,
+)
 
 # ---------------------------------------------------------------------------
 # Fixture helpers
@@ -164,7 +172,7 @@ def _setup_rich_fixture(home: Path, project: Path) -> dict[str, Any]:
     opaque_target = vault_dir / "opaque_standalone"
     opaque_target.write_bytes(b"initial opaque standalone bytes\n")
     opaque_link = home / ".gemini" / "config" / "skills" / "opaque_link.md"
-    opaque_link.symlink_to(opaque_target)
+    make_link(opaque_target, opaque_link)
 
     return {
         "large_bin_content": large_bin_content,
@@ -536,7 +544,7 @@ def test_first_visits_do_not_read_files(mock_home: Path) -> None:
     fixtures["lock_path"].write_text('{"skills": {"altered": "9.9"}}', encoding="utf-8")
     # 4. Retarget symlink shortcut
     fixtures["claude_shared"].unlink()
-    os.symlink(fixtures["lowercase_dir"], fixtures["claude_shared"])
+    make_link(fixtures["lowercase_dir"], fixtures["claude_shared"])
     # 5. Alter bytes of an asset
     (fixtures["large_skill_dir"] / "assets" / "nested.txt").write_text(
         "CORRUPTED BYTES AFTER CAPTURE\n", encoding="utf-8"
@@ -1817,16 +1825,16 @@ def test_capture_never_writes_target(mock_home: Path) -> None:
             for d in dirs:
                 p = Path(root) / d
                 rel = str(p.relative_to(base))
-                if p.is_symlink():
-                    state[rel] = (0, 0, os.readlink(p))
+                if is_link(p):
+                    state[rel] = (0, 0, read_link(p))
                 else:
                     st = p.stat()
                     state[rel] = (st.st_mode, st.st_size, b"")
             for f in files:
                 p = Path(root) / f
                 rel = str(p.relative_to(base))
-                if p.is_symlink():
-                    state[rel] = (0, 0, os.readlink(p))
+                if is_link(p):
+                    state[rel] = (0, 0, read_link(p))
                 else:
                     st = p.stat()
                     state[rel] = (st.st_mode, st.st_size, p.read_bytes())
@@ -1917,14 +1925,14 @@ def test_stable_unreadable_copy_retains_parse_and_empty_files(mock_home: Path) -
     home = paths.home()
     skill_dir = home / ".claude" / "skills" / "unreadable_chmod"
     make_skill(skill_dir, "unreadable_chmod", "Unreadable skill.")
-    (skill_dir / "SKILL.md").chmod(0o000)
+    deny_read(skill_dir / "SKILL.md")
 
     try:
         with pytest.raises(IncompleteTreeError) as exc_info:
             capture_session(generation=1, home=home, cwd=home)
         assert exc_info.value.reason in ("denied", "io")
     finally:
-        (skill_dir / "SKILL.md").chmod(0o644)
+        restore_read((skill_dir / "SKILL.md"), 0o644)
 
 
 def test_suffixless_symlink_to_standalone_file(mock_home: Path) -> None:
@@ -1945,7 +1953,7 @@ def test_suffixless_symlink_to_standalone_file(mock_home: Path) -> None:
     reg = load_registry()
     link_path = home / ".gemini" / "config" / "skills" / "shortcut.md"
     link_path.parent.mkdir(parents=True, exist_ok=True)
-    os.symlink(real_file, link_path)
+    make_link(real_file, link_path)
 
     snapshot = capture_session(generation=1, home=home, cwd=home, registry=reg)
     target_entry = next(
@@ -1976,7 +1984,7 @@ def test_case_sensitive_dual_case_preference(mock_home: Path) -> None:
         probe_dir / "A.txt"
     ).read_text(encoding="utf-8")
     if not is_case_sensitive:
-        pytest.skip("Filesystem is case-insensitive; dual distinct physical files unsupported.")
+        pytest.skip("D10 (b): needs two file names this case-insensitive filesystem cannot store")
 
     home = paths.home()
     skill_dir = home / ".claude" / "skills" / "dual_case_skill"
@@ -1992,13 +2000,13 @@ def test_case_sensitive_dual_case_preference(mock_home: Path) -> None:
     if (skill_dir / "skill.md").read_text(encoding="utf-8") == (skill_dir / "SKILL.md").read_text(
         encoding="utf-8"
     ):
-        pytest.skip("Filesystem is case-insensitive; dual distinct physical files unsupported.")
+        pytest.skip("D10 (b): needs two file names this case-insensitive filesystem cannot store")
 
     snapshot = capture_session(generation=1, home=home, cwd=home)
     entry = next(
         e
         for e in snapshot.index.entries
-        if e.name == "dual_case_skill" or e.entrypoint_path.endswith("/dual_case_skill")
+        if e.name == "dual_case_skill" or posix_text(e.entrypoint_path).endswith("/dual_case_skill")
     )
     # Parser prefers SKILL.md over skill.md
     assert entry.name == "dual_case_skill"

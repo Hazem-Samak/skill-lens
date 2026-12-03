@@ -69,6 +69,7 @@ from skill_lens.tui.help import HelpScreen
 from skill_lens.tui.home import HomeScreen
 from skill_lens.tui.json_view import JsonView
 from skill_lens.tui.why import WhyScreen
+from tests.fixtures.oshelpers import IS_WINDOWS
 from tests.fixtures.scenarios import build_scenario
 
 runner = CliRunner()
@@ -497,7 +498,9 @@ def test_home_copies_the_raw_canonical_path_and_emits_one_osc52(
             home = app.screen
             assert isinstance(home, HomeScreen)
             key = app.controller.selected_key
-            assert key is not None and key.startswith("/")
+            assert key is not None and (
+                key.startswith("/") or (IS_WINDOWS and Path(key).is_absolute())
+            )
             display = app.controller.current.display_paths[key]
             assert display != key, "the preview path must be shortened for this assertion"
 

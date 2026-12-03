@@ -20,6 +20,7 @@ from skill_lens.core import paths
 from skill_lens.core.config import is_loadable_for_agent
 from skill_lens.core.discovery import DiscoveredEntry, DiscoveryIndex, discover
 from skill_lens.core.health import classify_entry_health
+from skill_lens.core.oscompat import is_link
 from skill_lens.core.system import (
     ERR_MISSING_FILE,
     ERR_NOT_JSON,
@@ -470,7 +471,7 @@ def _farm_findings(index: DiscoveryIndex) -> list[DoctorFinding]:
         links = [
             path
             for path in (entry.entrypoint_paths or (entry.entrypoint_path,))
-            if Path(path).is_symlink() and not _under(path, library)
+            if is_link(Path(path)) and not _under(path, library)
         ]
         if not links:
             continue

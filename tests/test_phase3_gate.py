@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import ast
 import json
-import os
 from pathlib import Path
 
 import pytest
@@ -42,6 +41,7 @@ from skill_lens.models.diff import (
 from skill_lens.models.enums import Scope
 from skill_lens.models.parsing import ERR_DANGLING_SYMLINK, ERR_SYMLINK_CYCLE
 from tests.fixtures.builders import make_skill, skill_markdown, write_skill, write_text
+from tests.fixtures.oshelpers import make_link
 from tests.fixtures.scenarios import build_scenario, teardown_scenario
 
 GOLDEN_DIR = Path(__file__).parent / "fixtures" / "golden"
@@ -326,7 +326,7 @@ def test_a_dangling_symlink_reports_the_machine_readable_code(mock_home: Path) -
     home = mock_home.resolve()
     link = home / ".claude" / "skills" / "ghost"
     link.parent.mkdir(parents=True)
-    os.symlink(home / "nowhere", link, target_is_directory=True)
+    make_link(home / "nowhere", link, directory=True)
     report = build_diff_report("ghost", home, home)
     copy = report.copies[0]
     assert copy.is_readable is False
@@ -641,7 +641,7 @@ def test_diff_captured_parity_matches_live_reports(mock_home: Path, tmp_path: Pa
 
     # 4. Unreadable / dangling symlink copy
     un_a = mock_home / ".claude" / "skills" / "unreadable-diff"
-    un_a.symlink_to(mock_home / "nonexistent_target")
+    make_link(mock_home / "nonexistent_target", un_a)
     un_b = mock_home / ".agents" / "skills" / "unreadable-diff"
     make_skill(un_b, name="unreadable-diff", description="Valid copy B")
 
@@ -843,7 +843,7 @@ def test_diff_missing_selected_copy_key_raises_value_error(mock_home: Path, tmp_
 
     # 4. Unreadable shortcut (dangling symlink)
     dir_dang1 = mock_home / ".claude" / "skills" / "dangling-skill"
-    dir_dang1.symlink_to(mock_home / "nonexistent_target")
+    make_link(mock_home / "nonexistent_target", dir_dang1)
     dir_dang2 = mock_home / ".agents" / "skills" / "dangling-skill"
     make_skill(dir_dang2, name="dangling-skill", description="Valid Dangling Sibling")
 

@@ -25,6 +25,7 @@ from skill_lens.core.hasher import (
     hash_path_bounded,
     iter_files,
 )
+from skill_lens.core.oscompat import expand_user, is_link, system_root_folder, walk
 from skill_lens.core.parser import (
     FRONTMATTER_DELIM,
     DocumentTooLarge,
@@ -357,7 +358,7 @@ def normalize_cwd(cwd: Path, home: Path) -> Path:
     sandboxed scans inside the sandbox and never escapes into the process's
     real working directory.
     """
-    expanded = Path(cwd).expanduser()
+    expanded = expand_user(Path(cwd))
     if expanded.is_absolute():
         return expanded.resolve()
     return (home / expanded).resolve()
@@ -397,7 +398,7 @@ def _directories_for_root(
     if root.is_absolute:
         if not _absolute_roots_allowed(home):
             return []
-        return [(Path(root.path), False)]
+        return [(system_root_folder(root.path, os.environ), False)]
 
     if not root.is_project:
         if root.base == RootBase.XDG_CONFIG_HOME:
@@ -415,7 +416,7 @@ def _directories_for_root(
     for directory in _ancestor_dirs(cwd, boundary):
         candidate = directory / root.path
         try:
-            if candidate.exists() or candidate.is_symlink():
+            if candidate.exists() or is_link(candidate):
                 results.append((candidate, directory != boundary))
         except OSError:
             continue
@@ -573,7 +574,7 @@ def _list_entries(
     results: list[tuple[Path, bool]] = []
     for child in children:
         check_cancelled(cancelled)
-        if child.is_symlink():
+        if is_link(child):
             try:
                 target = child.resolve()
             except (OSError, RuntimeError):
@@ -672,7 +673,7 @@ def _list_recursive_entries(
             return []
         for child in root_children:
             check_cancelled(cancelled)
-            if child.is_symlink():
+            if is_link(child):
                 try:
                     target = child.resolve()
                 except (OSError, RuntimeError):
@@ -689,7 +690,7 @@ def _list_recursive_entries(
                 found.append((child, True))
 
         visited_real: set[Path] = set()
-        for dirpath, dirnames, filenames in os.walk(base):
+        for dirpath, dirnames, filenames in walk(base):
             check_cancelled(cancelled)
             current = Path(dirpath)
             try:
@@ -727,7 +728,7 @@ def _list_recursive_entries(
             for name in list(dirnames) + list(filenames):
                 check_cancelled(cancelled)
                 child = current / name
-                if child.is_symlink():
+                if is_link(child):
                     try:
                         target = child.resolve()
                     except (OSError, RuntimeError):
@@ -752,7 +753,7 @@ def _list_recursive_entries(
             return []
         for child in root_children:
             check_cancelled(cancelled)
-            if child.is_symlink():
+            if is_link(child):
                 try:
                     target = child.resolve()
                 except (OSError, RuntimeError):
@@ -778,7 +779,7 @@ def _list_recursive_entries(
                     found.append((child, True))
 
         visited_real_pi: set[Path] = set()
-        for dirpath, dirnames, _filenames in os.walk(base):
+        for dirpath, dirnames, _filenames in walk(base):
             check_cancelled(cancelled)
             current = Path(dirpath)
             try:
@@ -814,7 +815,7 @@ def _list_recursive_entries(
         return found
 
     # 3. Standard recursive roots
-    for dirpath, dirnames, _filenames in os.walk(base):
+    for dirpath, dirnames, _filenames in walk(base):
         check_cancelled(cancelled)
         current = Path(dirpath)
         if current == base:
@@ -966,9 +967,9 @@ def discover(
             for base, nested in _directories_for_root(home, cwd, root, boundary):
                 check_cancelled(cancelled)
                 try:
-                    if not base.exists() and not base.is_symlink():
+                    if not base.exists() and not is_link(base):
                         continue
-                    if base.is_dir() and not base.is_symlink() and _unreadable(base):
+                    if base.is_dir() and not is_link(base) and _unreadable(base):
                         index.unreadable_roots.append(
                             UnreadableRoot(
                                 agent_id=agent.id,
@@ -1059,7 +1060,7 @@ def discover(
                         cached,
                         entrypoint_path=str(item.entrypoint),
                         is_file=item.is_file,
-                        is_symlink=item.entrypoint.is_symlink(),
+                        is_symlink=is_link(item.entrypoint),
                         hits=(item.hit,),
                         entrypoint_paths=(str(item.entrypoint),),
                         variant_label=None,
@@ -1169,7 +1170,7 @@ def _build_entry(
         entrypoint_path=str(entrypoint),
         name=name,
         is_file=is_file,
-        is_symlink=entrypoint.is_symlink(),
+        is_symlink=is_link(entrypoint),
         canonical=canonical,
         parse=parse,
         content_hash=content_hash,

@@ -9,6 +9,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from tests.fixtures.oshelpers import make_link
+
 FRONTMATTER_DELIM = "---"
 
 
@@ -34,7 +36,7 @@ def write_skill(
     """Write a skill document into ``directory`` (created if needed)."""
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / filename
-    target.write_text(markdown, encoding="utf-8")
+    target.write_text(markdown, encoding="utf-8", newline="")
     return target
 
 
@@ -56,7 +58,7 @@ def symlink(target: Path, link: Path) -> Path:
     absolute or a relative path.
     """
     link.parent.mkdir(parents=True, exist_ok=True)
-    os.symlink(target, link, target_is_directory=True)
+    make_link(target, link)
     return link
 
 
@@ -69,12 +71,12 @@ def relative_symlink(target: Path, link: Path) -> Path:
     like a separate library.
     """
     link.parent.mkdir(parents=True, exist_ok=True)
-    os.symlink(os.path.relpath(target, link.parent), link, target_is_directory=True)
+    make_link(os.path.relpath(target, link.parent), link)
     return link
 
 
 def write_text(path: Path, content: str) -> Path:
     """Write UTF-8 text, creating parent directories as required."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
+    path.write_text(content, encoding="utf-8", newline="")
     return path

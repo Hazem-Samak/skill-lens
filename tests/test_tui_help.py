@@ -57,6 +57,7 @@ from skill_lens.tui.json_view import JsonView
 from skill_lens.tui.session import SessionController
 from skill_lens.tui.why import WhyScreen
 from tests.fixtures.builders import make_skill
+from tests.fixtures.oshelpers import posix_text
 from tests.fixtures.scenarios import build_scenario
 
 runner = CliRunner()
@@ -1796,7 +1797,9 @@ def test_complete_keyboard_browsing_flow_with_help_json_filters_and_refresh(
             assert _table(app).row_count == len(snapshot.scan.skills)
 
             # Why with a real agent switch, Help and raw JSON.
-            shared_key = next(key for key in _home_row_keys(app) if key.endswith("/shared"))
+            shared_key = next(
+                key for key in _home_row_keys(app) if posix_text(key).endswith("/shared")
+            )
             await _select_home_key(pilot, app, shared_key)
             await pilot.press("enter")
             await _until(pilot, lambda: isinstance(app.screen, WhyScreen), "Why")
@@ -1921,7 +1924,7 @@ def test_complete_keyboard_browsing_flow_with_help_json_filters_and_refresh(
             )
             await pilot.pause()
             assert _table(app).row_count == rows_before + 1
-            assert any(key.endswith("/new-skill") for key in _home_row_keys(app))
+            assert any(posix_text(key).endswith("/new-skill") for key in _home_row_keys(app))
             assert app.controller.selected_key == shared_key
             assert "Shared capability." in str(app.query_one("#preview-pane", Static).content)
             await pilot.press("q")
@@ -2023,11 +2026,11 @@ def test_views_stay_on_captured_data_until_refresh_after_fixture_edits(
             await pilot.pause()
             # The project copy was removed and the live-only skill was added.
             assert _table(app).row_count == rows_before
-            assert any(key.endswith("/added-live") for key in _home_row_keys(app))
+            assert any(posix_text(key).endswith("/added-live") for key in _home_row_keys(app))
             live_key = next(
                 key
                 for key in _home_row_keys(app)
-                if key.endswith("/deploy") and "/project/" not in key
+                if posix_text(key).endswith("/deploy") and "/project/" not in posix_text(key)
             )
             await _select_home_key(pilot, app, live_key)
             assert "EDITED LIVE." in str(app.query_one("#preview-pane", Static).content)

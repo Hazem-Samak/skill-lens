@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from tests.fixtures import farm
+from tests.fixtures.oshelpers import IS_WINDOWS, is_link, is_unreadable_mode, read_link
 from tests.fixtures.scenarios import SCENARIO_NAMES, build_scenario, teardown_scenario
 
 GOLDEN_DIR = Path(__file__).parent / "fixtures" / "golden"
@@ -111,7 +112,7 @@ def test_golden_installations_match_the_scan(name: str, mock_home: Path) -> None
                 )
             # And every path the golden claims really does reach this library.
             reached = {
-                str(Path(p).relative_to(home))
+                Path(p).relative_to(home).as_posix()
                 for entry in index.entries
                 for p in (entry.entrypoint_paths or (entry.entrypoint_path,))
                 if _identity(entry, home) == key
@@ -148,7 +149,7 @@ def test_symlink_farm_is_three_links_one_target(mock_home: Path) -> None:
         mock_home / ".qoder/skills/shared",
     ]
     for link in links:
-        assert link.is_symlink()
+        assert is_link(link)
         assert link.resolve() == canonical
 
 
@@ -156,9 +157,9 @@ def test_symlink_cycle_fixture_is_a_cycle(mock_home: Path) -> None:
     build_scenario("symlink_cycle_guard", mock_home)
     a = mock_home / ".agents/skills/cycle_a"
     b = mock_home / ".agents/skills/cycle_b"
-    assert a.is_symlink() and b.is_symlink()
-    assert os.readlink(a) == str(b)
-    assert os.readlink(b) == str(a)
+    assert is_link(a) and is_link(b)
+    assert read_link(a) == str(b)
+    assert read_link(b) == str(a)
     assert not a.exists()  # unresolved cycle
 
 
@@ -171,6 +172,16 @@ def test_antigravity_file_and_directory(mock_home: Path) -> None:
 def test_tcc_fixture_sets_and_restores_permissions(mock_home: Path) -> None:
     build_scenario("tcc_permission_error", mock_home)
     blocked = mock_home / ".claude/skills/blocked"
+    if IS_WINDOWS:
+        # Mode bits are a POSIX-only fact (D10 (c)); on Windows the same
+        # property is checked through the deny entry: listing fails, then works.
+        assert is_unreadable_mode(blocked)
+        with pytest.raises(PermissionError):
+            os.listdir(blocked)
+        teardown_scenario("tcc_permission_error", mock_home)
+        assert not is_unreadable_mode(blocked)
+        assert sorted(os.listdir(blocked)) == ["SKILL.md"]
+        return
     mode = stat.S_IMODE(blocked.stat().st_mode)
     assert mode == 0o000
     with pytest.raises(PermissionError):
@@ -236,7 +247,7 @@ def test_acceptance_farm_groups_canonical_library(mock_home: Path) -> None:
     canonical_root = mock_home / ".agents/skills"
     assert {p.name for p in canonical_root.iterdir()} == set(farm.CANONICAL_SKILLS)
 
-    links = [p for p in mock_home.rglob("*") if p.is_symlink()]
+    links = [p for p in mock_home.rglob("*") if is_link(p)]
     assert len(links) == farm.canonical_entrypoint_count()
 
     resolved = {p.resolve() for p in links}
@@ -249,4 +260,4 @@ def test_acceptance_farm_separates_scopes(mock_home: Path) -> None:
     assert (mock_home / "project/.agents/skills" / farm.PROJECT_SKILL).is_dir()
     plugin = mock_home / ".codex/.tmp/plugins/plug/skills" / farm.PLUGIN_SKILL
     assert plugin.is_dir()
-    assert ".tmp/plugins" in str(plugin)
+    assert ".tmp/plugins" in plugin.as_posix()

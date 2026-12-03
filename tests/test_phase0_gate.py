@@ -18,6 +18,7 @@ from pathlib import Path
 
 from skill_lens.models import ParseStatus, Scope, SkillInstallation, dumps
 from tests.fixtures import farm
+from tests.fixtures.oshelpers import is_link
 
 
 def _skill_entries(home: Path) -> list[Path]:
@@ -28,13 +29,13 @@ def _skill_entries(home: Path) -> list[Path]:
     will. A symlink entry is itself the installation; its target is canonical.
     """
     entries: list[Path] = []
-    for root in sorted(p for p in home.rglob("skills") if p.is_dir() and not p.is_symlink()):
+    for root in sorted(p for p in home.rglob("skills") if p.is_dir() and not is_link(p)):
         try:
             children = list(root.iterdir())
         except OSError:
             continue
         for child in children:
-            if child.is_symlink():
+            if is_link(child):
                 entries.append(child)
             elif child.is_dir():
                 if child.name == ".system":
@@ -55,7 +56,7 @@ def _inventory(home: Path) -> list[SkillInstallation]:
     by_target: dict[Path, SkillInstallation] = {}
     for entrypoint in _skill_entries(home):
         canonical = entrypoint.resolve()
-        is_symlink = entrypoint.is_symlink()
+        is_symlink = is_link(entrypoint)
 
         scope = Scope.USER
         rel = entrypoint.relative_to(home)
@@ -99,9 +100,7 @@ def test_gate_one_canonical_library_many_entrypoints(mock_home: Path) -> None:
         "each canonical skill must appear exactly once, regardless of symlink count"
     )
 
-    symlink_entrypoints = [
-        ep for i in inventory for ep in i.agent_entrypoints if Path(ep).is_symlink()
-    ]
+    symlink_entrypoints = [ep for i in inventory for ep in i.agent_entrypoints if is_link(Path(ep))]
     assert len(symlink_entrypoints) == farm.canonical_entrypoint_count()
 
     # The canonical source dir is itself a searched root for some agents, so
@@ -115,7 +114,7 @@ def test_gate_one_canonical_library_many_entrypoints(mock_home: Path) -> None:
     ]
     assert len(farm_links) == len(farm.CANONICAL_SKILLS)
     for install in farm_links:
-        symlink_eps = [ep for ep in install.agent_entrypoints if Path(ep).is_symlink()]
+        symlink_eps = [ep for ep in install.agent_entrypoints if is_link(Path(ep))]
         assert len(symlink_eps) == len(farm.AGENT_FARMS)
 
 

@@ -7,7 +7,6 @@ the source of truth the tests verify against.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable
 from pathlib import Path
 
@@ -18,6 +17,7 @@ from tests.fixtures.builders import (
     write_skill,
     write_text,
 )
+from tests.fixtures.oshelpers import deny_read, restore_read
 
 # --- 1. claude_personal_beats_project -------------------------------------
 
@@ -89,14 +89,14 @@ def tcc_permission_error(home: Path) -> None:
     blocked = home / ".claude" / "skills" / "blocked"
     blocked.mkdir(parents=True, exist_ok=True)
     make_skill(blocked, "blocked", "Should be unreadable.")
-    os.chmod(blocked, 0o000)
+    deny_read(blocked)
 
 
 def restore_tcc_permission_error(home: Path) -> None:
     """Restore permissions so tmp_path cleanup can remove the tree."""
     blocked = home / ".claude" / "skills" / "blocked"
     if blocked.exists():
-        os.chmod(blocked, 0o755)
+        restore_read(blocked, 0o755)
 
 
 # --- 7. opencode_ambiguous -------------------------------------------------
