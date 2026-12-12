@@ -3,7 +3,7 @@
 Status: Agreed
 Authorization: Owner requested review and repair of #26, with the coordinator as sole reviewer and DeepSeek implementing; no council or independent reviewers. No merge or release.
 Roster: OpenAI Codex GPT-6.3 Astra (high requested) coordinating; OMP task model tokenharbor/deepseek-v4.1-flash-1017:max implementing. Configured identities from the session and task catalog; no separate provider attestation.
-Reference: pending
+Reference: aecd6492d725c2d128de5b02cc29ee08279078dd
 Risk and review: High (filesystem traversal, config, frozen reports and packaging). Coordinator reviewed the Windows contract and branch against main b340210; owner explicitly replaced independent review for this mission.
 Expected child tasks: eight parallel implementation units before corrections. Coordinator owns gates and commits.
 
