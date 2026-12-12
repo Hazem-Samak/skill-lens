@@ -205,21 +205,30 @@ def update_goldens(request: pytest.FixtureRequest) -> bool:
     return bool(request.config.getoption("--update-goldens"))
 
 
+def _point_home_at_decoy(mp: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Wire ``mp`` to an empty decoy home and drop any inherited XDG config."""
+    decoy = tmp_path_factory.mktemp("decoy_home")
+    set_test_home(mp, decoy)
+    mp.delenv("XDG_CONFIG_HOME", raising=False)
+    return decoy
+
+
 @pytest.fixture(autouse=True)
 def decoy_home(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
     """On Windows, point every home variable at an empty decoy before each test.
 
     It uses its own ``MonkeyPatch``, so a test that sets nothing -- or calls
-    ``monkeypatch.undo()`` -- still cannot reach the real profile. After the
-    test it asserts that the effective home is not the real profile (D9) and
-    removes any deny entry a test left in force (D8). macOS/Linux: no-op.
+    ``monkeypatch.undo()`` -- still cannot reach the real profile. It also
+    clears an inherited ``XDG_CONFIG_HOME`` so an unsandboxed test cannot read
+    the developer's real config. After the test it asserts that the effective
+    home is not the real profile (D9) and removes any deny entry a test left
+    in force (D8). macOS/Linux: no-op.
     """
     if not IS_WINDOWS:
         yield
         return
-    decoy = tmp_path_factory.mktemp("decoy_home")
     mp = pytest.MonkeyPatch()
-    set_test_home(mp, decoy)
+    _point_home_at_decoy(mp, tmp_path_factory)
     try:
         yield
         check_not_real_profile(paths.home())

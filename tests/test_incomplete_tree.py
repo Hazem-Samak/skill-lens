@@ -120,6 +120,75 @@ def test_deterministic_injected_denied_directory(
     assert entry.content_hash is None
 
 
+@pytest.mark.parametrize(
+    ("failure", "reason"),
+    [
+        (PermissionError(13, "Permission denied"), "denied"),
+        (FileNotFoundError(2, "No such file or directory"), "disappeared"),
+        (OSError(5, "Input/output error"), "io"),
+    ],
+    ids=["denied", "disappeared", "io"],
+)
+def test_unreadable_metadata_prunes_walks_and_incomplete_hashes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: OSError,
+    reason: str,
+) -> None:
+    """A child whose link metadata fails is pruned, reported and never hashed."""
+    from types import SimpleNamespace
+
+    from skill_lens.core import hasher, oscompat
+
+    skill = tmp_path / "skill"
+    unknown = skill / "unknown"
+    (unknown / "nested").mkdir(parents=True)
+    (unknown / "nested" / "leak.txt").write_text("unknown target\n", encoding="utf-8")
+    sibling = skill / "sibling"
+    sibling.mkdir()
+    (sibling / "kept.txt").write_text("visible sibling\n", encoding="utf-8")
+    (skill / "SKILL.md").write_text("# Skill\n", encoding="utf-8")
+
+    real_lstat = os.lstat
+
+    def failing_lstat(path: object) -> Any:
+        if Path(path) == unknown:
+            raise failure
+        return real_lstat(path)
+
+    monkeypatch.setattr(
+        oscompat,
+        "os",
+        SimpleNamespace(walk=os.walk, path=os.path, lstat=failing_lstat, fspath=os.fspath),
+    )
+    monkeypatch.setattr(
+        hasher,
+        "prune_junctions",
+        lambda dirpath, dirnames, *, onerror=None: oscompat.prune_junctions(
+            dirpath, dirnames, "win32", onerror=onerror
+        ),
+    )
+
+    # The public predicate still answers "not a junction" for an unknown path.
+    assert oscompat.is_junction(unknown, "win32") is False
+
+    walked = [Path(dirpath) for dirpath, _dirnames, _filenames in oscompat.walk(skill, "win32")]
+    assert skill in walked
+    assert sibling in walked
+    assert unknown not in walked
+    assert unknown / "nested" not in walked
+
+    with pytest.raises(IncompleteTreeError) as info:
+        iter_files(skill)
+    assert info.value.path == unknown
+    assert info.value.reason == reason
+
+    with pytest.raises(IncompleteTreeError) as hash_info:
+        hash_path(skill)
+    assert hash_info.value.path == unknown
+    assert hash_info.value.reason == reason
+
+
 def test_denied_file_raises_incomplete_tree_error(
     mock_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

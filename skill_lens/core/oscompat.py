@@ -23,7 +23,7 @@ import ntpath
 import os
 import stat
 import sys
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -48,15 +48,24 @@ def is_link_stat(st: Any, platform: str = sys.platform) -> bool:
     return False
 
 
-def is_junction(path: str | os.PathLike[str], platform: str = sys.platform) -> bool:
-    """True only for a Windows junction (never on macOS/Linux)."""
+def _is_junction(path: str | os.PathLike[str], platform: str = sys.platform) -> bool:
+    """Whether ``lstat`` reports a Windows junction; may raise if it cannot be read."""
     if platform != "win32":
         return False
+    st = os.lstat(path)
+    return not stat.S_ISLNK(st.st_mode) and is_link_stat(st, platform)
+
+
+def is_junction(path: str | os.PathLike[str], platform: str = sys.platform) -> bool:
+    """True only for a Windows junction (never on macOS/Linux).
+
+    A path whose metadata cannot be read is not reported as a junction;
+    :func:`prune_junctions` prunes such an unknown child instead of walking it.
+    """
     try:
-        st = os.lstat(path)
+        return _is_junction(path, platform)
     except (OSError, ValueError):
         return False
-    return not stat.S_ISLNK(st.st_mode) and is_link_stat(st, platform)
 
 
 def is_link(path: Path, platform: str = sys.platform) -> bool:
@@ -150,19 +159,41 @@ def read_error_reason(
 
 
 def prune_junctions(
-    dirpath: str | os.PathLike[str], dirnames: list[str], platform: str = sys.platform
+    dirpath: str | os.PathLike[str],
+    dirnames: list[str],
+    platform: str = sys.platform,
+    *,
+    onerror: Callable[[OSError], None] | None = None,
 ) -> list[str]:
     """Remove Windows junctions from an ``os.walk`` ``dirnames`` list.
 
-    Returns the removed names. ``os.walk`` never descends a directory symlink;
-    this gives a junction the same treatment. A no-op off Windows.
+    Returns the junction names removed. ``os.walk`` never descends a directory
+    symlink; this gives a junction the same treatment. A child whose metadata
+    cannot be read is pruned too -- descending it would guess at an unknown
+    target -- and is reported to ``onerror`` with its path when a callback is
+    given. A no-op off Windows.
     """
     if platform != "win32":
         return []
-    removed = [name for name in dirnames if is_junction(os.path.join(dirpath, name), platform)]
-    if removed:
-        dirnames[:] = [name for name in dirnames if name not in removed]
-    return removed
+    junctions: list[str] = []
+    kept_count = 0
+    for name in dirnames:
+        child = os.path.join(dirpath, name)
+        try:
+            junction = _is_junction(child, platform)
+        except OSError as err:
+            if err.filename is None:
+                err.filename = os.fspath(child)
+            if onerror is not None:
+                onerror(err)
+            continue
+        if junction:
+            junctions.append(name)
+            continue
+        dirnames[kept_count] = name
+        kept_count += 1
+    del dirnames[kept_count:]
+    return junctions
 
 
 def walk(
@@ -172,7 +203,9 @@ def walk(
 
     The caller still sees each junction in ``dirnames`` (as it sees a
     directory symlink on macOS/Linux); it is pruned only after the caller has
-    looked at the step, just before ``os.walk`` would descend it.
+    looked at the step, just before ``os.walk`` would descend it. A child whose
+    metadata cannot be read is pruned the same way, so no walk guesses at an
+    unknown target.
     """
     for dirpath, dirnames, filenames in os.walk(top):
         yield dirpath, dirnames, filenames
@@ -281,12 +314,15 @@ def system_root_folder(path_text: str, environ: Mapping[str, str]) -> Path:
 def is_real_console(stream: object) -> bool:
     """True when ``stream`` writes to (or reads from) a real Windows console.
 
-    Decided from the raw object under the text stream (``_WindowsConsoleIO``),
-    not from ``isatty()``: ``NUL`` answers ``isatty()`` yet is no console.
+    Decided from the console object under the text stream
+    (``_WindowsConsoleIO``), not from ``isatty()``: ``NUL`` answers
+    ``isatty()`` yet is no console. A buffered text stream hides the console
+    under ``buffer.raw``; an unbuffered one (``-u``, ``PYTHONUNBUFFERED``)
+    exposes it as ``buffer`` itself.
     """
     buffer = getattr(stream, "buffer", None)
-    raw = getattr(buffer, "raw", None)
-    return type(raw).__name__ == "_WindowsConsoleIO"
+    candidate = getattr(buffer, "raw", buffer)
+    return type(candidate).__name__ == "_WindowsConsoleIO"
 
 
 def needs_modern_windows_console(stream: object, platform: str = sys.platform) -> bool:

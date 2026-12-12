@@ -9,7 +9,8 @@ why. Skill Lens checks local `SKILL.md` files offline and leaves them untouched.
 
 ## Quick start
 
-Requires Python 3.11+ on macOS, Linux or Windows ([Windows notes](#windows-notes)).
+Requires Python 3.11+ on macOS or Linux. Native Windows support is unreleased;
+run it from a checkout ([Windows notes](#windows-notes)).
 
 ```sh
 uv tool install skill-lens-cli
@@ -94,10 +95,12 @@ skill-lens doctor --fail-on error
 
 ## Windows notes
 
-- **Install** the same way as on macOS and Linux: `uv tool install skill-lens-cli`
-  or `pipx install skill-lens-cli`, then run `skill-lens` in PowerShell or `cmd`.
-  Your home folder is `%USERPROFILE%`. Paths under it are shown as `~/...`
-  with forward slashes, and `--json` keeps full Windows paths.
+- **Install.** Windows support is unreleased and not in the published 0.3.0
+  release. From a checkout, run `python -m pip install -e .` in a Python 3.11+
+  virtual environment, or `python -m pip install -e ".[tui]"` to add the
+  full-screen app, then run `skill-lens` in PowerShell or `cmd`.
+- **Home folder.** Your home folder is `%USERPROFILE%`. Paths under it are shown
+  as `~/...` with forward slashes, and `--json` keeps full Windows paths.
 - **Junctions and symlinks.** Skill Lens treats a folder junction
   (`mklink /J`) like a folder symlink, and `is_symlink` is `true` for both in
   JSON. You can make a junction without special rights. A real symlink needs

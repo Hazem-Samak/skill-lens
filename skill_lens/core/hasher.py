@@ -67,7 +67,9 @@ def iter_files(root: Path, *, cancelled: Callable[[], bool] | None = None) -> li
     """Return the hashable files under ``root`` in sorted, stable order.
 
     Only relative paths are returned, sorted as POSIX strings so the same tree
-    fingerprints identically on macOS and Linux.
+    fingerprints identically on macOS and Linux. On Windows a child whose link
+    metadata cannot be read is pruned like a junction and reaches the caller as
+    :class:`IncompleteTreeError` through the walk error path.
     """
     check_cancelled(cancelled)
     collected: list[Path] = []
@@ -83,8 +85,9 @@ def iter_files(root: Path, *, cancelled: Callable[[], bool] | None = None) -> li
         # Windows only (a no-op elsewhere): a junction is treated like a
         # directory symlink on macOS/Linux -- a live one is not descended and
         # adds nothing; one that cannot be resolved makes the tree incomplete
-        # with the reason the matching symlink gives.
-        for name in prune_junctions(dirpath, dirnames):
+        # with the reason the matching symlink gives. A child whose metadata
+        # cannot be read is pruned the same way and reported as a walk error.
+        for name in prune_junctions(dirpath, dirnames, onerror=_on_walk_error):
             reason = unresolvable_link_reason(os.path.join(dirpath, name))
             if reason is not None:
                 link_errors.append(IncompleteTreeError(path=Path(dirpath) / name, reason=reason))

@@ -210,6 +210,17 @@ def _icacls(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run([_system_tool("icacls.exe"), *args], capture_output=True, text=True)
 
 
+def _deniable_children(path: Path) -> list[Path]:
+    """Files a folder's deny entry must cover, never one reached through a link.
+
+    ``Path.rglob`` enters a Windows junction on Python 3.11, so a link in the
+    tree could walk out of the test's folder. :func:`tree_entries` lists each
+    link once and never enters it, and the deny entry does not govern a link's
+    target: opening a linked child says nothing about the folder's own access.
+    """
+    return [child for child in tree_entries(path) if not is_link(child) and child.is_file()]
+
+
 def deny_read(path: Path) -> None:
     """Make ``path`` unreadable, exactly like ``chmod 000`` on POSIX.
 
@@ -219,18 +230,22 @@ def deny_read(path: Path) -> None:
     ``SYNCHRONIZE`` and ``READ_CONTROL``, after which the account can no
     longer remove the entry (measured). The denial is verified -- listing
     the folder and opening a child by its full path must both fail -- or the
-    test is skipped under D10 (d) after the entry is removed again.
+    test is skipped under D10 (d) after the entry is removed again. A link is
+    refused up front: its deny entry would sit on the link, not its target.
     """
     if not IS_WINDOWS:
         os.chmod(path, 0o000)
         return
     path = Path(path)
-    children = [child for child in path.rglob("*") if child.is_file()] if path.is_dir() else []
-    rights = "(OI)(CI)(RD)" if path.is_dir() else "(RD)"
+    if is_link(path):
+        raise ValueError(f"refusing to deny access through a link: {path}")
+    is_dir = path.is_dir()
+    children = _deniable_children(path) if is_dir else []
+    rights = "(OI)(CI)(RD)" if is_dir else "(RD)"
     result = _icacls(str(path), "/deny", f"*{current_sid()}:{rights}")
     if result.returncode != 0:
         pytest.skip(f"{D10_D} (icacls: {result.stdout.strip()} {result.stderr.strip()})")
-    _DENIED[str(path)] = path.is_dir()
+    _DENIED[str(path)] = is_dir
     blocked = _check_blocked(path, children)
     if not blocked:
         restore_read(path)
@@ -261,12 +276,16 @@ def _check_blocked(path: Path, children: list[Path]) -> bool:
 
 
 def restore_read(path: Path, mode: int = 0o755) -> None:
-    """Undo :func:`deny_read`: ``chmod mode`` on POSIX, remove the deny entry on Windows."""
+    """Undo :func:`deny_read`: ``chmod mode`` on POSIX, remove the deny entry on Windows.
+
+    On Windows a path stays tracked until its entry is gone and the folder is
+    readable again, so a failure can be retried by :func:`restore_all_denied`.
+    """
     if not IS_WINDOWS:
         os.chmod(path, mode)
         return
     key = str(Path(path))
-    is_dir = _DENIED.pop(key, None)
+    is_dir = _DENIED.get(key)
     if is_dir is None:
         return
     # Not recursive (no ``/t``): removing the entry from this folder also
@@ -278,7 +297,13 @@ def restore_read(path: Path, mode: int = 0o755) -> None:
             f"could not restore access to {key}: {result.stdout.strip()} {result.stderr.strip()}"
         )
     if is_dir:
-        os.listdir(key)  # raises if the folder is still blocked
+        try:
+            os.listdir(key)
+        except OSError as err:
+            raise AssertionError(f"restored the deny entry but {key} is still unreadable") from err
+    # Only a path whose entry is gone and readable leaves the bookkeeping, so
+    # a failed restore stays tracked for the finalizer to retry.
+    _DENIED.pop(key, None)
 
 
 def is_denied(path: Path) -> bool:
@@ -287,9 +312,21 @@ def is_denied(path: Path) -> bool:
 
 
 def restore_all_denied() -> None:
-    """Remove every deny entry still in force (the per-test finalizer)."""
+    """Remove every deny entry still in force (the per-test finalizer).
+
+    Every tracked path is attempted even when an earlier restore fails; a
+    path that could not be restored stays tracked, and the failures are
+    raised together once all paths have been tried.
+    """
+    failures: list[tuple[str, AssertionError | OSError]] = []
     for key in list(_DENIED):
-        restore_read(Path(key))
+        try:
+            restore_read(Path(key))
+        except (AssertionError, OSError) as err:
+            failures.append((key, err))
+    if failures:
+        detail = "; ".join(f"{key}: {err}" for key, err in failures)
+        raise AssertionError(f"could not restore {len(failures)} denied path(s): {detail}")
 
 
 def is_unreadable_mode(path: Path) -> bool:

@@ -41,6 +41,7 @@ import ast
 import importlib.util
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -710,23 +711,34 @@ def _make_packaging_subprocess_runner(
                     default_site = (
                         default_venv / "lib" / "python3.11" / "site-packages" / "skill_lens"
                     )
+
+                    def materialize(relative: Path) -> str:
+                        # The strict containment check needs a real file inside
+                        # the lane, so the double plants its synthetic origin in
+                        # its own temporary cwd rather than only returning text.
+                        path = default_site / relative
+                        if cwd is not None:
+                            path.parent.mkdir(parents=True, exist_ok=True)
+                            path.write_text("", encoding="utf-8")
+                        return str(path)
+
                     if "skill_lens.tui" in code_arg:
                         pkg_p = (
                             endpoint_pkg_provenance
                             if endpoint_pkg_provenance is not None
-                            else str(default_site / "__init__.py")
+                            else materialize(Path("__init__.py"))
                         )
                         tui_p = (
                             endpoint_tui_provenance
                             if endpoint_tui_provenance is not None
-                            else str(default_site / "tui" / "__init__.py")
+                            else materialize(Path("tui", "__init__.py"))
                         )
                         out = f"{pkg_p}\n{tui_p}\n"
                         return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
                     pkg_p = (
                         base_provenance
                         if base_provenance is not None
-                        else str(default_site / "__init__.py")
+                        else materialize(Path("__init__.py"))
                     )
                     return subprocess.CompletedProcess(cmd, 0, stdout=f"{pkg_p}\n", stderr="")
                 if "find_spec('textual')" in code_arg:
@@ -961,8 +973,8 @@ def test_verify_tui_endpoint_install_invalid_provenance_fails(
 ) -> None:
     """verify_tui_endpoint_install must fail when package or tui module provenance is outside venv.
 
-    Covers BOTH origin branches of:
-        if str(venv_dir) not in pkg_prov or str(venv_dir) not in tui_prov:
+    Covers BOTH halves of the resolved-containment checks for the installed
+    package and the TUI module.
     """
     invoking_cwd = tmp_path / "invoking_cwd"
     invoking_cwd.mkdir()
@@ -1299,9 +1311,90 @@ def test_is_inside_accepts_another_spelling_of_the_same_folder(tmp_path: Path) -
     assert not smoke_wheel.is_inside(str(outside), venv)
 
 
-def test_every_smoke_subprocess_decodes_child_output_as_utf8() -> None:
-    """Text-mode child output must not be decoded with the Windows code page."""
-    source = (REPO_ROOT / "scripts" / "smoke_wheel.py").read_text(encoding="utf-8")
-    text_calls = source.count("text=True,")
-    assert text_calls > 0
-    assert source.count('encoding="utf-8",\n') >= text_calls
+def test_is_inside_rejects_sibling_prefix_escapes_and_outward_links(tmp_path: Path) -> None:
+    """Only real resolved containment passes; spelling tricks must not.
+
+    A text test over ``str(parent)`` accepted all three of these, so each is a
+    regression case for the old shortcut rather than a restatement of it.
+    """
+    venv = tmp_path / "venv"
+    module = venv / "lib" / "site-packages" / "skill_lens" / "__init__.py"
+    module.parent.mkdir(parents=True)
+    module.write_text("", encoding="utf-8")
+    assert smoke_wheel.is_inside(str(module), venv)
+
+    sibling = Path(f"{venv}-other") / "lib" / "site-packages" / "skill_lens" / "__init__.py"
+    sibling.parent.mkdir(parents=True)
+    sibling.write_text("", encoding="utf-8")
+    assert str(venv) in str(sibling)
+    assert not smoke_wheel.is_inside(str(sibling), venv)
+
+    escape = tmp_path / "outside" / "skill_lens" / "__init__.py"
+    escape.parent.mkdir(parents=True)
+    escape.write_text("", encoding="utf-8")
+    escaping = venv / ".." / "outside" / "skill_lens" / "__init__.py"
+    assert str(venv) in str(escaping)
+    assert not smoke_wheel.is_inside(str(escaping), venv)
+
+    # An outward folder link is inside the venv lexically but not after resolving.
+    link = make_link(tmp_path / "outside", venv / "link", directory=True)
+    through_link = link / "skill_lens" / "__init__.py"
+    assert str(venv) in str(through_link)
+    assert not smoke_wheel.is_inside(str(through_link), venv)
+
+
+def test_is_inside_fails_closed_for_missing_relative_and_folder_origins(
+    tmp_path: Path,
+) -> None:
+    """Unverifiable origins must be rejected; non-strict resolution is not enough."""
+    venv = tmp_path / "venv"
+    venv.mkdir()
+    module = venv / "site-packages" / "skill_lens" / "__init__.py"
+    assert not smoke_wheel.is_inside(str(module), venv)  # missing file
+    module.parent.mkdir(parents=True)
+    module.write_text("", encoding="utf-8")
+    assert not smoke_wheel.is_inside(str(module), venv / "missing")  # missing parent
+    assert not smoke_wheel.is_inside("site-packages/skill_lens/__init__.py", venv)
+    assert not smoke_wheel.is_inside(str(venv), venv)  # the parent itself
+    assert not smoke_wheel.is_inside(str(module.parent), venv)  # not a file
+
+
+def test_python_probe_emits_a_unicode_path_as_utf8_under_a_legacy_locale(
+    tmp_path: Path,
+) -> None:
+    """A Unicode virtualenv path must survive the probe child's legacy encoding.
+
+    On Windows a child with UTF-8 mode off encodes stdout with its legacy code
+    page, which cannot represent the Cyrillic/CJK venv path; only the ``-X
+    utf8`` argv can print it. The parent decodes the bytes as UTF-8 exactly as
+    the smoke lanes do, so a code-page-encoded child fails instead of arriving
+    as replacement text.
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    expected = "venv-\u8def\u5f84-\u00e9"
+    code = r"print('venv-\u8def\u5f84-\u00e9')"
+    child_env = {
+        **os.environ,
+        "HOME": str(home),
+        "USERPROFILE": str(home),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "PYTHONUTF8": "0",
+        "PYTHONCOERCECLOCALE": "0",
+        "LC_ALL": "C",
+        "LANG": "C",
+    }
+    for key in ("PYTHONIOENCODING", "PYTHONLEGACYWINDOWSSTDIO"):
+        child_env.pop(key, None)
+
+    result = subprocess.run(
+        smoke_wheel.python_probe(Path(sys.executable), code),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="strict",
+        check=True,
+        env=child_env,
+        timeout=60,
+    )
+    assert result.stdout.strip() == expected

@@ -27,3 +27,9 @@ All below accepted. Each row owns the named code and its focused regression case
 ## Acceptance
 
 The coordinator verifies the actual changes, negative controls, delayed redraw, synthetic HOME cases and the four gates (`pytest --cov=skill_lens`, `mypy`, `ruff check .`, `ruff format --check .`). Require coverage at least 90%, unchanged goldens and snapshots, the two wheel jobs and all twelve platform/Python jobs green on the final PR head. Confirm no conflicts or outstanding change requests. The contributor's earlier Windows 11 manual pass is historical evidence, not a new run.
+
+## Execution receipt
+
+Eight OMP implementation tasks used `tokenharbor/deepseek-v4.1-flash-1017:max` (task receipts). Ten follow-up turns on those same tasks addressed review findings, mainly reducing duplicate helpers and tests, strengthening wheel checks and waiting for actual widget state. No review agents, failed launches or model substitutions. About 25 minutes from freeze to focused proof; billed token totals unavailable. The coordinator reviewed and ran checks. Console tests reuse the existing D7 fixtures in `test_windows_support.py`; two pruning test doubles there were updated for the error callback.
+
+The original macOS baseline passed (1,719 tests, eight skips, 91.12% coverage). The focused run passed 393 tests with eight platform skips. A delayed Doctor redraw reproduced the CI failure before and passed after; a pseudo-terminal session opened Doctor, opened and closed JSON, and quit with exit 0. Running selected new cases against the old code produced 14 failures, including incorrect wheel origins, unsafe walks, console detection, stale roots and failed cleanup. Retaining inherited XDG config and removing UTF-8 from interpreter probes also failed their respective checks. Final hosted evidence belongs to the checks on the PR head, not an earlier green revision.

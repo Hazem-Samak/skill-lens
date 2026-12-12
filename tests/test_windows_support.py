@@ -12,6 +12,7 @@ import io
 import os
 import stat
 import sys
+from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import Any
@@ -32,12 +33,11 @@ from skill_lens.core.hasher import (
 from skill_lens.core.parser import canonicalize
 from skill_lens.core.resolver import (
     Candidate,
-    _absolute_root_text,
     _lexical_display,
     _winner_label,
 )
 from skill_lens.models.enums import Scope
-from skill_lens.models.parsing import CanonicalStatus
+from skill_lens.models.parsing import CanonicalResult, CanonicalStatus
 from skill_lens.registry import REGISTRY_DIR
 from skill_lens.registry.loader import load_agent_file, roots_for_platform
 from skill_lens.render import make_console
@@ -436,23 +436,41 @@ def _built_program_data_root() -> str:
     return str(Path(_WIN_PROGRAM_DATA, "OpenAI", "Codex", "skills"))
 
 
-def test_absolute_root_text_names_the_real_folder() -> None:
-    """The Windows template renders as the folder discovery actually searched."""
-    template = "%ProgramData%/OpenAI/Codex/skills"
-    assert _absolute_root_text(template, {"ProgramData": _WIN_PROGRAM_DATA}) == (
-        _built_program_data_root()
-    )
-    assert _absolute_root_text(template, {}) == str(
-        Path("C:\\ProgramData", "OpenAI", "Codex", "skills")
-    )
-
-
-def test_absolute_root_text_leaves_other_roots_as_written() -> None:
-    """A POSIX system root and a home-relative root stay byte-identical to the registry text."""
-    env = {"ProgramData": _WIN_PROGRAM_DATA}
-    assert _absolute_root_text("/etc/codex/skills", env) == "/etc/codex/skills"
-    assert _absolute_root_text("/etc/codex/skills", {}) == "/etc/codex/skills"
-    assert _absolute_root_text(".codex/skills", env) == ".codex/skills"
+@pytest.mark.parametrize(
+    ("platform", "root_id", "entrypoint", "expected"),
+    [
+        (
+            "win32",
+            "codex_programdata",
+            r"D:\Captured\OpenAI\Codex\skills\demo",
+            r"the absolute root D:\Captured\OpenAI\Codex\skills",
+        ),
+        (
+            "win32",
+            "codex_programdata",
+            r"\\fileserver\programs\OpenAI\Codex\skills\demo",
+            r"the absolute root \\fileserver\programs\OpenAI\Codex\skills",
+        ),
+        (
+            "win32",
+            "codex_programdata",
+            r"D:\PROGRA~1\OpenAI\Codex\skills\demo",
+            r"the absolute root D:\PROGRA~1\OpenAI\Codex\skills",
+        ),
+        ("linux", "codex_etc", "/etc/codex/skills/demo", "the absolute root /etc/codex/skills"),
+        ("linux", "codex_global", ".codex/skills/demo", "the global root ~/.codex/skills"),
+    ],
+)
+def test_winner_label_names_the_captured_root(
+    platform: str, root_id: str, entrypoint: str, expected: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The label is the hit's parent even while ProgramData is mismatched or gone."""
+    codex = load_agent_file(REGISTRY_DIR / "codex.toml", platform)
+    candidate = _system_root_candidate(root_id, entrypoint)
+    monkeypatch.setenv("ProgramData", _WIN_PROGRAM_DATA)
+    assert _winner_label(codex, candidate) == expected
+    monkeypatch.delenv("ProgramData")
+    assert _winner_label(codex, candidate) == expected
 
 
 def _system_root_candidate(root_id: str, entrypoint: str) -> Candidate:
@@ -478,6 +496,32 @@ def _system_root_candidate(root_id: str, entrypoint: str) -> Candidate:
         is_file=False,
     )
     return Candidate(entry=entry, hit=hit, searched=True, overridden=False)
+
+
+def test_winner_label_uses_the_hit_entrypoint_for_a_merged_entry() -> None:
+    """A merged entry's other paths cannot move the label away from the hit."""
+    codex = load_agent_file(REGISTRY_DIR / "codex.toml", "win32")
+    system = next(root for root in codex.roots if root.is_absolute)
+    reached = r"\\fileserver\programs\OpenAI\Codex\skills\demo"
+    candidate = _system_root_candidate(system.id, reached)
+    merged = replace(
+        candidate,
+        entry=replace(
+            candidate.entry,
+            entrypoint_path=r"C:\Merged\skills\demo",
+            is_symlink=True,
+            canonical=CanonicalResult(
+                status=CanonicalStatus.OK,
+                entrypoint_path=r"C:\Merged\skills\demo",
+                resolved_path=r"D:\Libraries\shared\demo",
+                is_symlink=True,
+            ),
+            entrypoint_paths=(reached, r"D:\Elsewhere\skills\demo"),
+        ),
+    )
+    assert _winner_label(codex, merged) == (
+        r"the absolute root \\fileserver\programs\OpenAI\Codex\skills"
+    )
 
 
 @pytest.mark.parametrize("platform", ["linux", "win32"])
@@ -525,6 +569,21 @@ def test_real_console_is_decided_by_the_raw_object_not_isatty() -> None:
     assert not oscompat.is_real_console(None)
 
 
+def test_unbuffered_console_is_the_buffer_itself() -> None:
+    """``-u`` puts ``_WindowsConsoleIO`` directly on ``buffer``; NUL stays a non-console."""
+    console = SimpleNamespace(buffer=_WindowsConsoleIO(), isatty=lambda: False)
+    assert oscompat.is_real_console(console)
+    assert cli._stream_isatty(console, "win32")
+    assert not oscompat.needs_modern_windows_console(console, "win32")
+    nul = SimpleNamespace(buffer=io.FileIO(os.devnull, "w"), isatty=lambda: True)
+    try:
+        assert not oscompat.is_real_console(nul)
+        assert not cli._stream_isatty(nul, "win32")
+        assert oscompat.needs_modern_windows_console(nul, "win32")
+    finally:
+        nul.buffer.close()
+
+
 def test_modern_console_needed_only_for_windows_non_consoles() -> None:
     pipe = io.StringIO()
     assert oscompat.needs_modern_windows_console(pipe, "win32")
@@ -550,6 +609,20 @@ def test_prepare_streams_reconfigures_only_windows_non_consoles() -> None:
     posix = _Recorder()
     oscompat.prepare_streams([posix], "linux")
     assert posix.calls == []
+
+
+def test_prepare_streams_reconfigures_unbuffered_non_consoles_only() -> None:
+    console = _Recorder()
+    console.buffer = _WindowsConsoleIO()
+    null = io.FileIO(os.devnull, "w")
+    piped = _Recorder()
+    piped.buffer = null
+    try:
+        oscompat.prepare_streams([console, piped], "win32")
+    finally:
+        null.close()
+    assert console.calls == []
+    assert piped.calls == [{"encoding": "utf-8", "newline": "\n"}]
 
 
 def test_prepare_streams_survives_a_failing_reconfigure() -> None:
@@ -805,7 +878,7 @@ def test_prune_junctions_windows_branch_on_plain_folders(
     assert oscompat.prune_junctions(tmp_path, names, "win32") == []
     assert names == ["plain", "junction"]
     monkeypatch.setattr(
-        oscompat, "is_junction", lambda path, platform: Path(path).name == "junction"
+        oscompat, "_is_junction", lambda path, platform: Path(path).name == "junction"
     )
     assert oscompat.prune_junctions(tmp_path, names, "win32") == ["junction"]
     assert names == ["plain"]
@@ -821,7 +894,7 @@ def test_iter_files_records_a_pruned_link_it_cannot_resolve(
     (skill / "live" / "inside.txt").write_text("hidden\n", encoding="utf-8")
     (skill / "broken").mkdir()
 
-    def fake_prune(dirpath: object, dirnames: list[str]) -> list[str]:
+    def fake_prune(dirpath: object, dirnames: list[str], *, onerror: Any = None) -> list[str]:
         removed = [name for name in dirnames if name in ("live", "broken")]
         dirnames[:] = [name for name in dirnames if name not in removed]
         return removed

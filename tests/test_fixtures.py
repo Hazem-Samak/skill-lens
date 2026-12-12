@@ -9,15 +9,18 @@ from __future__ import annotations
 import json
 import os
 import stat
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from tests.fixtures import farm
+from skill_lens.core import paths
+from tests.fixtures import farm, oshelpers
 from tests.fixtures.oshelpers import (
     IS_WINDOWS,
     is_link,
     is_unreadable_mode,
+    make_folder_link,
     read_link,
     tree_entries,
 )
@@ -267,3 +270,105 @@ def test_acceptance_farm_separates_scopes(mock_home: Path) -> None:
     plugin = mock_home / ".codex/.tmp/plugins/plug/skills" / farm.PLUGIN_SKILL
     assert plugin.is_dir()
     assert ".tmp/plugins" in plugin.as_posix()
+
+
+# --- Deny bookkeeping and link safety ---------------------------------------
+
+
+def _completed(
+    returncode: int, stdout: str = "", stderr: str = ""
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess([], returncode, stdout, stderr)
+
+
+def _fake_windows_deny(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exercise the Windows deny path without touching real permissions."""
+    monkeypatch.setattr(oshelpers, "IS_WINDOWS", True)
+    monkeypatch.setattr(oshelpers, "current_sid", lambda: "S-1-5-21-synthetic")
+    monkeypatch.setattr(oshelpers, "_DENIED", {})
+    monkeypatch.setattr(oshelpers, "_icacls", lambda *args: _completed(0))
+
+
+def test_deny_read_does_not_enter_or_open_a_linked_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    blocked = tmp_path / "blocked"
+    blocked.mkdir()
+    (blocked / "real.txt").write_text("kept", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("outside", encoding="utf-8")
+    make_folder_link(outside, blocked / "linked")
+    _fake_windows_deny(monkeypatch)
+    seen: list[Path] = []
+    monkeypatch.setattr(
+        oshelpers, "_check_blocked", lambda path, children: seen.extend(children) or True
+    )
+
+    oshelpers.deny_read(blocked)
+
+    assert oshelpers.is_denied(blocked)
+    assert [child.name for child in seen] == ["real.txt"]
+
+
+def test_deny_read_refuses_to_deny_a_link_itself(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "SKILL.md").write_text("target", encoding="utf-8")
+    link = make_folder_link(target, tmp_path / "link")
+    _fake_windows_deny(monkeypatch)
+
+    with pytest.raises(ValueError, match="link"):
+        oshelpers.deny_read(link)
+
+    assert not oshelpers.is_denied(link)
+
+
+@pytest.mark.parametrize("failure", ["remove", "verify"])
+def test_restore_all_denied_keeps_failure_and_restores_sibling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """A failed restore stays tracked and never stops the sibling's restore."""
+    good = tmp_path / "good"
+    good.mkdir()
+    bad = tmp_path / ("gone" if failure == "verify" else "blocked")
+    if failure == "remove":
+        bad.mkdir()
+    _fake_windows_deny(monkeypatch)
+    monkeypatch.setattr(oshelpers, "_DENIED", {str(bad): True, str(good): True})
+
+    def fake_icacls(path: str, *args: str) -> subprocess.CompletedProcess[str]:
+        failed = failure == "remove" and path == str(bad)
+        return _completed(5) if failed else _completed(0)
+
+    monkeypatch.setattr(oshelpers, "_icacls", fake_icacls)
+
+    with pytest.raises(AssertionError, match="1 denied path"):
+        oshelpers.restore_all_denied()
+
+    assert oshelpers.is_denied(bad)
+    assert not oshelpers.is_denied(good)
+
+
+# --- The Windows decoy home -------------------------------------------------
+
+
+def test_decoy_home_clears_inherited_xdg_config_home(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unsandboxed Windows test must not read the developer's real config."""
+    import tests.conftest as conftest
+
+    inherited = tmp_path_factory.mktemp("inherited_xdg")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(inherited))
+    previous = paths.get_sandbox()
+    paths.set_sandbox(None)
+    try:
+        decoy = conftest._point_home_at_decoy(monkeypatch, tmp_path_factory)
+        resolved = paths.xdg_config_home().resolve()
+    finally:
+        paths.set_sandbox(previous)
+
+    assert resolved == (decoy / ".config").resolve()

@@ -22,13 +22,16 @@ import json
 import os
 import string
 from pathlib import Path
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
 import pytest
 
 from skill_lens.cli import app
+from skill_lens.core import config as config_module
 from skill_lens.core import discovery as discovery_module
 from skill_lens.core import paths
+from skill_lens.core.config import ResolvedAgentControls, resolve_agent_controls
 from skill_lens.core.discovery import discover
 from skill_lens.core.resolver import resolve_skill
 from skill_lens.models.enums import HeadlineState
@@ -266,7 +269,7 @@ def test_mixed_case_and_drive_letter_spellings_find_the_same_skills(home: Path) 
         assert _skill_summary(_scan(home, "--cwd", spelling)) == expected, spelling
 
 
-@pytest.mark.parametrize("style", ["backslash", "forward", "other-case"])
+@pytest.mark.parametrize("style", ["backslash", "forward", "other-case", "folder"])
 def test_codex_disabled_path_spellings(home: Path, style: str) -> None:
     (home / ".git").mkdir()
     skill_dir = home / ".codex" / "skills" / "calculator"
@@ -276,6 +279,8 @@ def test_codex_disabled_path_spellings(home: Path, style: str) -> None:
         written = written.replace("\\", "/")
     elif style == "other-case":
         written = written.swapcase()
+    elif style == "folder":
+        written = str(skill_dir.resolve())
     config = home / ".codex" / "config.toml"
     config.write_text(
         f'[[skills.config]]\npath = "{toml_text(written)}"\nenabled = false\n',
@@ -291,6 +296,126 @@ def test_codex_disabled_path_spellings(home: Path, style: str) -> None:
         assert result.headline is not HeadlineState.DISABLED
     else:
         assert result.headline is HeadlineState.DISABLED
+
+
+def _use_windows_platform(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Swap the module's platform source so Windows rules run on any host."""
+    monkeypatch.setattr(config_module, "sys", SimpleNamespace(platform="win32"))
+
+
+def _write_codex_config(home: Path, entries: dict[str, bool]) -> None:
+    config = home / ".codex" / "config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        "".join(
+            f'[[skills.config]]\npath = "{toml_text(path)}"\nenabled = {str(enabled).lower()}\n'
+            for path, enabled in entries.items()
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_codex_windows_controls_accept_drive_and_unc_paths(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_windows_platform(monkeypatch)
+    monkeypatch.setattr(config_module, "_resolve_config_path", lambda path: str(path))
+    _write_codex_config(
+        home,
+        {
+            r"C:\Skills\Calc\SKILL.md": False,
+            r"\\server\share\skills\calc": False,
+            r"D:\Skills\Enabled\SKILL.md": True,
+        },
+    )
+    controls = resolve_agent_controls(
+        load_agent_file(REGISTRY_DIR / "codex.toml", "win32"), home, home
+    )
+    assert controls.is_codex_path_disabled(r"c:/skills/calc")
+    assert controls.is_codex_path_disabled(r"C:\SKILLS\CALC\skill.md")
+    assert controls.is_codex_path_disabled(r"\\SERVER\SHARE\SKILLS\CALC")
+    assert not controls.is_codex_path_disabled(r"D:\Skills\Enabled")
+
+
+def test_codex_injected_windows_controls_respect_enabled_and_spellings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _use_windows_platform(monkeypatch)
+    disabled = {
+        r"C:\Users\Me\.codex\skills\calc\SKILL.md": False,
+        r"C:\Users\Me\.codex\skills\enabled\SKILL.md": True,
+    }
+    controls = ResolvedAgentControls(
+        agent_id="codex",
+        codex_disabled_paths=MappingProxyType(disabled),
+    )
+    assert controls.is_codex_path_disabled(r"c:/users/me/.codex/skills/calc")
+    assert controls.is_codex_path_disabled(r"C:\USERS\ME\.codex\skills\calc\skill.md")
+    assert not controls.is_codex_path_disabled(r"C:\Users\Me\.codex\skills\enabled")
+
+
+def test_codex_windows_unqualified_controls_are_refused_without_resolution(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_windows_platform(monkeypatch)
+    unqualified = [
+        r"\Users\Me\.codex\skills\calc\SKILL.md",
+        "/Users/Me/.codex/skills/calc/SKILL.md",
+        r"C:Users\Me\.codex\skills\calc\SKILL.md",
+    ]
+    _write_codex_config(home, dict.fromkeys(unqualified, False))
+
+    def _must_not_resolve(path: Path) -> str:
+        raise AssertionError(f"unqualified Codex path was resolved: {path}")
+
+    monkeypatch.setattr(config_module, "_resolve_config_path", _must_not_resolve)
+    controls = resolve_agent_controls(
+        load_agent_file(REGISTRY_DIR / "codex.toml", "win32"), home, home
+    )
+    assert not controls.codex_disabled_paths
+    relative_unsupported = controls.unsupported_controls.count(
+        "Relative path in Codex config is unsupported"
+    )
+    assert relative_unsupported == len(unqualified)
+    assert not controls.is_codex_path_disabled(r"C:\Users\Me\.codex\skills\calc")
+
+
+@windows_only
+def test_codex_windows_slash_rooted_and_drive_relative_controls_are_refused(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (home / ".git").mkdir()
+    skill_dir = home / ".codex" / "skills" / "calculator"
+    make_skill(skill_dir, "calculator", "Math helper")
+    real = str((skill_dir / "SKILL.md").resolve())
+    drive, tail = os.path.splitdrive(real)
+    assert drive and tail.startswith("\\")
+    rooted = tail
+    drive_relative = drive + tail.lstrip("\\")
+    config = home / ".codex" / "config.toml"
+    config.write_text(
+        f'[[skills.config]]\npath = "{toml_text(rooted)}"\nenabled = false\n'
+        f'[[skills.config]]\npath = "{toml_text(drive_relative)}"\nenabled = false\n',
+        encoding="utf-8",
+    )
+
+    def _must_not_resolve(path: Path) -> str:
+        raise AssertionError(f"unqualified Codex path was resolved: {path}")
+
+    monkeypatch.setattr(config_module, "_resolve_config_path", _must_not_resolve)
+    registry = load_registry()
+    controls = resolve_agent_controls(registry["codex"], home, home)
+    assert not controls.codex_disabled_paths
+    result = resolve_skill(
+        "calculator",
+        "codex",
+        cwd=home,
+        home=home,
+        index=discover(home=home, cwd=home, registry=registry),
+        registry=registry,
+        controls=controls,
+    )
+    assert result.headline is not HeadlineState.DISABLED
 
 
 # --- --cwd and the sandbox ----------------------------------------------------------

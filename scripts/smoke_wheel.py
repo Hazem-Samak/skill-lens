@@ -238,19 +238,42 @@ def venv_executable(
 
 
 def is_inside(child: str, parent: pathlib.Path) -> bool:
-    """Whether the path text ``child`` lies inside the folder ``parent``.
+    """Whether ``child`` is an existing absolute file strictly inside ``parent``.
 
-    The plain text test is tried first. A Windows runner may spell the same
-    folder two ways (an 8.3 short name such as ``RUNNER~1`` in ``TEMP``, or
-    another letter case), so both sides are then compared fully resolved.
+    Both sides are resolved strictly and compared as paths, never as text. A
+    Windows runner may spell the same folder two ways (an 8.3 short name such
+    as ``RUNNER~1`` in ``TEMP``, another letter case, or a folder link), and
+    resolving the pair keeps those spellings inside. A sibling whose name
+    merely starts with the parent's name, a ``..`` escape and a link pointing
+    out of the folder are not inside. A missing path, the folder itself, a
+    relative spelling or any resolution error answers ``False``: an
+    unverifiable module origin must never pass.
     """
-    if str(parent) in child:
-        return True
-    try:
-        pathlib.Path(child).resolve().relative_to(parent.resolve())
-    except (OSError, ValueError):
+    if not child:
         return False
-    return True
+    candidate = pathlib.Path(child)
+    if not candidate.is_absolute():
+        return False
+    try:
+        resolved_child = candidate.resolve(strict=True)
+        resolved_parent = parent.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        return False
+    if resolved_child == resolved_parent or not resolved_child.is_file():
+        return False
+    return resolved_child.is_relative_to(resolved_parent)
+
+
+def python_probe(python_exe: pathlib.Path, code: str) -> list[str]:
+    """Argv for an interpreter probe whose stdout may hold a non-ASCII path.
+
+    ``-X utf8`` makes the child encode its output as UTF-8 even when its
+    legacy default code page (or an ASCII locale) cannot represent a Unicode
+    virtual-environment path. Only interpreter probes get the flag: CLI runs
+    keep their real encoding and environment, so an encoding regression in the
+    shipped program stays visible to the lane.
+    """
+    return [str(python_exe), "-X", "utf8", "-c", code]
 
 
 def _clean_env(
@@ -374,7 +397,7 @@ def verify_base_install(
 
     # 1. Assert provenance is inside the virtualenv
     prov_res = subprocess.run(
-        [str(py_exe), "-c", "import skill_lens; print(skill_lens.__file__)"],
+        python_probe(py_exe, "import skill_lens; print(skill_lens.__file__)"),
         cwd=str(lane_dir),
         env=env,
         check=True,
@@ -598,14 +621,13 @@ def verify_tui_endpoint_install(
 
     # 1. Assert provenance is inside virtualenv
     prov_res = subprocess.run(
-        [
-            str(py_exe),
-            "-c",
+        python_probe(
+            py_exe,
             (
                 "import skill_lens, skill_lens.tui; "
                 "print(skill_lens.__file__); print(skill_lens.tui.__file__)"
             ),
-        ],
+        ),
         cwd=str(lane_dir),
         env=env,
         check=True,
