@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import ast
 import asyncio
-import os
 import shutil
 from dataclasses import replace
 from pathlib import Path
@@ -45,7 +44,9 @@ from skill_lens.tui.help import HelpScreen
 from skill_lens.tui.home import HomeScreen
 from skill_lens.tui.json_view import JsonView
 from skill_lens.tui.why import WhyScreen
+from tests.fixtures.oshelpers import is_link, make_link, read_link, tree_entries
 from tests.fixtures.scenarios import build_scenario
+from tests.fixtures.tui_timing import POLL_SECONDS
 
 # TUI_DIR resolves dynamically from the imported skill_lens.tui package.
 # This ensures AST source inspection and mutation controls function seamlessly
@@ -807,10 +808,10 @@ def test_package_discovery_detects_nested_subdirectories(tmp_path: Path) -> None
 def _snapshot_tree_state(root: Path) -> dict[str, tuple[bytes, int, str | None]]:
     """Capture relative path -> (content_bytes, st_mode, symlink_target)."""
     snapshot: dict[str, tuple[bytes, int, str | None]] = {}
-    for entry in root.rglob("*"):
+    for entry in tree_entries(root):
         rel = str(entry.relative_to(root))
-        if entry.is_symlink():
-            target = os.readlink(entry)
+        if is_link(entry):
+            target = read_link(entry)
             snapshot[rel] = (b"", entry.lstat().st_mode, target)
         elif entry.is_file():
             snapshot[rel] = (entry.read_bytes(), entry.stat().st_mode, None)
@@ -832,7 +833,7 @@ def test_synthetic_target_preservation_across_lifecycle(
     real_target = target_skill_dir / "SKILL.md"
     assert real_target.exists(), "Scenario must contain deploy/SKILL.md"
     symlink_file = target_skill_dir / "symlink_doc.txt"
-    symlink_file.symlink_to("SKILL.md")
+    make_link("SKILL.md", symlink_file)
     real_target.chmod(0o640)
 
     original_capture = app_module.capture_session
@@ -886,7 +887,7 @@ def test_synthetic_target_preservation_across_lifecycle(
             for _ in range(300):
                 if predicate():
                     return
-                await pilot.pause(0.01)
+                await pilot.pause(POLL_SECONDS)
             raise AssertionError(f"lifecycle traversal stalled: {label}")
 
         await wait_for(
@@ -1089,7 +1090,7 @@ def test_u6_synthetic_target_preservation_across_agents_compare_refresh_modes(
     target_skill_dir = mock_home / ".claude" / "skills" / "deploy"
     real_target = target_skill_dir / "SKILL.md"
     symlink_file = target_skill_dir / "symlink_doc.txt"
-    symlink_file.symlink_to("SKILL.md")
+    make_link("SKILL.md", symlink_file)
     real_target.chmod(0o640)
     before = _snapshot_tree_state(mock_home)
 
@@ -1101,7 +1102,7 @@ def test_u6_synthetic_target_preservation_across_agents_compare_refresh_modes(
             for _ in range(500):
                 if predicate():
                     return
-                await pilot.pause(0.01)
+                await pilot.pause(POLL_SECONDS)
             raise AssertionError(f"U6 preservation traversal stalled: {label}")
 
         await wait_for(
@@ -1234,7 +1235,7 @@ def test_target_preservation_when_cleanup_fails(
     target_skill_dir = mock_home / ".claude" / "skills" / "deploy"
     real_target = target_skill_dir / "SKILL.md"
     symlink_file = target_skill_dir / "symlink_doc.txt"
-    symlink_file.symlink_to("SKILL.md")
+    make_link("SKILL.md", symlink_file)
     real_target.chmod(0o640)
 
     before = _snapshot_tree_state(mock_home)
@@ -1271,7 +1272,7 @@ def test_u8_synthetic_target_preservation_across_help_navigation_fault_and_quit(
     target_skill_dir = mock_home / ".claude" / "skills" / "deploy"
     real_target = target_skill_dir / "SKILL.md"
     symlink_file = target_skill_dir / "symlink_doc.txt"
-    symlink_file.symlink_to("SKILL.md")
+    make_link("SKILL.md", symlink_file)
     real_target.chmod(0o640)
     before = _snapshot_tree_state(mock_home)
 
@@ -1292,7 +1293,7 @@ def test_u8_synthetic_target_preservation_across_help_navigation_fault_and_quit(
             for _ in range(500):
                 if predicate():
                     return
-                await pilot.pause(0.01)
+                await pilot.pause(POLL_SECONDS)
             raise AssertionError(f"U8 preservation traversal stalled: {label}")
 
         await wait_for(

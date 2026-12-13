@@ -224,16 +224,99 @@ def verify_sdist_contents(sdist_path: pathlib.Path) -> dict[str, Any]:
     }
 
 
-def _clean_env(home_dir: pathlib.Path) -> dict[str, str]:
-    """Create a pristine environment dictionary outside user home and repo."""
+def venv_executable(
+    venv_dir: pathlib.Path, name: str, platform: str = sys.platform
+) -> pathlib.Path:
+    """Path of a console program inside a virtual environment.
+
+    POSIX virtual environments keep programs in ``bin/``; Windows ones keep
+    them in ``Scripts\\`` with an ``.exe`` suffix.
+    """
+    if platform == "win32":
+        return venv_dir / "Scripts" / f"{name}.exe"
+    return venv_dir / "bin" / name
+
+
+def is_inside(child: str, parent: pathlib.Path) -> bool:
+    """Whether ``child`` is an existing absolute file strictly inside ``parent``.
+
+    Both sides are resolved strictly and compared as paths, never as text. A
+    Windows runner may spell the same folder two ways (an 8.3 short name such
+    as ``RUNNER~1`` in ``TEMP``, another letter case, or a folder link), and
+    resolving the pair keeps those spellings inside. A sibling whose name
+    merely starts with the parent's name, a ``..`` escape and a link pointing
+    out of the folder are not inside. A missing path, the folder itself, a
+    relative spelling or any resolution error answers ``False``: an
+    unverifiable module origin must never pass.
+    """
+    if not child:
+        return False
+    candidate = pathlib.Path(child)
+    if not candidate.is_absolute():
+        return False
+    try:
+        resolved_child = candidate.resolve(strict=True)
+        resolved_parent = parent.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        return False
+    if resolved_child == resolved_parent or not resolved_child.is_file():
+        return False
+    return resolved_child.is_relative_to(resolved_parent)
+
+
+def python_probe(python_exe: pathlib.Path, code: str) -> list[str]:
+    """Argv for an interpreter probe whose stdout may hold a non-ASCII path.
+
+    ``-X utf8`` makes the child encode its output as UTF-8 even when its
+    legacy default code page (or an ASCII locale) cannot represent a Unicode
+    virtual-environment path. Only interpreter probes get the flag: CLI runs
+    keep their real encoding and environment, so an encoding regression in the
+    shipped program stays visible to the lane.
+    """
+    return [str(python_exe), "-X", "utf8", "-c", code]
+
+
+def _clean_env(
+    home_dir: pathlib.Path,
+    platform: str = sys.platform,
+    environ: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Create a pristine environment dictionary outside user home and repo.
+
+    On Windows the scratch home is also given through ``USERPROFILE`` (which
+    Windows programs read instead of ``HOME``), ``APPDATA``, ``LOCALAPPDATA``,
+    ``TEMP`` and ``TMP`` point into it, ``SystemRoot`` is passed through
+    because Windows programs need it, and ``ProgramData`` so a Codex system
+    root resolves as it does for the user. The real profile is never inherited.
+    """
+    source = os.environ if environ is None else environ
     env = {
-        "PATH": os.environ.get("PATH", ""),
+        "PATH": source.get("PATH", ""),
         "HOME": str(home_dir),
         "XDG_CONFIG_HOME": str(home_dir / ".config"),
         "XDG_DATA_HOME": str(home_dir / ".local" / "share"),
         "PYTHONUNBUFFERED": "1",
         "PYTHONNOUSERSITE": "1",
     }
+    if platform == "win32":
+        temp_dir = home_dir / "AppData" / "Local" / "Temp"
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        drive, rest = os.path.splitdrive(str(home_dir))
+        env.update(
+            {
+                "USERPROFILE": str(home_dir),
+                "HOMEDRIVE": drive,
+                "HOMEPATH": rest or "\\",
+                "APPDATA": str(home_dir / "AppData" / "Roaming"),
+                "LOCALAPPDATA": str(home_dir / "AppData" / "Local"),
+                "TEMP": str(temp_dir),
+                "TMP": str(temp_dir),
+            }
+        )
+        for key in ("SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "PATHEXT", "WINDIR", "PROGRAMDATA"):
+            value = source.get(key)
+            if value:
+                env[key] = value
     # Explicitly clear any PYTHONPATH or source-shadowing variables
     for key in ("PYTHONPATH", "VIRTUAL_ENV", "PIP_REQUIRE_VIRTUALENV"):
         env.pop(key, None)
@@ -270,6 +353,8 @@ def verify_base_install(
             timeout=timeout_seconds,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         subprocess.run(
             ["uv", "pip", "install", "--python", str(venv_dir), str(wheel_path)],
@@ -279,6 +364,8 @@ def verify_base_install(
             timeout=timeout_seconds,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
     else:
         subprocess.run(
@@ -289,8 +376,10 @@ def verify_base_install(
             timeout=timeout_seconds,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
-        pip_bin = venv_dir / "bin" / "pip"
+        pip_bin = venv_executable(venv_dir, "pip")
         subprocess.run(
             [str(pip_bin), "install", str(wheel_path)],
             cwd=str(lane_dir),
@@ -299,23 +388,27 @@ def verify_base_install(
             timeout=timeout_seconds,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
 
-    py_exe = venv_dir / "bin" / "python"
-    cli_exe = venv_dir / "bin" / "skill-lens"
+    py_exe = venv_executable(venv_dir, "python")
+    cli_exe = venv_executable(venv_dir, "skill-lens")
 
     # 1. Assert provenance is inside the virtualenv
     prov_res = subprocess.run(
-        [str(py_exe), "-c", "import skill_lens; print(skill_lens.__file__)"],
+        python_probe(py_exe, "import skill_lens; print(skill_lens.__file__)"),
         cwd=str(lane_dir),
         env=env,
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout_seconds,
     )
     provenance = prov_res.stdout.strip()
-    if str(venv_dir) not in provenance:
+    if not is_inside(provenance, venv_dir):
         raise AssertionError(f"Expected skill_lens inside venv {venv_dir}; got: {provenance}")
 
     # 2. Assert Textual is truly absent
@@ -330,6 +423,8 @@ def verify_base_install(
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout_seconds,
     )
 
@@ -341,6 +436,8 @@ def verify_base_install(
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout_seconds,
     )
     subprocess.run(
@@ -350,6 +447,8 @@ def verify_base_install(
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout_seconds,
     )
 
@@ -360,6 +459,8 @@ def verify_base_install(
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout_seconds,
     )
     if bare_res.returncode != 0:
@@ -380,6 +481,8 @@ def verify_base_install(
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout_seconds,
     )
     if tui_res.returncode != 2:
@@ -449,6 +552,8 @@ def verify_tui_endpoint_install(
             timeout=timeout_seconds,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         subprocess.run(
             ["uv", "pip", "install", "--python", str(venv_dir), *install_packages],
@@ -458,6 +563,8 @@ def verify_tui_endpoint_install(
             timeout=timeout_seconds,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         pkg_list_res = subprocess.run(
             ["uv", "pip", "list", "--python", str(venv_dir), "--format=json"],
@@ -467,6 +574,8 @@ def verify_tui_endpoint_install(
             timeout=timeout_seconds,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         installed_packages = json.loads(pkg_list_res.stdout)
     else:
@@ -478,8 +587,10 @@ def verify_tui_endpoint_install(
             timeout=timeout_seconds,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
-        pip_bin = venv_dir / "bin" / "pip"
+        pip_bin = venv_executable(venv_dir, "pip")
         subprocess.run(
             [str(pip_bin), "install", *install_packages],
             cwd=str(lane_dir),
@@ -488,6 +599,8 @@ def verify_tui_endpoint_install(
             timeout=timeout_seconds,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         pkg_list_res = subprocess.run(
             [str(pip_bin), "list", "--format=json"],
@@ -497,33 +610,36 @@ def verify_tui_endpoint_install(
             timeout=timeout_seconds,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         installed_packages = json.loads(pkg_list_res.stdout)
 
-    py_exe = venv_dir / "bin" / "python"
-    cli_exe = venv_dir / "bin" / "skill-lens"
-    pytest_exe = venv_dir / "bin" / "pytest"
+    py_exe = venv_executable(venv_dir, "python")
+    cli_exe = venv_executable(venv_dir, "skill-lens")
+    pytest_exe = venv_executable(venv_dir, "pytest")
 
     # 1. Assert provenance is inside virtualenv
     prov_res = subprocess.run(
-        [
-            str(py_exe),
-            "-c",
+        python_probe(
+            py_exe,
             (
                 "import skill_lens, skill_lens.tui; "
                 "print(skill_lens.__file__); print(skill_lens.tui.__file__)"
             ),
-        ],
+        ),
         cwd=str(lane_dir),
         env=env,
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout_seconds,
     )
     lines = prov_res.stdout.strip().splitlines()
     pkg_prov, tui_prov = lines[0], lines[1]
-    if str(venv_dir) not in pkg_prov or str(venv_dir) not in tui_prov:
+    if not is_inside(pkg_prov, venv_dir) or not is_inside(tui_prov, venv_dir):
         raise AssertionError(f"Expected installed wheel provenance inside {venv_dir}; got: {lines}")
 
     # 2. Assert Textual is present and retrieve version
@@ -534,6 +650,8 @@ def verify_tui_endpoint_install(
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout_seconds,
     )
     textual_ver = txt_res.stdout.strip()
@@ -552,6 +670,8 @@ def verify_tui_endpoint_install(
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout_seconds,
     )
     if tui_cli_res.returncode != 2:
@@ -595,6 +715,8 @@ def verify_tui_endpoint_install(
             env=env,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout_seconds,
         )
     except subprocess.TimeoutExpired as exc:

@@ -20,6 +20,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from skill_lens.core.cancellation import check_cancelled
+from skill_lens.core.oscompat import (
+    prune_junctions,
+    read_error_reason,
+    unresolvable_link_reason,
+)
 
 if TYPE_CHECKING:
     from hashlib import _Hash
@@ -62,7 +67,9 @@ def iter_files(root: Path, *, cancelled: Callable[[], bool] | None = None) -> li
     """Return the hashable files under ``root`` in sorted, stable order.
 
     Only relative paths are returned, sorted as POSIX strings so the same tree
-    fingerprints identically on macOS and Linux.
+    fingerprints identically on macOS and Linux. On Windows a child whose link
+    metadata cannot be read is pruned like a junction and reaches the caller as
+    :class:`IncompleteTreeError` through the walk error path.
     """
     check_cancelled(cancelled)
     collected: list[Path] = []
@@ -71,9 +78,19 @@ def iter_files(root: Path, *, cancelled: Callable[[], bool] | None = None) -> li
     def _on_walk_error(err: OSError) -> None:
         walk_errors.append(err)
 
+    link_errors: list[IncompleteTreeError] = []
     for dirpath, dirnames, filenames in os.walk(root, onerror=_on_walk_error):
         check_cancelled(cancelled)
         dirnames[:] = sorted(d for d in dirnames if d not in _IGNORED_DIRS)
+        # Windows only (a no-op elsewhere): a junction is treated like a
+        # directory symlink on macOS/Linux -- a live one is not descended and
+        # adds nothing; one that cannot be resolved makes the tree incomplete
+        # with the reason the matching symlink gives. A child whose metadata
+        # cannot be read is pruned the same way and reported as a walk error.
+        for name in prune_junctions(dirpath, dirnames, onerror=_on_walk_error):
+            reason = unresolvable_link_reason(os.path.join(dirpath, name))
+            if reason is not None:
+                link_errors.append(IncompleteTreeError(path=Path(dirpath) / name, reason=reason))
         for filename in sorted(filenames):
             check_cancelled(cancelled)
             candidate = Path(dirpath) / filename
@@ -91,6 +108,8 @@ def iter_files(root: Path, *, cancelled: Callable[[], bool] | None = None) -> li
         else:
             reason = "io"
         raise IncompleteTreeError(path=p, reason=reason) from first
+    if link_errors:
+        raise link_errors[0]
 
     collected.sort(key=lambda p: p.as_posix())
     return collected
@@ -147,21 +166,13 @@ def hash_file(path: Path, *, cancelled: Callable[[], bool] | None = None) -> str
         except IncompleteTreeError:
             raise
         except OSError as err:
-            reason = (
-                "denied"
-                if isinstance(err, PermissionError)
-                else ("disappeared" if isinstance(err, FileNotFoundError) else "io")
-            )
+            reason = read_error_reason(err, path)
             raise IncompleteTreeError(path=path, reason=reason) from err
         return HASH_PREFIX + binary_hasher.hexdigest()
     except IncompleteTreeError:
         raise
     except OSError as err:
-        reason = (
-            "denied"
-            if isinstance(err, PermissionError)
-            else ("disappeared" if isinstance(err, FileNotFoundError) else "io")
-        )
+        reason = read_error_reason(err, path)
         raise IncompleteTreeError(path=path, reason=reason) from err
     return HASH_PREFIX + text_hasher.hexdigest()
 
@@ -187,11 +198,7 @@ def hash_directory(root: Path, *, cancelled: Callable[[], bool] | None = None) -
         except IncompleteTreeError:
             raise
         except OSError as err:
-            reason = (
-                "denied"
-                if isinstance(err, PermissionError)
-                else ("disappeared" if isinstance(err, FileNotFoundError) else "io")
-            )
+            reason = read_error_reason(err, root / relative)
             raise IncompleteTreeError(path=root / relative, reason=reason) from err
         hasher.update(format_directory_entry(posix, file_hash))
     return HASH_PREFIX + hasher.hexdigest()
@@ -260,11 +267,7 @@ def _hash_file_bounded(
     except IncompleteTreeError:
         raise
     except OSError as err:
-        reason = (
-            "denied"
-            if isinstance(err, PermissionError)
-            else ("disappeared" if isinstance(err, FileNotFoundError) else "io")
-        )
+        reason = read_error_reason(err, path)
         raise IncompleteTreeError(path=path, reason=reason, payload_bytes=total) from err
     hasher = text_hasher if text_ok else binary_hasher
     return HASH_PREFIX + hasher.hexdigest(), total

@@ -15,9 +15,11 @@ The three axes:
 from __future__ import annotations
 
 import json
+import ntpath
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from skill_lens.core import paths
 from skill_lens.core.config import (
@@ -34,6 +36,7 @@ from skill_lens.core.discovery import (
     discover,
     labels_for_entries,
 )
+from skill_lens.core.oscompat import PROGRAM_DATA_PREFIX
 from skill_lens.core.snapshot_models import FrozenDiscoveryIndex
 from skill_lens.models.enums import (
     Collision,
@@ -502,11 +505,19 @@ def _installation(candidate: Candidate) -> SkillInstallation:
 
 
 def _winner_label(agent: AgentDefinition, winner: Candidate) -> str:
-    """A short, human label for the root that won."""
+    """A short, human label for the root that won.
+
+    The Windows admin root is named from the winning entrypoint itself, never by
+    expanding ``%ProgramData%`` again: that nonrecursive root is exactly the
+    entrypoint's parent, so a changed or missing variable after discovery cannot
+    move the label. POSIX root text is returned from the registry unchanged.
+    """
     root = agent.root_by_id(winner.hit.root_id)
     if root is None:
         return f"the {winner.hit.root_id} root"
     if root.is_absolute:
+        if root.path.startswith(PROGRAM_DATA_PREFIX):
+            return f"the absolute root {ntpath.dirname(winner.entrypoint_path)}"
         return f"the absolute root {root.path}"
     if root.is_project:
         return f"the project root {root.path}"
@@ -723,8 +734,25 @@ def _label_resolution(
     )
 
 
-def _lexical_display(path: str, home_path: str | Path) -> str:
+def _lexical_display_windows(path: str, home_path: str) -> str:
+    """Windows form of :func:`_lexical_display` (pure, no filesystem access).
+
+    The home prefix is matched ignoring letter case and ``\\`` versus ``/``;
+    the part under home is shown with ``/`` like on every platform (D2).
+    """
+    home_str = home_path.rstrip("\\/")
+    if ntpath.normcase(path).rstrip("\\") == ntpath.normcase(home_str):
+        return "~"
+    head = path[: len(home_str) + 1]
+    if len(path) > len(home_str) + 1 and ntpath.normcase(head) == ntpath.normcase(home_str + "\\"):
+        return "~/" + PureWindowsPath(path[len(home_str) + 1 :]).as_posix()
+    return path
+
+
+def _lexical_display(path: str, home_path: str | Path, platform: str = sys.platform) -> str:
     """Format path collapsing home prefix purely in-memory without filesystem access."""
+    if platform == "win32":
+        return _lexical_display_windows(str(path), str(home_path))
     home_str = str(home_path).rstrip("/")
     p_str = str(path)
     if p_str == home_str:

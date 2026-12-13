@@ -15,6 +15,32 @@ dated evidence below distinguishes those results from the historical records.
 
 ## [Unreleased]
 
+### Added
+
+- **Native Windows support.** Skill Lens now supports Windows; Windows 10 and
+  11 are the target. CI runs the tests on `windows-latest` with Python
+  3.11–3.14, and the change was checked by hand on Windows 11 with Python
+  3.13.
+  - The home folder is `%USERPROFILE%` (then `HOME`). A leading `~` in
+    `--cwd` and `--sandbox` means the same folder.
+  - Paths under home are shown as `~/a/b` with forward slashes, as on
+    macOS/Linux. JSON keeps full native paths.
+  - A folder **junction** counts as a link everywhere a symlink does: farms,
+    broken links, loops, Doctor findings, and `is_symlink` in JSON. A
+    junction inside a skill folder is not followed, the same as a folder
+    symlink.
+  - Codex's system skills are read from `%ProgramData%\OpenAI\Codex\skills`
+    (live scans only, never under `--sandbox`). Codex `[[skills.config]]`
+    paths match on Windows whatever the slash direction or letter case.
+  - A Codex `config.toml` saved with a UTF-8 byte-order mark is read as UTF-8
+    on every platform instead of being reported malformed; on macOS and Linux
+    this is the only behaviour change.
+  - Piped and redirected output is UTF-8 with LF line ends and the same
+    rounded tables as macOS/Linux. Output sent to `NUL` no longer crashes.
+    The bare command and `tui` no longer open the full-screen interface when
+    their streams go to `NUL`.
+  - The README has a short "Windows notes" section.
+
 ## [0.3.0] — 2026-12-01
 
 Find skills by their text, export a diagnostic report, and get suggested next

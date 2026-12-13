@@ -33,6 +33,7 @@ from skill_lens.core.snapshot import capture_session
 from skill_lens.models.enums import CompareRelation
 from skill_lens.render import render_compare
 from skill_lens.tui.session import SessionController
+from tests.fixtures.oshelpers import deny_read, make_link, restore_read
 
 runner = CliRunner()
 
@@ -47,7 +48,7 @@ def test_denied_nested_asset_directory_raises_incomplete_tree_error(mock_home: P
     (assets_dir / "secret.txt").write_text("secret payload\n")
 
     try:
-        assets_dir.chmod(0o000)
+        deny_read(assets_dir)
     except OSError:
         pytest.skip("Filesystem does not support permission removal")
 
@@ -77,7 +78,7 @@ def test_denied_nested_asset_directory_raises_incomplete_tree_error(mock_home: P
         assert entry.traversal_error == "denied"
         assert entry.content_hash is None
     finally:
-        assets_dir.chmod(0o755)
+        restore_read(assets_dir, 0o755)
 
 
 def test_deterministic_injected_denied_directory(
@@ -117,6 +118,75 @@ def test_deterministic_injected_denied_directory(
     assert entry.traversal_complete is False
     assert entry.traversal_error == "denied"
     assert entry.content_hash is None
+
+
+@pytest.mark.parametrize(
+    ("failure", "reason"),
+    [
+        (PermissionError(13, "Permission denied"), "denied"),
+        (FileNotFoundError(2, "No such file or directory"), "disappeared"),
+        (OSError(5, "Input/output error"), "io"),
+    ],
+    ids=["denied", "disappeared", "io"],
+)
+def test_unreadable_metadata_prunes_walks_and_incomplete_hashes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: OSError,
+    reason: str,
+) -> None:
+    """A child whose link metadata fails is pruned, reported and never hashed."""
+    from types import SimpleNamespace
+
+    from skill_lens.core import hasher, oscompat
+
+    skill = tmp_path / "skill"
+    unknown = skill / "unknown"
+    (unknown / "nested").mkdir(parents=True)
+    (unknown / "nested" / "leak.txt").write_text("unknown target\n", encoding="utf-8")
+    sibling = skill / "sibling"
+    sibling.mkdir()
+    (sibling / "kept.txt").write_text("visible sibling\n", encoding="utf-8")
+    (skill / "SKILL.md").write_text("# Skill\n", encoding="utf-8")
+
+    real_lstat = os.lstat
+
+    def failing_lstat(path: object) -> Any:
+        if Path(path) == unknown:
+            raise failure
+        return real_lstat(path)
+
+    monkeypatch.setattr(
+        oscompat,
+        "os",
+        SimpleNamespace(walk=os.walk, path=os.path, lstat=failing_lstat, fspath=os.fspath),
+    )
+    monkeypatch.setattr(
+        hasher,
+        "prune_junctions",
+        lambda dirpath, dirnames, *, onerror=None: oscompat.prune_junctions(
+            dirpath, dirnames, "win32", onerror=onerror
+        ),
+    )
+
+    # The public predicate still answers "not a junction" for an unknown path.
+    assert oscompat.is_junction(unknown, "win32") is False
+
+    walked = [Path(dirpath) for dirpath, _dirnames, _filenames in oscompat.walk(skill, "win32")]
+    assert skill in walked
+    assert sibling in walked
+    assert unknown not in walked
+    assert unknown / "nested" not in walked
+
+    with pytest.raises(IncompleteTreeError) as info:
+        iter_files(skill)
+    assert info.value.path == unknown
+    assert info.value.reason == reason
+
+    with pytest.raises(IncompleteTreeError) as hash_info:
+        hash_path(skill)
+    assert hash_info.value.path == unknown
+    assert hash_info.value.reason == reason
 
 
 def test_denied_file_raises_incomplete_tree_error(
@@ -432,7 +502,7 @@ def test_scan_and_doctor_exit_agreement_on_shared_health_conditions(mock_home: P
 
     # 2. Dangling symlink -> Exit 1
     dangling = mock_home / ".claude" / "skills" / "dangling"
-    dangling.symlink_to(mock_home / "nonexistent")
+    make_link(mock_home / "nonexistent", dangling)
 
     res_scan = runner.invoke(app, ["scan", "--sandbox", str(mock_home), "--fail-on", "error"])
     res_doc = runner.invoke(app, ["doctor", "--sandbox", str(mock_home), "--fail-on", "error"])
@@ -442,8 +512,8 @@ def test_scan_and_doctor_exit_agreement_on_shared_health_conditions(mock_home: P
     # 3. Shortcut cycle -> Exit 1
     cycle_a = mock_home / ".claude" / "skills" / "cycle_a"
     cycle_b = mock_home / ".claude" / "skills" / "cycle_b"
-    cycle_a.symlink_to(cycle_b)
-    cycle_b.symlink_to(cycle_a)
+    make_link(cycle_b, cycle_a)
+    make_link(cycle_a, cycle_b)
 
     res_scan = runner.invoke(app, ["scan", "--sandbox", str(mock_home), "--fail-on", "error"])
     res_doc = runner.invoke(app, ["doctor", "--sandbox", str(mock_home), "--fail-on", "error"])
@@ -745,11 +815,11 @@ def test_shared_canonical_symlink_farm_incomplete_merge_and_consumers(
 
     claude_dir = mock_home / ".claude" / "skills" / "deploy"
     claude_dir.parent.mkdir(parents=True, exist_ok=True)
-    claude_dir.symlink_to(shared_dir)
+    make_link(shared_dir, claude_dir)
 
     codex_dir = mock_home / ".codex" / "skills" / "deploy"
     codex_dir.parent.mkdir(parents=True, exist_ok=True)
-    codex_dir.symlink_to(shared_dir)
+    make_link(shared_dir, codex_dir)
 
     orig_walk = os.walk
 
@@ -920,11 +990,11 @@ def test_compare_conditional_notes_incomplete_and_verified_trees(
 
     claude_shared = mock_home / ".claude" / "skills" / "shared_inc"
     claude_shared.parent.mkdir(parents=True, exist_ok=True)
-    claude_shared.symlink_to(shared_dir)
+    make_link(shared_dir, claude_shared)
 
     codex_shared = mock_home / ".codex" / "skills" / "shared_inc"
     codex_shared.parent.mkdir(parents=True, exist_ok=True)
-    codex_shared.symlink_to(shared_dir)
+    make_link(shared_dir, codex_shared)
 
     # 2. diff_inc: separate physical folders with denied assets
     claude_inc = mock_home / ".claude" / "skills" / "diff_inc"

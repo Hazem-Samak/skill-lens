@@ -213,7 +213,10 @@ These guarantees are load-bearing and survive verbatim:
 - ❌ **No mouse-first design** — keyboard is the contract; mouse is a bonus.
 - ❌ **No invented skill facts or changed public report fields.** Session
   generation/loading/error state is presentation state, not a new skill fact.
-- ❌ **No Windows support** (unchanged from v1).
+- ✅ **Windows is supported** (plan `docs/plans/2026-12-02-windows-support.md`). The
+  full-screen app opens only in a real Windows console (Windows Terminal works best);
+  with input or output redirected, even to `NUL`, the bare command prints help and
+  `tui` refuses, as on macOS/Linux.
 
 ---
 

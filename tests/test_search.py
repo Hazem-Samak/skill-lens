@@ -53,6 +53,7 @@ from skill_lens.models.search import LookupState, MatchField, SearchHit, SearchR
 from skill_lens.registry.loader import load_registry
 from skill_lens.render import render_search
 from tests.fixtures.builders import make_skill, symlink, write_skill
+from tests.fixtures.oshelpers import make_link
 
 _ANSI = re.compile(rb"\x1b\[[0-9;]*m")
 
@@ -697,7 +698,10 @@ def test_escape_sequences_in_names_and_queries_are_not_emitted() -> None:
     assert "Search '?[31mq'" in plain
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows forbids ESC in file names")
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="D10 (b): needs a file name Windows cannot store (ESC in a folder name)",
+)
 def test_escape_sequences_in_real_folder_names_are_not_emitted(mock_home: Path) -> None:
     make_skill(mock_home / ".claude" / "skills" / "evil\x1b[31mname", "evil", "Evil.")
     home = mock_home.resolve()
@@ -916,7 +920,7 @@ def test_known_overage_is_refused_even_when_another_copy_is_unreadable(
         mock_home / ".claude" / "skills" / "a-broken", "a-broken", "Broken support."
     ).parent
     try:
-        os.symlink(broken / "missing.bin", broken / "dangling.bin")
+        make_link(broken / "missing.bin", broken / "dangling.bin")
     except OSError:
         pytest.skip("this system cannot create symlinks")
     make_skill(mock_home / ".claude" / "skills" / "z-big", "z-big", "Known overage.")
@@ -1001,7 +1005,7 @@ def test_growth_after_preflight_cannot_exceed_the_aggregate_budget(
     budget = payload + 10
     if incomplete_fingerprint:
         try:
-            (first.parent / ".broken-asset").symlink_to(first.parent / "missing-asset")
+            make_link(first.parent / "missing-asset", (first.parent / ".broken-asset"))
         except OSError:
             pytest.skip("this system cannot create symlinks")
     original = discovery_module.parse_skill
@@ -1095,7 +1099,10 @@ def test_an_inconclusive_qualification_bound_is_reported(
         run_search("huge", mock_home, max_payload_bytes=4096)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows disallows ESC in file names")
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="D10 (b): needs a file name Windows cannot store (ESC in a file name)",
+)
 def test_qualification_refusal_displays_file_names_literally(
     mock_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

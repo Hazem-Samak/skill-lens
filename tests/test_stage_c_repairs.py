@@ -18,7 +18,6 @@ Discriminating tests covering:
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import replace
 from pathlib import Path
 
@@ -43,6 +42,7 @@ from skill_lens.models.enums import (
 )
 from skill_lens.models.parsing import ERR_DANGLING_SYMLINK, ERR_SYMLINK_CYCLE
 from skill_lens.registry.loader import AgentDefinition, AgentRoot, _parse_root, load_registry
+from tests.fixtures.oshelpers import make_link, posix_text, set_test_home
 
 runner = CliRunner()
 
@@ -62,7 +62,7 @@ def test_cli_cwd_live_terminal_relative(tmp_path: Path, monkeypatch: pytest.Monk
     """In live execution, relative --cwd is resolved relative to the terminal cwd."""
     fake_home = tmp_path / "fake_home"
     fake_home.mkdir()
-    monkeypatch.setenv("HOME", str(fake_home))
+    set_test_home(monkeypatch, fake_home)
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     paths.set_sandbox(None)
 
@@ -253,8 +253,8 @@ def test_multiple_plugin_shortcuts_in_same_recursive_root_retained(mock_home: Pa
     p2 = sb / ".codex" / ".tmp" / "plugins" / "plugin_b" / "skills" / "shortcut_b"
     p1.parent.mkdir(parents=True, exist_ok=True)
     p2.parent.mkdir(parents=True, exist_ok=True)
-    os.symlink(canonical, p1)
-    os.symlink(canonical, p2)
+    make_link(canonical, p1)
+    make_link(canonical, p2)
 
     reg = load_registry()
     idx = discover(home=sb, cwd=sb, registry=reg)
@@ -282,7 +282,7 @@ def test_exact_duplicate_hits_dedup(mock_home: Path) -> None:
 
     link = sb / ".codex" / "skills" / "single_link"
     link.parent.mkdir(parents=True, exist_ok=True)
-    os.symlink(canonical, link)
+    make_link(canonical, link)
 
     reg = load_registry()
     idx = discover(home=sb, cwd=sb, registry=reg)
@@ -306,17 +306,17 @@ def test_root_and_agent_order_invariant_aliases(mock_home: Path) -> None:
     # Root 1 of DSH: native root (.dsh/skills) with alias "original" (rank 70)
     dsh_root = sb / ".dsh" / "skills"
     dsh_root.mkdir(parents=True, exist_ok=True)
-    os.symlink(canonical, dsh_root / "original")
+    make_link(canonical, dsh_root / "original")
 
     # Root 2 of DSH: shared global root (.agents/skills) with alias "shared_alias" (rank 65)
     agents_root = sb / ".agents" / "skills"
     agents_root.mkdir(parents=True, exist_ok=True)
-    os.symlink(canonical, agents_root / "shared_alias")
+    make_link(canonical, agents_root / "shared_alias")
 
     # Claude root: .claude/skills with alias "alternate" (rank 100)
     claude_root = sb / ".claude" / "skills"
     claude_root.mkdir(parents=True, exist_ok=True)
-    os.symlink(canonical, claude_root / "alternate")
+    make_link(canonical, claude_root / "alternate")
 
     reg = load_registry()
     # Actually permute AgentDefinition.roots and agent dictionary
@@ -485,7 +485,7 @@ def test_wrong_alias_negative_check(mock_home: Path) -> None:
 
     dsh_root = sb / ".dsh" / "skills"
     dsh_root.mkdir(parents=True, exist_ok=True)
-    os.symlink(canonical, dsh_root / "original")
+    make_link(canonical, dsh_root / "original")
 
     reg = load_registry()
     idx = discover(home=sb, cwd=sb, registry=reg)
@@ -648,12 +648,12 @@ def test_resolver_per_hit_aliases_and_disabled_overrides(
     # DSH link named 'original'
     dsh_root = sb / ".dsh" / "skills"
     dsh_root.mkdir(parents=True, exist_ok=True)
-    os.symlink(canonical, dsh_root / "original")
+    make_link(canonical, dsh_root / "original")
 
     # Claude link named 'alternate'
     claude_root = sb / ".claude" / "skills"
     claude_root.mkdir(parents=True, exist_ok=True)
-    os.symlink(canonical, claude_root / "alternate")
+    make_link(canonical, claude_root / "alternate")
 
     reg = load_registry()
     idx = discover(home=sb, cwd=sb, registry=reg)
@@ -846,7 +846,7 @@ def test_historical_f17_symlink_standalone_target_outside_scanned_root(mock_home
     # Use supported Pi qualified root (.pi/agent/skills)
     link = sb / ".pi" / "agent" / "skills" / "symlink_standalone.md"
     link.parent.mkdir(parents=True, exist_ok=True)
-    os.symlink(target, link)
+    make_link(target, link)
 
     reg = load_registry()
     idx = discover(home=sb, cwd=sb, registry=reg)
@@ -881,11 +881,11 @@ description: Document skill.
     codex_skills = sb / ".codex" / "skills"
     codex_skills.mkdir(parents=True, exist_ok=True)
     symlink_file = codex_skills / "document-link"
-    os.symlink(doc_file, symlink_file)
+    make_link(doc_file, symlink_file)
 
     # Broken directory shortcut
     broken_shortcut = codex_skills / "broken-dir-link"
-    os.symlink(outside / "nonexistent_dir", broken_shortcut)
+    make_link(outside / "nonexistent_dir", broken_shortcut)
 
     reg = load_registry()
     idx = discover(home=sb, cwd=sb, registry=reg)
@@ -970,8 +970,8 @@ description: Sym lower
         encoding="utf-8",
     )
 
-    os.symlink(out_exact, pi_root / "link_exact")
-    os.symlink(out_lower, pi_root / "link_lower")
+    make_link(out_exact, pi_root / "link_exact")
+    make_link(out_lower, pi_root / "link_lower")
 
     # 5. Root-level standalone skill.md with valid description
     (pi_root / "skill.md").write_text(
@@ -1009,7 +1009,9 @@ description: Root standalone Pi skill
     assert not any("notes.md" in p for p in pi_paths)
 
     # Root standalone skill.md is discovered with is_file=True
-    standalone_entry = next(e for e in pi_entries if e.entrypoint_path.endswith("/skill.md"))
+    standalone_entry = next(
+        e for e in pi_entries if posix_text(e.entrypoint_path).endswith("/skill.md")
+    )
     assert standalone_entry.is_file is True
 
     # Declared malformed SKILL.md remains doctor ERROR
@@ -1107,13 +1109,15 @@ def test_root_level_standalone_skill_md_naming_parity(mock_home: Path) -> None:
         encoding="utf-8",
     )
     shortcut = pi_root / "shortcut.md"
-    os.symlink(ext_target, shortcut)
+    make_link(ext_target, shortcut)
 
     reg = load_registry()
     idx = discover(home=sb, cwd=sb, registry=reg)
 
     # Standalone entries must have name == "SKILL"
-    root_entries = [e for e in idx.entries if e.entrypoint_path.endswith("/SKILL.md") and e.is_file]
+    root_entries = [
+        e for e in idx.entries if posix_text(e.entrypoint_path).endswith("/SKILL.md") and e.is_file
+    ]
     assert len(root_entries) >= 1
     for entry in root_entries:
         assert entry.name == "SKILL"
@@ -1124,7 +1128,7 @@ def test_root_level_standalone_skill_md_naming_parity(mock_home: Path) -> None:
     assert bundle_entry.name == "bundle_tool"
     assert bundle_entry.is_file is False
 
-    skills_entry = next(e for e in idx.entries if e.entrypoint_path.endswith("/skills"))
+    skills_entry = next(e for e in idx.entries if posix_text(e.entrypoint_path).endswith("/skills"))
     assert skills_entry.name == "skills"
     assert skills_entry.is_file is False
 
@@ -1162,7 +1166,9 @@ def test_root_level_standalone_skill_md_naming_parity(mock_home: Path) -> None:
     # Parity check: frozen session snapshot why and diff
     snapshot = capture_session(generation=1, home=sb, cwd=sb, registry=reg)
     snap_root_entry = next(
-        e for e in snapshot.index.entries if e.entrypoint_path.endswith("/SKILL.md") and e.is_file
+        e
+        for e in snapshot.index.entries
+        if posix_text(e.entrypoint_path).endswith("/SKILL.md") and e.is_file
     )
     snap_key = canonical_key(snap_root_entry)
 
@@ -1194,34 +1200,34 @@ def test_opencode_v2_nested_symlink_directory_discovery(mock_home: Path) -> None
     (store / "top" / "SKILL.md").write_text(
         "---\nname: top_skill\ndescription: Top skill.\n---\n# Content\n", encoding="utf-8"
     )
-    (base / "top_link").symlink_to(store / "top", target_is_directory=True)
+    make_link(store / "top", (base / "top_link"), directory=True)
 
     # Valid depth 1 target
     (store / "deeper").mkdir(parents=True, exist_ok=True)
     (store / "deeper" / "SKILL.md").write_text(
         "---\nname: deeper_skill\ndescription: Deeper skill.\n---\n# Content\n", encoding="utf-8"
     )
-    (deep / "deep_link").symlink_to(store / "deeper", target_is_directory=True)
+    make_link(store / "deeper", (deep / "deep_link"), directory=True)
 
     # Negative control: wrong casing (skill.md lowercase)
     (store / "wrong_case").mkdir(parents=True, exist_ok=True)
     (store / "wrong_case" / "skill.md").write_text(
         "---\nname: wrong\ndescription: Lowercase.\n---\n# Content\n", encoding="utf-8"
     )
-    (deep / "wrong_link").symlink_to(store / "wrong_case", target_is_directory=True)
+    make_link(store / "wrong_case", (deep / "wrong_link"), directory=True)
 
     # Negative control: no SKILL.md declaration
     (store / "no_decl").mkdir(parents=True, exist_ok=True)
     (store / "no_decl" / "README.md").write_text("# Not a skill\n", encoding="utf-8")
-    (deep / "no_decl_link").symlink_to(store / "no_decl", target_is_directory=True)
+    make_link(store / "no_decl", (deep / "no_decl_link"), directory=True)
 
     # Broken symlink remains diagnostic
     broken_link = deep / "broken_link"
-    os.symlink(store / "nonexistent", broken_link)
+    make_link(store / "nonexistent", broken_link)
 
     # Symlink cycle remains diagnostic
     cycle_link = deep / "cycle_link"
-    os.symlink(cycle_link, cycle_link)
+    make_link(cycle_link, cycle_link)
 
     reg = load_registry()
     idx = discover(home=sb, cwd=sb, registry=reg)
@@ -1310,7 +1316,7 @@ def test_root_hit_is_file_per_hit_provenance(mock_home: Path) -> None:
         "---\nname: real_ext\ndescription: External real file.\n---\n# Content\n",
         encoding="utf-8",
     )
-    os.symlink(real_ext, ag_root / "sym_link.md")
+    make_link(real_ext, ag_root / "sym_link.md")
 
     reg = load_registry()
     idx = discover(home=sb, cwd=sb, registry=reg)
@@ -1438,7 +1444,7 @@ def test_entrypoint_alias_and_discovery_for_dot_md_named_directory(mock_home: Pa
     ext_dir = sb / "outside_store" / "external_skill"
     _make_skill(ext_dir, "symlink_dir.md", "External target skill")
     sym_dir_link = pi_root / "symlink_dir.md"
-    os.symlink(ext_dir, sym_dir_link)
+    make_link(ext_dir, sym_dir_link)
 
     # 3. Supported standalone .md file (opposite control)
     standalone_file = pi_root / "standalone.md"

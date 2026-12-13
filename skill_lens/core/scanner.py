@@ -20,6 +20,7 @@ from skill_lens.core.discovery import (
     labels_for_entries,
 )
 from skill_lens.core.health import HealthCondition, classify_entry_health
+from skill_lens.core.oscompat import is_link
 from skill_lens.models.enums import Scope, Severity
 from skill_lens.registry.loader import AgentDefinition, load_registry
 
@@ -146,7 +147,7 @@ def _symlink_entrypoint_count(entry: DiscoveredEntry) -> int:
     single real path is reached by several agent roots.
     """
     return sum(
-        1 for path in entry.entrypoint_paths or (entry.entrypoint_path,) if Path(path).is_symlink()
+        1 for path in entry.entrypoint_paths or (entry.entrypoint_path,) if is_link(Path(path))
     )
 
 

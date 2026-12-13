@@ -25,6 +25,7 @@ from skill_lens.core.scanner import build_scan_report
 from skill_lens.models.enums import Evidence, HeadlineState, Scope
 from skill_lens.registry.loader import load_registry
 from tests.fixtures.builders import make_skill, skill_markdown, symlink, write_skill
+from tests.fixtures.oshelpers import posix_text
 from tests.fixtures.scenarios import (
     SCENARIO_NAMES,
     build_scenario,
@@ -198,7 +199,9 @@ def test_symlink_farm_resolves_to_canonical(mock_home: Path) -> None:
     report = resolve_skill("shared", "pi", home, home)
     assert report.headline is HeadlineState.ACTIVE
     assert len(report.candidates) == 1
-    assert report.candidates[0].installation.canonical_path.endswith(".agents/skills/shared")
+    assert posix_text(report.candidates[0].installation.canonical_path).endswith(
+        ".agents/skills/shared"
+    )
 
 
 def test_reported_entrypoint_belongs_to_the_requested_agent(mock_home: Path) -> None:
@@ -218,9 +221,9 @@ def test_reported_entrypoint_belongs_to_the_requested_agent(mock_home: Path) -> 
         report = resolve_skill("shared", agent_id, home, home)
         assert len(report.candidates) == 1
         installation = report.candidates[0].installation
-        assert installation.entrypoint_path.endswith(suffix), agent_id
+        assert posix_text(installation.entrypoint_path).endswith(suffix), agent_id
         # The canonical library is shared, so identity is unchanged.
-        assert installation.canonical_path.endswith(".agents/skills/shared"), agent_id
+        assert posix_text(installation.canonical_path).endswith(".agents/skills/shared"), agent_id
 
 
 def test_agent_entrypoints_are_paths_not_agent_ids(mock_home: Path) -> None:
@@ -504,7 +507,9 @@ def test_opencode_v2_later_source_precedence(mock_home: Path) -> None:
     report = resolve_skill("dup", "opencode", home, home)
     assert report.headline is HeadlineState.ACTIVE
     native = next(
-        c for c in report.candidates if ".config/opencode" in c.installation.canonical_path
+        c
+        for c in report.candidates
+        if ".config/opencode" in posix_text(c.installation.canonical_path)
     )
     shared = next(c for c in report.candidates if ".agents" in c.installation.canonical_path)
     assert native.state is HeadlineState.ACTIVE
@@ -609,12 +614,16 @@ def test_selected_entry_uses_agent_identity(mock_home: Path) -> None:
 
     index = discover(home, home, registry)
     entry_claude = next(
-        e for e in index.entries if "/.claude/skills/folder-key" in e.entrypoint_path
+        e for e in index.entries if "/.claude/skills/folder-key" in posix_text(e.entrypoint_path)
     )
-    entry_codex = next(e for e in index.entries if "/.codex/skills/folder-key" in e.entrypoint_path)
-    entry_inv = next(e for e in index.entries if "/.codex/skills/invalid-meta" in e.entrypoint_path)
+    entry_codex = next(
+        e for e in index.entries if "/.codex/skills/folder-key" in posix_text(e.entrypoint_path)
+    )
+    entry_inv = next(
+        e for e in index.entries if "/.codex/skills/invalid-meta" in posix_text(e.entrypoint_path)
+    )
     entry_mal = next(
-        e for e in index.entries if "/.codex/skills/malformed-meta" in e.entrypoint_path
+        e for e in index.entries if "/.codex/skills/malformed-meta" in posix_text(e.entrypoint_path)
     )
 
     # Helper derives correct canonical lookup name under each agent's policy

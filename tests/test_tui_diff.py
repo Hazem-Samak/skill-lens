@@ -49,7 +49,9 @@ from skill_lens.tui.home import HomeScreen
 from skill_lens.tui.json_view import JsonView
 from skill_lens.tui.why import WhyScreen
 from tests.fixtures.builders import make_skill, write_skill
+from tests.fixtures.oshelpers import make_link, posix_text
 from tests.fixtures.scenarios import build_scenario
+from tests.fixtures.tui_timing import POLL_SECONDS
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -61,7 +63,7 @@ async def _wait_until(pilot: Any, predicate: Any, label: str, timeout: float = 5
     while time.monotonic() < deadline:
         if predicate():
             return
-        await pilot.pause(0.01)
+        await pilot.pause(POLL_SECONDS)
     raise AssertionError(f"timed out waiting for {label}")
 
 
@@ -101,7 +103,7 @@ def _row_keys(app: SkillLensApp) -> list[str]:
 
 async def _select_row_containing(pilot: Any, app: SkillLensApp, needle: str) -> str:
     """Select Home's first row whose canonical key contains ``needle``."""
-    key = next(key for key in _row_keys(app) if needle in key)
+    key = next(key for key in _row_keys(app) if needle in posix_text(key))
     await _select_key(pilot, app, key)
     return key
 
@@ -737,7 +739,7 @@ def test_diff_distinguishes_identical_copies_from_a_missing_baseline(mock_home: 
             snapshot = app.controller.current
             assert snapshot is not None
 
-            same_key = next(key for key in _row_keys(app) if key.endswith("/same"))
+            same_key = next(key for key in _row_keys(app) if posix_text(key).endswith("/same"))
             await _select_key(pilot, app, same_key)
             await pilot.press("d")
             diff = await _wait_diff_report(pilot, app)
@@ -750,7 +752,7 @@ def test_diff_distinguishes_identical_copies_from_a_missing_baseline(mock_home: 
             await pilot.press("escape")
             await pilot.pause()
 
-            broken_key = next(key for key in _row_keys(app) if key.endswith("/broken"))
+            broken_key = next(key for key in _row_keys(app) if posix_text(key).endswith("/broken"))
             await _select_key(pilot, app, broken_key)
             await pilot.press("d")
             diff = await _wait_diff_report(pilot, app)
@@ -777,7 +779,7 @@ def test_diff_lists_an_unreadable_copy_with_its_reason(mock_home: Path) -> None:
     (project / ".git").mkdir(parents=True, exist_ok=True)
     dangling = mock_home / ".claude" / "skills" / "ghosted"
     dangling.parent.mkdir(parents=True, exist_ok=True)
-    dangling.symlink_to(mock_home / "missing-target", target_is_directory=True)
+    make_link(mock_home / "missing-target", dangling, directory=True)
     make_skill(project / ".claude" / "skills" / "ghosted", "ghosted", "Project copy.")
 
     async def _run() -> None:
@@ -1000,7 +1002,9 @@ def test_diff_content_is_reachable_at_both_terminal_sizes(mock_home: Path) -> No
             for _ in range(20):
                 await pilot.press("down")
             await pilot.press("end")
-            await pilot.pause(0.1)
+            await _wait_until(
+                pilot, lambda: body.scroll_offset.y == body.max_scroll_y, "scroll to the end"
+            )
             assert body.scroll_offset.y == body.max_scroll_y
 
             # The marker is the model's last retained line, and it is visible.
@@ -1012,7 +1016,7 @@ def test_diff_content_is_reachable_at_both_terminal_sizes(mock_home: Path) -> No
             await pilot.pause(0.05)
             assert body.scroll_offset.y < body.max_scroll_y
             await pilot.press("home")
-            await pilot.pause(0.05)
+            await _wait_until(pilot, lambda: body.scroll_offset.y == 0, "scroll to the top")
             assert body.scroll_offset.y == 0
             assert "Copies:" in _rendered_text(app)
             await pilot.press("q")
@@ -1064,7 +1068,7 @@ def test_long_metadata_never_hides_the_report_or_the_footer(mock_home: Path) -> 
             await _wait_ready(pilot, app)
             # Select the deeply nested project copy: its captured path is the one
             # that makes the Diff metadata enormous.
-            deep_key = next(key for key in _row_keys(app) if "/component-" in key)
+            deep_key = next(key for key in _row_keys(app) if "/component-" in posix_text(key))
             await _select_key(pilot, app, deep_key)
             await pilot.press("d")
             diff = await _wait_diff_report(pilot, app)
@@ -1083,14 +1087,16 @@ def test_long_metadata_never_hides_the_report_or_the_footer(mock_home: Path) -> 
             # The report is reachable at the end of the scroll.
             assert body.max_scroll_y > 0
             await pilot.press("end")
-            await pilot.pause(0.1)
+            await _wait_until(
+                pilot, lambda: body.scroll_offset.y == body.max_scroll_y, "scroll to the end"
+            )
             assert body.scroll_offset.y == body.max_scroll_y
             last_file = next(copy for copy in report.copies if copy.files).files[-1]
             assert unified_text(last_file).splitlines()[-1] in _rendered_text(app)
 
             # The long metadata itself is reachable by scrolling back up.
             await pilot.press("home")
-            await pilot.pause(0.1)
+            await _wait_until(pilot, lambda: body.scroll_offset.y == 0, "scroll to the top")
             assert body.scroll_offset.y == 0
             title = diff.query_one("#diff-title", Static)
             title_text = str(title.content)
@@ -1658,7 +1664,7 @@ def test_first_diff_visit_is_frozen_after_captured_inputs_change(
     # Seed the shortcut BEFORE the oracle and the capture.
     shortcut = mock_home / ".agents" / "skills" / "asset"
     shortcut.parent.mkdir(parents=True, exist_ok=True)
-    shortcut.symlink_to(global_dir, target_is_directory=True)
+    make_link(global_dir, shortcut, directory=True)
 
     registry = load_registry()
     index = live_discovery(cwd=project, registry=registry)
@@ -1688,7 +1694,7 @@ def test_first_diff_visit_is_frozen_after_captured_inputs_change(
             # Retarget the SAME pre-existing shortcut to a different existing
             # target, and change content and settings after the capture.
             shortcut.unlink()
-            shortcut.symlink_to(variant_dir, target_is_directory=True)
+            make_link(variant_dir, shortcut, directory=True)
             write_skill(
                 global_dir,
                 "---\nname: asset\ndescription: Edited after capture.\n---\n# Edited body\n",

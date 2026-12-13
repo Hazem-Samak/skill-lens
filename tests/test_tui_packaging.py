@@ -41,6 +41,7 @@ import ast
 import importlib.util
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -58,6 +59,7 @@ import yaml
 import skill_lens
 from skill_lens import cli
 from skill_lens.core import paths
+from tests.fixtures.oshelpers import IS_WINDOWS, make_link, set_test_home
 
 _REAL_SUBPROCESS_RUN = subprocess.run
 
@@ -588,7 +590,7 @@ def test_installed_extra_output_parity(mock_home: Path, monkeypatch: pytest.Monk
     def _make_home(label: str) -> Path:
         h = (mock_home / label).resolve()
         h.mkdir(parents=True, exist_ok=True)
-        monkeypatch.setenv("HOME", str(h))
+        set_test_home(monkeypatch, h)
         paths.set_sandbox(h)
         return h
 
@@ -633,6 +635,12 @@ def test_installed_extra_output_parity(mock_home: Path, monkeypatch: pytest.Monk
         assert len(goldens) == 16, f"Expected 16 golden JSON files; found {len(goldens)}"
     finally:
         paths.set_sandbox(None)
+
+
+def _program_name(program: str) -> str:
+    """The program's name without the ``.exe`` suffix Windows virtualenvs use."""
+    name = Path(program).name
+    return name[: -len(".exe")] if IS_WINDOWS and name.endswith(".exe") else name
 
 
 def _make_packaging_subprocess_runner(
@@ -682,9 +690,9 @@ def _make_packaging_subprocess_runner(
                     )
 
         # Mock standard subprocess responses expected by smoke_wheel
-        cmd_exe = Path(cmd[0]).name if cmd else ""
+        cmd_exe = _program_name(cmd[0]) if cmd else ""
 
-        if cmd_exe == "uv":
+        if cmd_exe in ("uv", "pip"):  # pip: the fallback when uv is not installed
             if "list" in cmd:
                 list_json = json.dumps(
                     [
@@ -703,23 +711,34 @@ def _make_packaging_subprocess_runner(
                     default_site = (
                         default_venv / "lib" / "python3.11" / "site-packages" / "skill_lens"
                     )
+
+                    def materialize(relative: Path) -> str:
+                        # The strict containment check needs a real file inside
+                        # the lane, so the double plants its synthetic origin in
+                        # its own temporary cwd rather than only returning text.
+                        path = default_site / relative
+                        if cwd is not None:
+                            path.parent.mkdir(parents=True, exist_ok=True)
+                            path.write_text("", encoding="utf-8")
+                        return str(path)
+
                     if "skill_lens.tui" in code_arg:
                         pkg_p = (
                             endpoint_pkg_provenance
                             if endpoint_pkg_provenance is not None
-                            else str(default_site / "__init__.py")
+                            else materialize(Path("__init__.py"))
                         )
                         tui_p = (
                             endpoint_tui_provenance
                             if endpoint_tui_provenance is not None
-                            else str(default_site / "tui" / "__init__.py")
+                            else materialize(Path("tui", "__init__.py"))
                         )
                         out = f"{pkg_p}\n{tui_p}\n"
                         return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
                     pkg_p = (
                         base_provenance
                         if base_provenance is not None
-                        else str(default_site / "__init__.py")
+                        else materialize(Path("__init__.py"))
                     )
                     return subprocess.CompletedProcess(cmd, 0, stdout=f"{pkg_p}\n", stderr="")
                 if "find_spec('textual')" in code_arg:
@@ -817,12 +836,12 @@ def test_expanded_installed_selection_reaches_the_real_pytest_command(
         repo_root=REPO_ROOT,
     )
 
-    pytest_calls = [call for call in captured_calls if Path(call["cmd"][0]).name == "pytest"]
+    pytest_calls = [call for call in captured_calls if _program_name(call["cmd"][0]) == "pytest"]
     assert len(pytest_calls) == 1, pytest_calls
     argv = pytest_calls[0]["cmd"]
 
     lane_dir = (tmp_path / "work_dir" / "min_lane").resolve()
-    assert Path(argv[0]).parent == lane_dir / "venv" / "bin", (
+    assert Path(argv[0]).parent == lane_dir / "venv" / ("Scripts" if IS_WINDOWS else "bin"), (
         f"the lane must run its own pytest, not the repository one: {argv[0]!r}"
     )
     assert Path(pytest_calls[0]["cwd"]) == lane_dir / "test_lane"
@@ -954,8 +973,8 @@ def test_verify_tui_endpoint_install_invalid_provenance_fails(
 ) -> None:
     """verify_tui_endpoint_install must fail when package or tui module provenance is outside venv.
 
-    Covers BOTH origin branches of:
-        if str(venv_dir) not in pkg_prov or str(venv_dir) not in tui_prov:
+    Covers BOTH halves of the resolved-containment checks for the installed
+    package and the TUI module.
     """
     invoking_cwd = tmp_path / "invoking_cwd"
     invoking_cwd.mkdir()
@@ -1231,3 +1250,151 @@ def test_verify_tui_endpoint_install_fails_when_source_copied_into_test_lane(
             textual_spec="textual==8.2.8",
             repo_root=REPO_ROOT,
         )
+
+
+# ---------------------------------------------------------------------------
+# Windows layout and environment of the smoke lanes (plan 2026-12-02, step 7c)
+# ---------------------------------------------------------------------------
+
+
+def test_venv_executable_follows_the_platform_layout(tmp_path: Path) -> None:
+    venv = tmp_path / "venv"
+    assert smoke_wheel.venv_executable(venv, "python", "linux") == venv / "bin" / "python"
+    assert smoke_wheel.venv_executable(venv, "python", "darwin") == venv / "bin" / "python"
+    assert smoke_wheel.venv_executable(venv, "skill-lens", "win32") == (
+        venv / "Scripts" / "skill-lens.exe"
+    )
+
+
+def test_clean_env_keeps_windows_children_inside_the_scratch_home(tmp_path: Path) -> None:
+    scratch = tmp_path / "scratch-home"
+    real = {
+        "PATH": "p",
+        "SYSTEMROOT": r"C:\Windows",
+        "USERPROFILE": r"C:\Users\real",
+        "APPDATA": r"C:\Users\real\AppData\Roaming",
+        "PYTHONIOENCODING": "utf-8",
+        "PROGRAMDATA": "D:/Data",
+    }
+    env = smoke_wheel._clean_env(scratch, "win32", real)
+    for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"):
+        assert Path(env[key]).is_relative_to(scratch), key
+    assert env["SYSTEMROOT"] == r"C:\Windows"
+    assert "PYTHONIOENCODING" not in env
+    assert env["PROGRAMDATA"] == "D:/Data"
+    posix = smoke_wheel._clean_env(scratch, "linux", real)
+    assert set(posix) == {
+        "PATH",
+        "HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "PYTHONUNBUFFERED",
+        "PYTHONNOUSERSITE",
+    }
+
+
+def test_is_inside_accepts_another_spelling_of_the_same_folder(tmp_path: Path) -> None:
+    venv = tmp_path / "venv"
+    module = venv / "Lib" / "site-packages" / "skill_lens" / "__init__.py"
+    module.parent.mkdir(parents=True)
+    module.write_text("", encoding="utf-8")
+    assert smoke_wheel.is_inside(str(module), venv)
+    # The same file reached through another spelling of the folder (a link here;
+    # an 8.3 short name on a Windows runner) is not a text match.
+    alias = make_link(venv, tmp_path / "alias", directory=True)
+    through_alias = str(alias / "Lib" / "site-packages" / "skill_lens" / "__init__.py")
+    assert str(venv) not in through_alias
+    assert smoke_wheel.is_inside(through_alias, venv)
+    if IS_WINDOWS:
+        assert smoke_wheel.is_inside(str(module).swapcase(), venv)
+    outside = tmp_path / "elsewhere" / "skill_lens" / "__init__.py"
+    assert not smoke_wheel.is_inside(str(outside), venv)
+
+
+def test_is_inside_rejects_sibling_prefix_escapes_and_outward_links(tmp_path: Path) -> None:
+    """Only real resolved containment passes; spelling tricks must not.
+
+    A text test over ``str(parent)`` accepted all three of these, so each is a
+    regression case for the old shortcut rather than a restatement of it.
+    """
+    venv = tmp_path / "venv"
+    module = venv / "lib" / "site-packages" / "skill_lens" / "__init__.py"
+    module.parent.mkdir(parents=True)
+    module.write_text("", encoding="utf-8")
+    assert smoke_wheel.is_inside(str(module), venv)
+
+    sibling = Path(f"{venv}-other") / "lib" / "site-packages" / "skill_lens" / "__init__.py"
+    sibling.parent.mkdir(parents=True)
+    sibling.write_text("", encoding="utf-8")
+    assert str(venv) in str(sibling)
+    assert not smoke_wheel.is_inside(str(sibling), venv)
+
+    escape = tmp_path / "outside" / "skill_lens" / "__init__.py"
+    escape.parent.mkdir(parents=True)
+    escape.write_text("", encoding="utf-8")
+    escaping = venv / ".." / "outside" / "skill_lens" / "__init__.py"
+    assert str(venv) in str(escaping)
+    assert not smoke_wheel.is_inside(str(escaping), venv)
+
+    # An outward folder link is inside the venv lexically but not after resolving.
+    link = make_link(tmp_path / "outside", venv / "link", directory=True)
+    through_link = link / "skill_lens" / "__init__.py"
+    assert str(venv) in str(through_link)
+    assert not smoke_wheel.is_inside(str(through_link), venv)
+
+
+def test_is_inside_fails_closed_for_missing_relative_and_folder_origins(
+    tmp_path: Path,
+) -> None:
+    """Unverifiable origins must be rejected; non-strict resolution is not enough."""
+    venv = tmp_path / "venv"
+    venv.mkdir()
+    module = venv / "site-packages" / "skill_lens" / "__init__.py"
+    assert not smoke_wheel.is_inside(str(module), venv)  # missing file
+    module.parent.mkdir(parents=True)
+    module.write_text("", encoding="utf-8")
+    assert not smoke_wheel.is_inside(str(module), venv / "missing")  # missing parent
+    assert not smoke_wheel.is_inside("site-packages/skill_lens/__init__.py", venv)
+    assert not smoke_wheel.is_inside(str(venv), venv)  # the parent itself
+    assert not smoke_wheel.is_inside(str(module.parent), venv)  # not a file
+
+
+def test_python_probe_emits_a_unicode_path_as_utf8_under_a_legacy_locale(
+    tmp_path: Path,
+) -> None:
+    """A Unicode virtualenv path must survive the probe child's legacy encoding.
+
+    On Windows a child with UTF-8 mode off encodes stdout with its legacy code
+    page, which cannot represent the Cyrillic/CJK venv path; only the ``-X
+    utf8`` argv can print it. The parent decodes the bytes as UTF-8 exactly as
+    the smoke lanes do, so a code-page-encoded child fails instead of arriving
+    as replacement text.
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    expected = "venv-\u8def\u5f84-\u00e9"
+    code = r"print('venv-\u8def\u5f84-\u00e9')"
+    child_env = {
+        **os.environ,
+        "HOME": str(home),
+        "USERPROFILE": str(home),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "PYTHONUTF8": "0",
+        "PYTHONCOERCECLOCALE": "0",
+        "LC_ALL": "C",
+        "LANG": "C",
+    }
+    for key in ("PYTHONIOENCODING", "PYTHONLEGACYWINDOWSSTDIO"):
+        child_env.pop(key, None)
+
+    result = subprocess.run(
+        smoke_wheel.python_probe(Path(sys.executable), code),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="strict",
+        check=True,
+        env=child_env,
+        timeout=60,
+    )
+    assert result.stdout.strip() == expected

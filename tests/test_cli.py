@@ -18,30 +18,11 @@ from skill_lens.models import dumps
 from skill_lens.presentation.report import markdown_text
 from tests.fixtures.builders import write_skill
 from tests.fixtures.farm import build_acceptance_farm
+from tests.fixtures.oshelpers import is_link, make_link, posix_text, require_file_symlinks
+from tests.fixtures.plain_runner import PlainRunner
 from tests.fixtures.scenarios import build_scenario
 
-_ANSI_ESCAPE = re.compile(rb"\x1b\[[0-9;]*m")
-
-
-class _PlainRunner(CliRunner):
-    """A CLI runner whose captured output has ANSI styling removed.
-
-    Some environments force colour (CI exports FORCE_COLOR). Rich then styles
-    parts of a rendered message -- an option name comes out as ``-`` plus an
-    escape code plus ``-agent`` -- so a plain substring check for ``--agent``
-    fails there while passing on a normal terminal. Stripping the escapes once,
-    here, keeps every assertion in this file about the *text*, never the
-    colouring, whatever shell runs the suite.
-    """
-
-    def invoke(self, *args, **kwargs):  # type: ignore[no-untyped-def]
-        result = super().invoke(*args, **kwargs)
-        result.stdout_bytes = _ANSI_ESCAPE.sub(b"", result.stdout_bytes or b"")
-        result.stderr_bytes = _ANSI_ESCAPE.sub(b"", result.stderr_bytes or b"")
-        return result
-
-
-runner = _PlainRunner()
+runner = PlainRunner()
 
 
 def _make_skill(directory, name, description):
@@ -300,7 +281,7 @@ def test_diff_json_is_the_model(mock_home: Path) -> None:
     payload = json.loads(result.stdout)
     assert payload["skill_name"] == "deploy"
     assert payload["found"] is True
-    assert payload["baseline_path"].endswith(".claude/skills/deploy")
+    assert posix_text(payload["baseline_path"]).endswith(".claude/skills/deploy")
     assert payload["copies"][1]["variant_label"] == "B"
     assert payload["copies"][1]["files"][0]["hunks"][0]["lines"]
 
@@ -402,12 +383,12 @@ def test_doctor_suggest_text_and_json_are_advisory_and_read_only(mock_home: Path
     )
     ghost = home / ".claude" / "skills" / "ghost"
     ghost.parent.mkdir(parents=True, exist_ok=True)
-    ghost.symlink_to(home / "missing-target", target_is_directory=True)
+    make_link(home / "missing-target", ghost, directory=True)
 
     shared = home / ".agents" / "skills" / "shared"
     _make_skill(shared, "shared", "Shared library.")
     alias = home / ".claude" / "skills" / "alias"
-    alias.symlink_to(shared, target_is_directory=True)
+    make_link(shared, alias, directory=True)
     (shared / "SKILL.md").chmod(0o640)
 
     before = _snapshot_tree_state(home)
@@ -738,6 +719,8 @@ def test_report_output_refusals(mock_home: Path, tmp_path: Path) -> None:
 def test_report_preserves_destination_created_during_discovery(
     mock_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_symlink: bool
 ) -> None:
+    if use_symlink:
+        require_file_symlinks()
     target = tmp_path / "out.md"
     protected = tmp_path / "existing.md" if use_symlink else target
     original_discovery = report_module.live_discovery
@@ -745,7 +728,7 @@ def test_report_preserves_destination_created_during_discovery(
     def create_destination(*args, **kwargs):
         protected.write_bytes(b"keep me")
         if use_symlink:
-            target.symlink_to(protected)
+            make_link(protected, target)
         return original_discovery(*args, **kwargs)
 
     monkeypatch.setattr(report_module, "live_discovery", create_destination)
@@ -755,7 +738,7 @@ def test_report_preserves_destination_created_during_discovery(
     assert result.stdout_bytes == b""
     assert "could not write the report" in result.stderr
     assert protected.read_bytes() == b"keep me"
-    assert target.is_symlink() is use_symlink
+    assert is_link(target) is use_symlink
 
 
 def test_report_inaccessible_output_is_refused_before_discovery(

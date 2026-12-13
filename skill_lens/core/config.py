@@ -15,12 +15,14 @@ Security & privacy:
 from __future__ import annotations
 
 import json
+import ntpath
 import os
 import re
+import sys
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass
-from pathlib import Path
+from dataclasses import dataclass, field
+from pathlib import Path, PureWindowsPath
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
@@ -210,7 +212,9 @@ def decode_codex_config_with_status(
     if len(data) == 0:
         return {}, [], "malformed"
     try:
-        text = data.decode("utf-8")
+        # "utf-8-sig": a file saved with a byte-order mark (common on Windows)
+        # is the same TOML, not a malformed one.
+        text = data.decode("utf-8-sig")
         parsed = tomllib.loads(text)
     except (UnicodeDecodeError, tomllib.TOMLDecodeError):
         return {}, [], "malformed"
@@ -486,10 +490,19 @@ class ResolvedAgentControls:
     unsupported_controls: tuple[str, ...] = ()
     errors: tuple[str, ...] = ()
     notes: tuple[str, ...] = ()
+    _codex_disabled_keys: frozenset[str] = field(
+        default=frozenset(), init=False, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         if self.agent_id == "opencode" and OPENCODE_BOUNDED_DISCLOSURE_NOTE not in self.notes:
             object.__setattr__(self, "notes", (OPENCODE_BOUNDED_DISCLOSURE_NOTE, *self.notes))
+        if sys.platform == "win32" and self.codex_disabled_paths:
+            object.__setattr__(
+                self,
+                "_codex_disabled_keys",
+                _windows_codex_disabled_keys(self.codex_disabled_paths),
+            )
 
     def evaluate_opencode_permission(self, skill_name: str) -> PermissionEffect:
         """Evaluate OpenCode V2 permissions using 'last matching rule wins'."""
@@ -517,21 +530,75 @@ class ResolvedAgentControls:
         """
         if not self.codex_disabled_paths:
             return False
+        if sys.platform == "win32":
+            return _windows_codex_matches(
+                self._codex_disabled_keys, entrypoint_path, canonical_path
+            )
+        return codex_path_disabled(
+            self.codex_disabled_paths, entrypoint_path, canonical_path, sys.platform
+        )
 
-        cands = [entrypoint_path]
-        if not entrypoint_path.endswith("/SKILL.md"):
-            cands.append(f"{entrypoint_path}/SKILL.md")
+
+def _windows_codex_key(path: str) -> str:
+    """One Windows spelling of a Codex skill path: case and separators folded.
+
+    A trailing ``SKILL.md`` is dropped, so the folder and its document match
+    each other in either direction, as the POSIX rule below does.
+    """
+    key = ntpath.normcase(path).rstrip("\\")
+    suffix = "\\skill.md"
+    if key.endswith(suffix):
+        key = key[: -len(suffix)]
+    return key
+
+
+def _windows_codex_disabled_keys(disabled_paths: Mapping[str, bool]) -> frozenset[str]:
+    """Fold the disabled Windows entries once for repeated comparisons."""
+    return frozenset(_windows_codex_key(k) for k, v in disabled_paths.items() if v is False)
+
+
+def _windows_codex_matches(
+    disabled_keys: frozenset[str],
+    entrypoint_path: str,
+    canonical_path: str | None,
+) -> bool:
+    """Match entrypoint and canonical spellings against pre-folded keys."""
+    return any(
+        _windows_codex_key(c) in disabled_keys for c in (entrypoint_path, canonical_path) if c
+    )
+
+
+def codex_path_disabled(
+    disabled_paths: Mapping[str, bool],
+    entrypoint_path: str,
+    canonical_path: str | None,
+    platform: str,
+) -> bool:
+    """Pure lexical Codex disabled-path match (no filesystem access).
+
+    On Windows the comparison ignores ``\\`` versus ``/`` and letter case,
+    because Windows paths do. macOS/Linux compare the exact strings, byte for
+    byte, as before (a backslash there is part of a file name).
+    """
+    if platform == "win32":
+        return _windows_codex_matches(
+            _windows_codex_disabled_keys(disabled_paths), entrypoint_path, canonical_path
+        )
+
+    cands = [entrypoint_path]
+    if not entrypoint_path.endswith("/SKILL.md"):
+        cands.append(f"{entrypoint_path}/SKILL.md")
+    else:
+        cands.append(entrypoint_path.rsplit("/SKILL.md", 1)[0])
+
+    if canonical_path:
+        cands.append(canonical_path)
+        if not canonical_path.endswith("/SKILL.md"):
+            cands.append(f"{canonical_path}/SKILL.md")
         else:
-            cands.append(entrypoint_path.rsplit("/SKILL.md", 1)[0])
+            cands.append(canonical_path.rsplit("/SKILL.md", 1)[0])
 
-        if canonical_path:
-            cands.append(canonical_path)
-            if not canonical_path.endswith("/SKILL.md"):
-                cands.append(f"{canonical_path}/SKILL.md")
-            else:
-                cands.append(canonical_path.rsplit("/SKILL.md", 1)[0])
-
-        return any(self.codex_disabled_paths.get(c) is False for c in cands)
+    return any(disabled_paths.get(c) is False for c in cands)
 
 
 def _ancestor_chain(cwd: Path, boundary: Path | None) -> list[Path]:
@@ -729,6 +796,16 @@ def resolve_agent_controls(
     # 2. Codex
     elif agent.id == "codex":
         codex_paths_map = {}
+        platform = sys.platform
+
+        def add_codex_path(path: str) -> None:
+            codex_paths_map[path] = False
+            if platform != "win32":
+                if path.endswith("/SKILL.md"):
+                    codex_paths_map[os.path.dirname(path)] = False
+                else:
+                    codex_paths_map[os.path.join(path, "SKILL.md")] = False
+
         codex_p = home / ".codex" / "config.toml"
         c_bytes, c_err = get_input(codex_p)
         if c_err == "unreadable":
@@ -744,7 +821,12 @@ def resolve_agent_controls(
                 )
             for p_str, en in raw_map.items():
                 if en is False:
-                    if not os.path.isabs(p_str):
+                    qualified = (
+                        PureWindowsPath(p_str).is_absolute()
+                        if platform == "win32"
+                        else os.path.isabs(p_str)
+                    )
+                    if not qualified:
                         unsupported.append("Relative path in Codex config is unsupported")
                         notes.append(
                             f"Relative path in Codex config is unsupported ('{codex_p}'); "
@@ -752,18 +834,9 @@ def resolve_agent_controls(
                         )
                         continue
                     norm = os.path.normpath(p_str)
-                    codex_paths_map[norm] = False
-                    if norm.endswith("/SKILL.md"):
-                        codex_paths_map[os.path.dirname(norm)] = False
-                    else:
-                        codex_paths_map[os.path.join(norm, "SKILL.md")] = False
+                    add_codex_path(norm)
                     try:
-                        real = _resolve_config_path(Path(norm))
-                        codex_paths_map[real] = False
-                        if real.endswith("/SKILL.md"):
-                            codex_paths_map[os.path.dirname(real)] = False
-                        else:
-                            codex_paths_map[os.path.join(real, "SKILL.md")] = False
+                        add_codex_path(_resolve_config_path(Path(norm)))
                     except (OSError, RuntimeError):
                         unsupported_msg = "Unresolvable path in Codex config is unsupported"
                         if unsupported_msg not in unsupported:

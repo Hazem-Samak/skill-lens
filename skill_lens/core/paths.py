@@ -11,6 +11,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from skill_lens.core.oscompat import env_home, expand_user, is_display_form
+
 # Populated by ``use_sandbox`` (the ``--sandbox`` CLI flag). When set, every
 # path helper resolves relative to this mock home instead of the real one.
 _SANDBOX: Path | None = None
@@ -38,7 +40,7 @@ def set_sandbox(root: str | os.PathLike[str] | None) -> None:
     resolution. This is the single switch used by tests and safe demos.
     """
     global _SANDBOX
-    _SANDBOX = _resolved(Path(root).expanduser()) if root is not None else None
+    _SANDBOX = _resolved(expand_user(Path(root))) if root is not None else None
 
 
 def get_sandbox() -> Path | None:
@@ -47,10 +49,15 @@ def get_sandbox() -> Path | None:
 
 
 def home() -> Path:
-    """Resolve the effective home directory at call time."""
+    """Resolve the effective home directory at call time.
+
+    The sandbox wins when set. Otherwise macOS/Linux read ``HOME`` (else
+    ``~``); Windows reads ``USERPROFILE``, then ``HOME`` (see
+    :func:`skill_lens.core.oscompat.env_home`).
+    """
     if _SANDBOX is not None:
         return _SANDBOX
-    return Path(os.environ.get("HOME", "~")).expanduser()
+    return env_home(os.environ)
 
 
 def xdg_config_home() -> Path:
@@ -64,7 +71,7 @@ def xdg_config_home() -> Path:
     if not env:
         return home() / ".config"
 
-    cand = Path(env).expanduser()
+    cand = expand_user(Path(env))
     if _SANDBOX is not None:
         try:
             cand_resolved = _resolved(cand)
@@ -122,6 +129,10 @@ def display(path: str | os.PathLike[str]) -> str:
     for the common case. Both sides are tried as-written and fully resolved,
     so a path reached through a symlinked home still collapses.
     """
+    if is_display_form(path):
+        # Already shown as ``~/...`` (e.g. a Doctor finding path); on Windows
+        # ``Path`` would turn its ``/`` back into ``\``.
+        return os.fspath(path)
     target = Path(path)
     resolved = _resolved(target)
     targets = (target,) if resolved == target else (target, resolved)
@@ -131,7 +142,10 @@ def display(path: str | os.PathLike[str]) -> str:
                 relative = candidate.relative_to(root)
             except ValueError:
                 continue
-            return "~" if relative == Path(".") else f"~/{relative}"
+            # ``as_posix()``: ``~`` is shorthand, shown with ``/`` on every
+            # platform. On macOS/Linux it is ``str(relative)`` unchanged (a
+            # backslash inside a POSIX file name stays a backslash).
+            return "~" if relative == Path(".") else f"~/{relative.as_posix()}"
     return str(target)
 
 

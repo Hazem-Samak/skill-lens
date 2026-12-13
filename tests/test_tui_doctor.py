@@ -36,6 +36,7 @@ from skill_lens.tui.home import HomeScreen
 from skill_lens.tui.json_view import JsonView
 from tests.fixtures.builders import make_skill, symlink
 from tests.fixtures.scenarios import build_scenario
+from tests.fixtures.tui_timing import POLL_SECONDS
 
 runner = CliRunner()
 
@@ -68,7 +69,7 @@ async def _wait_until(pilot: Any, predicate: Any, label: str, timeout: float = 6
     while time.monotonic() < deadline:
         if predicate():
             return
-        await pilot.pause(0.01)
+        await pilot.pause(POLL_SECONDS)
     raise AssertionError(f"timed out waiting for {label}")
 
 
@@ -933,13 +934,35 @@ def test_doctor_detail_and_json_scroll_survive_refresh_then_reset_on_removal(
     async def _run() -> None:
         app = SkillLensApp(home=mock_home, cwd=mock_home)
         async with app.run_test(size=(60, 24)) as pilot:
+
+            async def scroll_to_end(widget: Any, label: str) -> None:
+                await _wait_until(pilot, lambda: app.focused is widget, f"{label} focus")
+                await _wait_until(pilot, lambda: widget.max_scroll_y > 0, f"{label} geometry")
+                # ``end`` scrolls with an animation that may still be running.
+                await pilot.press("end")
+                await _wait_until(
+                    pilot,
+                    lambda: (
+                        widget.max_scroll_y > 0 and widget.scroll_offset.y == widget.max_scroll_y
+                    ),
+                    f"{label} end",
+                )
+
             try:
                 await _wait_ready(pilot, app)
-                await pilot.press("h", "tab", "end")
-                await pilot.pause()
+                await pilot.press("h")
+                await _wait_until(
+                    pilot,
+                    lambda: isinstance(app.screen, DoctorScreen) and app.screen.is_mounted,
+                    "Doctor screen",
+                )
                 screen = app.screen
                 assert isinstance(screen, DoctorScreen)
                 detail = screen.query_one("#doctor-detail-scroll", VerticalScroll)
+                table = screen.query_one("#doctor-findings", DataTable)
+                await _wait_until(pilot, lambda: app.focused is table, "Doctor table focus")
+                await pilot.press("tab")
+                await scroll_to_end(detail, "detail")
                 assert app.focused is detail
                 detail_offset = detail.scroll_offset.y
                 assert detail_offset > 0 and detail.max_scroll_y > 0
@@ -948,9 +971,9 @@ def test_doctor_detail_and_json_scroll_survive_refresh_then_reset_on_removal(
                 await pilot.pause()
                 assert detail.scroll_offset.y == detail_offset
 
-                await pilot.press("J", "end")
-                await pilot.pause()
+                await pilot.press("J")
                 view = screen.query_one("#doctor-json", JsonView)
+                await scroll_to_end(view, "JSON")
                 json_offset = view.scroll_offset.y
                 assert json_offset > 0
                 app._update_ui()
@@ -958,6 +981,15 @@ def test_doctor_detail_and_json_scroll_survive_refresh_then_reset_on_removal(
                 assert view.scroll_offset.y == json_offset
 
                 await pilot.press("escape")
+                await _wait_until(
+                    pilot,
+                    lambda: (
+                        not screen.json_mode
+                        and app.focused is detail
+                        and detail.scroll_offset.y == detail_offset
+                    ),
+                    "detail focus and scroll after leaving JSON",
+                )
                 await pilot.pause()
                 assert app.focused is detail
                 assert detail.scroll_offset.y == detail_offset
@@ -968,6 +1000,8 @@ def test_doctor_detail_and_json_scroll_survive_refresh_then_reset_on_removal(
                     lambda: (
                         app.controller.current is not None
                         and app.controller.current.generation == 2
+                        and screen.selected_finding == long_finding
+                        and detail.scroll_offset.y == detail_offset
                     ),
                     "same-finding refresh",
                 )
@@ -975,12 +1009,18 @@ def test_doctor_detail_and_json_scroll_survive_refresh_then_reset_on_removal(
                 assert screen.selected_finding == long_finding
                 assert detail.scroll_offset.y == detail_offset
 
-                await pilot.press("J", "end", "r")
+                await pilot.press("J")
+                await scroll_to_end(view, "JSON")
+                await pilot.pause()
+                assert view.scroll_offset.y > 0
+                await pilot.press("r")
                 await _wait_until(
                     pilot,
                     lambda: (
                         app.controller.current is not None
                         and app.controller.current.generation == 3
+                        and screen.selected_finding == other_finding
+                        and view.scroll_offset.y == 0
                     ),
                     "selected finding removal refresh",
                 )
@@ -988,6 +1028,15 @@ def test_doctor_detail_and_json_scroll_survive_refresh_then_reset_on_removal(
                 assert screen.selected_finding == other_finding
                 assert view.scroll_offset.y == 0
                 await pilot.press("backspace")
+                await _wait_until(
+                    pilot,
+                    lambda: (
+                        not screen.json_mode
+                        and app.focused is detail
+                        and detail.scroll_offset.y == 0
+                    ),
+                    "detail focus and scroll after removal",
+                )
                 await pilot.pause()
                 assert detail.scroll_offset.y == 0
 

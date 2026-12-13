@@ -43,7 +43,9 @@ from skill_lens.tui.home import HomeScreen
 from skill_lens.tui.json_view import JsonView
 from skill_lens.tui.why import WhyScreen
 from tests.fixtures.builders import make_skill, write_skill
+from tests.fixtures.oshelpers import posix_text
 from tests.fixtures.scenarios import build_scenario
+from tests.fixtures.tui_timing import POLL_SECONDS
 
 _ANSI_ESCAPE = re.compile(rb"\x1b\[[0-9;]*m")
 
@@ -70,7 +72,7 @@ async def _wait_until(pilot: Any, predicate: Any, label: str, timeout: float = 5
     while time.monotonic() < deadline:
         if predicate():
             return
-        await pilot.pause(0.01)
+        await pilot.pause(POLL_SECONDS)
     raise AssertionError(f"timed out waiting for {label}")
 
 
@@ -148,7 +150,11 @@ def _live_key(cwd: Path, needle: str) -> str:
     """The canonical key of the first discovered entry whose path contains ``needle``."""
     registry = load_registry()
     index = live_discovery(cwd=cwd, registry=registry)
-    return next(canonical_key(entry) for entry in index.entries if needle in entry.entrypoint_path)
+    return next(
+        canonical_key(entry)
+        for entry in index.entries
+        if needle in posix_text(entry.entrypoint_path)
+    )
 
 
 def _build_mismatch_fixture(home: Path) -> tuple[Path, str]:
@@ -180,7 +186,7 @@ async def _select_key(pilot: Any, app: SkillLensApp, key: str) -> None:
         if table.cursor_row == index:
             break
         await pilot.press("down" if table.cursor_row < index else "up")
-    await pilot.pause(0.02)
+    await _wait_until(pilot, lambda: app.controller.selected_key == key, "selection")
     assert app.controller.selected_key == key
 
 
@@ -707,11 +713,34 @@ async def _enter_json_and_scroll(pilot: Any, app: SkillLensApp, selector: str) -
     view = _raw_view(app, selector)
     await pilot.press("J")
     await _wait_until(pilot, lambda: view.has_focus, "json view focus")
+    await _wait_until(pilot, lambda: view.max_scroll_y > 0, "positive JSON geometry")
     await pilot.press("end")
-    await pilot.pause(0.05)
+    await _wait_until(
+        pilot,
+        lambda: view.max_scroll_y > 0 and view.scroll_offset.y == view.max_scroll_y,
+        "scroll to the end",
+    )
     assert view.max_scroll_y > 0, "fixture document must be taller than the pane"
     assert view.scroll_offset.y == view.max_scroll_y
     return view
+
+
+async def _scroll_home_then_down(pilot: Any, view: JsonView) -> int:
+    """Press Home then Down, wait for each real offset, and return the Down offset."""
+    await pilot.press("home")
+    await _wait_until(pilot, lambda: view.scroll_offset.y == 0, "JSON home")
+    assert view.scroll_offset.y == 0
+    await pilot.press("down")
+    await _wait_until(
+        pilot,
+        lambda: (
+            0 < view.scroll_offset.y < view.max_scroll_y
+            and view.scroll_offset.y == view.scroll_target_y
+        ),
+        "JSON one line down",
+    )
+    assert 0 < view.scroll_offset.y < view.max_scroll_y
+    return view.scroll_offset.y
 
 
 def test_unchanged_home_json_publication_preserves_scroll(mock_home: Path) -> None:
@@ -745,10 +774,13 @@ def test_unchanged_home_json_publication_preserves_scroll(mock_home: Path) -> No
             await pilot.press("r")
             await _wait_until(
                 pilot,
-                lambda: view.document is not None and "Edited after capture" in view.document,
+                lambda: (
+                    view.document is not None
+                    and "Edited after capture" in view.document
+                    and view.scroll_offset.y == 0
+                ),
                 "refreshed home document",
             )
-            await pilot.pause(0.05)
             assert view.document != document
             assert view.scroll_offset.y == 0
             await pilot.press("q")
@@ -792,7 +824,15 @@ def test_unchanged_why_json_publication_preserves_scroll(mock_home: Path) -> Non
             await _wait_until(pilot, lambda: why._owned_request is None, "agent report")
             await pilot.press("J")
             await _wait_until(pilot, lambda: view.has_focus, "json view focus")
-            await pilot.pause(0.05)
+            await _wait_until(
+                pilot,
+                lambda: (
+                    view.document is not None
+                    and view.document != document
+                    and view.scroll_offset.y == 0
+                ),
+                "changed why document",
+            )
             assert view.document != document
             assert view.scroll_offset.y == 0
             await pilot.press("q")
@@ -841,10 +881,13 @@ def test_unchanged_diff_json_publication_preserves_scroll(mock_home: Path) -> No
             await pilot.press("r")
             await _wait_until(
                 pilot,
-                lambda: view.document is not None and view.document != document,
+                lambda: (
+                    view.document is not None
+                    and view.document != document
+                    and view.scroll_offset.y == 0
+                ),
                 "refreshed diff document",
             )
-            await pilot.pause(0.05)
             assert diff._generation == app.controller.current.generation
             assert view.scroll_offset.y == 0
             await pilot.press("q")
@@ -908,15 +951,14 @@ def test_home_json_keyboard_traversal_and_scroll(mock_home: Path) -> None:
                 await pilot.press("shift+tab")
                 assert view.has_focus
 
-            await pilot.press("home")
-            await pilot.pause(0.05)
-            assert view.scroll_offset.y == 0
-            await pilot.press("down")
-            await pilot.pause(0.05)
-            assert 0 < view.scroll_offset.y < view.max_scroll_y
+            down_offset = await _scroll_home_then_down(pilot, view)
             await pilot.press("pagedown")
-            await pilot.pause(0.05)
-            assert view.scroll_offset.y > 0
+            await _wait_until(
+                pilot,
+                lambda: view.scroll_offset.y > down_offset,
+                "JSON page down past the Down offset",
+            )
+            assert view.scroll_offset.y > down_offset
             await pilot.press("q")
 
     asyncio.run(_run())
@@ -948,12 +990,7 @@ def test_why_json_keyboard_traversal_and_return(mock_home: Path) -> None:
                 await pilot.press("shift+tab")
                 assert view.has_focus
 
-            await pilot.press("home")
-            await pilot.pause(0.05)
-            assert view.scroll_offset.y == 0
-            await pilot.press("down")
-            await pilot.pause(0.05)
-            assert 0 < view.scroll_offset.y < view.max_scroll_y
+            await _scroll_home_then_down(pilot, view)
 
             # Esc leaves JSON mode and keeps the detail screen and its agent.
             await pilot.press("escape")
@@ -998,19 +1035,22 @@ def test_diff_json_keyboard_traversal_and_return(mock_home: Path) -> None:
                 await pilot.press("shift+tab")
                 assert view.has_focus
 
-            await pilot.press("home")
-            await pilot.pause(0.05)
-            assert view.scroll_offset.y == 0
-            await pilot.press("down")
-            await pilot.pause(0.05)
-            assert 0 < view.scroll_offset.y < view.max_scroll_y
+            down_offset = await _scroll_home_then_down(pilot, view)
             await pilot.press("pagedown")
-            await pilot.pause(0.05)
-            assert view.scroll_offset.y > 0
+            await _wait_until(
+                pilot,
+                lambda: view.scroll_offset.y > down_offset,
+                "JSON page down past the Down offset",
+            )
+            assert view.scroll_offset.y > down_offset
 
             # Esc restores the ordinary report and never pops the screen.
             await pilot.press("escape")
-            await pilot.pause()
+            await _wait_until(
+                pilot,
+                lambda: diff.json_mode is False and body.has_focus,
+                "diff ordinary focus after JSON",
+            )
             assert app.screen is diff
             assert diff.json_mode is False
             assert app.screen.query_one("#diff-content").display
@@ -1020,7 +1060,11 @@ def test_diff_json_keyboard_traversal_and_return(mock_home: Path) -> None:
             await pilot.press("J")
             await _wait_until(pilot, lambda: view.has_focus, "json view focus")
             await pilot.press("backspace")
-            await pilot.pause()
+            await _wait_until(
+                pilot,
+                lambda: diff.json_mode is False and body.has_focus,
+                "diff body focus after JSON",
+            )
             assert diff.json_mode is False
             assert app.screen is diff
             assert body.has_focus

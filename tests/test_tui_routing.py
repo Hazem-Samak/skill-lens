@@ -9,36 +9,22 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
-import re
 import sys
 import types
 from pathlib import Path
 from typing import Any
 
 import pytest
-from typer.testing import CliRunner
 
 import skill_lens.cli as cli
 from skill_lens.cli import app
 from skill_lens.core import paths
 from skill_lens.core.exitcodes import ExitCode
 from skill_lens.core.snapshot import DEFAULT_MAX_SNAPSHOT_BYTES
+from tests.fixtures.plain_runner import PlainRunner
 from tests.fixtures.scenarios import build_scenario
 
-_ANSI_ESCAPE = re.compile(rb"\x1b\[[0-9;]*m")
-
-
-class _PlainRunner(CliRunner):
-    """CLI runner that strips ANSI escape codes from captured output."""
-
-    def invoke(self, *args: Any, **kwargs: Any) -> Any:
-        result = super().invoke(*args, **kwargs)
-        result.stdout_bytes = _ANSI_ESCAPE.sub(b"", result.stdout_bytes or b"")
-        result.stderr_bytes = _ANSI_ESCAPE.sub(b"", result.stderr_bytes or b"")
-        return result
-
-
-runner = _PlainRunner()
+runner = PlainRunner()
 
 
 def _install_fake_tui(monkeypatch: pytest.MonkeyPatch, runner_func: Any) -> types.ModuleType:

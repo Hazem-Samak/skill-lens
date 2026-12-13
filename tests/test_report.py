@@ -34,6 +34,15 @@ from skill_lens.presentation.report import escape_markdown, markdown_text
 from skill_lens.registry.loader import AgentDefinition
 from tests.fixtures.builders import make_skill, write_skill
 from tests.fixtures.farm import build_acceptance_farm
+from tests.fixtures.oshelpers import (
+    D10_B,
+    IS_WINDOWS,
+    deny_read,
+    is_link,
+    make_link,
+    read_link,
+    restore_read,
+)
 
 runner = CliRunner()
 
@@ -307,7 +316,7 @@ def test_absence_check_rejects_the_resolved_spelling_of_an_unresolved_home(
     real = tmp_path / "real-home"
     real.mkdir()
     link = tmp_path / "link-home"
-    link.symlink_to(real, target_is_directory=True)
+    make_link(real, link, directory=True)
     assert str(link) != str(link.resolve())
 
     _assert_no_machine_path("a clean report", link, "probe")
@@ -370,6 +379,7 @@ def test_detected_agents_are_in_the_pinned_order(mock_home: Path) -> None:
     assert headings == detected
 
 
+@pytest.mark.skipif(IS_WINDOWS, reason=f"{D10_B} ('|' in a folder name)")
 def test_hostile_name_description_and_doctor_message_stay_table_safe(mock_home: Path) -> None:
     home = mock_home.resolve()
     make_skill(
@@ -379,11 +389,11 @@ def test_hostile_name_description_and_doctor_message_stay_table_safe(mock_home: 
     )
     blocked = home / ".claude" / "skills" / "blocked|pipe"
     make_skill(blocked, "blocked", "Blocked.")
-    os.chmod(blocked, 0o000)
+    deny_read(blocked)
     try:
         text = markdown_text(_fixed_model(home), paths.display)
     finally:
-        os.chmod(blocked, 0o755)
+        restore_read(blocked, 0o755)
     assert "evil\\|name" in text
     assert "desc \\| with \\[brackets\\] and \\*stars\\*" in text
     hostile_line = next(line for line in text.splitlines() if "blocked\\|pipe" in line)
@@ -395,14 +405,14 @@ def test_unreadable_root_is_reported_and_paths_are_collapsed(mock_home: Path) ->
     home = mock_home.resolve()
     root = home / ".claude" / "skills"
     root.mkdir(parents=True)
-    os.chmod(root, 0o000)
+    deny_read(root)
     try:
         with pytest.raises(OSError):
             list(root.iterdir())
         model = _fixed_model(home)
         text = markdown_text(model, paths.display)
     finally:
-        os.chmod(root, 0o755)
+        restore_read(root, 0o755)
     # The renderer escapes every dynamic string, so an underscore in a rule id
     # is printed as ``\_`` (the reader still sees doctor_tcc).
     assert "doctor\\_tcc" in text
@@ -571,8 +581,8 @@ def _tree(root: Path) -> list[tuple[str, bool, bytes, str | None]]:
     entries: list[tuple[str, bool, bytes, str | None]] = []
     for path in sorted(root.rglob("*")):
         relative = path.relative_to(root).as_posix()
-        if path.is_symlink():
-            entries.append((relative, path.is_dir(), b"", os.readlink(path)))
+        if is_link(path):
+            entries.append((relative, path.is_dir(), b"", read_link(path)))
         elif path.is_dir():
             entries.append((relative, True, b"", None))
         else:

@@ -9,7 +9,8 @@ why. Skill Lens checks local `SKILL.md` files offline and leaves them untouched.
 
 ## Quick start
 
-Requires Python 3.11+ on macOS or Linux.
+Requires Python 3.11+ on macOS or Linux. Native Windows support is unreleased;
+run it from a checkout ([Windows notes](#windows-notes)).
 
 ```sh
 uv tool install skill-lens-cli
@@ -91,6 +92,44 @@ skill-lens doctor --fail-on error
 | `0` | The command completed and no configured threshold was reached. |
 | `1` | Findings reached the configured threshold. |
 | `2` | Bad usage or a user-actionable input or output error. |
+
+## Windows notes
+
+- **Install.** Windows support is unreleased and not in the published 0.3.0
+  release. From a checkout, run `python -m pip install -e .` in a Python 3.11+
+  virtual environment, or `python -m pip install -e ".[tui]"` to add the
+  full-screen app, then run `skill-lens` in PowerShell or `cmd`.
+- **Home folder.** Your home folder is `%USERPROFILE%`. Paths under it are shown
+  as `~/...` with forward slashes, and `--json` keeps full Windows paths.
+- **Junctions and symlinks.** Skill Lens treats a folder junction
+  (`mklink /J`) like a folder symlink, and `is_symlink` is `true` for both in
+  JSON. You can make a junction without special rights. A real symlink needs
+  Developer Mode or an administrator account.
+- **Codex system skills** are read from `%ProgramData%\OpenAI\Codex\skills`,
+  the Windows version of `/etc/codex/skills`.
+- **Terminals.** Windows Terminal shows the full-screen interface best and
+  supports clipboard copy (OSC 52). An older console window may draw it less
+  well and ignore the copy. Git Bash (mintty) opens the full-screen interface
+  when it gives programs a real Windows console, as current Git for Windows
+  does. When it does not (an older Git for Windows, or `MSYS=disable_pcon`),
+  it is treated like a pipe: `skill-lens tui` stops with "The terminal UI
+  requires an interactive terminal." and bare `skill-lens` prints help. Run it
+  from Windows Terminal, PowerShell or `cmd` instead, or as
+  `winpty skill-lens`.
+- **A file locked by another program** is reported as "permission denied",
+  the same as a file you are not allowed to read.
+- **OneDrive.** Skill Lens reads every file in a skill to fingerprint it. In a
+  OneDrive folder with Files On-Demand, this can make Windows download files
+  that were only placeholders.
+- **Saving output.** Piped and redirected output is UTF-8 with LF line ends.
+  Windows PowerShell 5.1's own `>` changes what any program writes (it adds a
+  byte-order mark and CRLF line ends). Use `--output` for a report file, or
+  PowerShell 7.
+- **Piping in PowerShell.** PowerShell reads a program's output with its own
+  console encoding, so non-English text (for example Arabic) can come out
+  garbled when you pipe `skill-lens` into another command. Run
+  `[Console]::OutputEncoding = [Text.Encoding]::UTF8` first, or write to a
+  file with `report --output` and read that file.
 
 ## Project links
 

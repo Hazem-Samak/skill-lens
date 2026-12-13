@@ -14,6 +14,7 @@ from skill_lens.core.discovery import (
     find_walk_boundary,
     normalize_cwd,
 )
+from tests.fixtures.oshelpers import is_link, posix_text
 from tests.fixtures.scenarios import build_scenario, teardown_scenario
 
 
@@ -38,7 +39,7 @@ def test_project_root_is_not_nested(mock_home: Path) -> None:
 def test_nested_monorepo_copy_is_flagged_nested(mock_home: Path) -> None:
     build_scenario("claude_nested_qualification", mock_home)
     index = discover(mock_home, mock_home / "project" / "apps" / "web")
-    nested = [entry for entry in index.entries if "apps/web" in entry.entrypoint_path]
+    nested = [entry for entry in index.entries if "apps/web" in posix_text(entry.entrypoint_path)]
     assert nested, "nested copy not discovered"
     assert any(hit.nested for entry in nested for hit in entry.hits)
 
@@ -87,7 +88,7 @@ def test_symlink_entrypoint_count_counts_paths_not_hits(mock_home: Path) -> None
 
     build_scenario("symlink_farm_multi_agent", mock_home)
     report = build_scan_report(mock_home, mock_home)
-    actual = sum(1 for path in mock_home.rglob("*") if path.is_symlink())
+    actual = sum(1 for path in mock_home.rglob("*") if is_link(path))
     assert report.summary.symlink_entrypoints == actual
 
 
@@ -125,7 +126,7 @@ def test_absolute_roots_skipped_under_sandbox(sandbox: Path) -> None:
     """``/etc/codex/skills`` must never be read during a sandboxed scan."""
     index = discover(sandbox, sandbox)
     for entry in index.entries:
-        assert not entry.entrypoint_path.startswith("/etc/"), entry.entrypoint_path
+        assert not posix_text(entry.entrypoint_path).startswith("/etc/"), entry.entrypoint_path
 
 
 def test_normalize_relative_cwd_stays_in_home(mock_home: Path) -> None:

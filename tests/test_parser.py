@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import pytest
@@ -25,6 +24,7 @@ from skill_lens.models.parsing import (
     CanonicalStatus,
 )
 from tests.fixtures.builders import make_skill, symlink, write_skill
+from tests.fixtures.oshelpers import deny_read, make_link, restore_read, running_as_root
 
 # --- split_frontmatter -----------------------------------------------------
 
@@ -106,15 +106,15 @@ def test_parse_undecodable_text(tmp_path: Path) -> None:
     assert ERR_UNDECODABLE_TEXT in result.errors
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root bypasses file permissions")
+@pytest.mark.skipif(running_as_root(), reason="root bypasses file permissions")
 def test_parse_permission_denied(tmp_path: Path) -> None:
     path = make_skill(tmp_path / "blocked", "blocked", "Nope.")
-    os.chmod(path.parent, 0o000)
+    deny_read(path.parent)
     try:
         result = parse_skill_document(path)
         assert result.status is ParseStatus.UNREADABLE
     finally:
-        os.chmod(path.parent, 0o755)
+        restore_read(path.parent, 0o755)
 
 
 def test_parse_directory_name_differs_from_frontmatter(tmp_path: Path) -> None:
@@ -194,9 +194,9 @@ def test_canonicalize_symlink_to_directory(tmp_path: Path) -> None:
 def test_canonicalize_relative_symlink_chain(tmp_path: Path) -> None:
     target = tmp_path / "real"
     target.mkdir()
-    os.symlink("real", tmp_path / "one")
+    make_link("real", tmp_path / "one")
     second = tmp_path / "two"
-    os.symlink("one", second)
+    make_link("one", second)
     result = canonicalize(second)
     assert result.status is CanonicalStatus.OK
     assert Path(result.resolved_path or "") == target
@@ -204,7 +204,7 @@ def test_canonicalize_relative_symlink_chain(tmp_path: Path) -> None:
 
 def test_canonicalize_dangling_symlink(tmp_path: Path) -> None:
     link = tmp_path / "dangling"
-    os.symlink(tmp_path / "does-not-exist", link)
+    make_link(tmp_path / "does-not-exist", link)
     result = canonicalize(link)
     assert result.status is CanonicalStatus.BROKEN
     assert result.error == ERR_DANGLING_SYMLINK
@@ -213,8 +213,8 @@ def test_canonicalize_dangling_symlink(tmp_path: Path) -> None:
 def test_canonicalize_cycle_is_guarded(tmp_path: Path) -> None:
     a = tmp_path / "cycle_a"
     b = tmp_path / "cycle_b"
-    os.symlink(b, a)
-    os.symlink(a, b)
+    make_link(b, a)
+    make_link(a, b)
     result = canonicalize(a)
     assert result.status is CanonicalStatus.CYCLE
     assert result.error == ERR_SYMLINK_CYCLE
@@ -222,6 +222,6 @@ def test_canonicalize_cycle_is_guarded(tmp_path: Path) -> None:
 
 def test_canonicalize_self_cycle(tmp_path: Path) -> None:
     link = tmp_path / "self"
-    os.symlink(link, link)
+    make_link(link, link)
     result = canonicalize(link)
     assert result.status is CanonicalStatus.CYCLE

@@ -8,6 +8,7 @@ it into terminal output. Descriptions are escaped with
 from __future__ import annotations
 
 import re
+import sys
 from collections.abc import Sequence
 
 from rich import box
@@ -20,6 +21,7 @@ from rich.table import Table
 from rich.text import Text
 
 from skill_lens.core import paths
+from skill_lens.core.oscompat import needs_modern_windows_console
 from skill_lens.core.scanner import ScanReport
 from skill_lens.core.search import refit
 from skill_lens.models.compare import CompareReport
@@ -53,6 +55,21 @@ from skill_lens.presentation import (
 from skill_lens.registry.loader import AgentDefinition
 
 
+def make_console(*, stderr: bool = False) -> Console:
+    """Build one of Skill Lens's own Rich consoles.
+
+    On macOS/Linux this is exactly ``Console()`` (or ``Console(stderr=True)``).
+    On Windows a console whose stream is not a real console (a pipe, a file,
+    ``NUL``) gets ``legacy_windows=False`` so tables keep the same boxes as on
+    macOS/Linux; nothing else is passed.
+    """
+    if needs_modern_windows_console(sys.stderr if stderr else sys.stdout):
+        return (
+            Console(stderr=True, legacy_windows=False) if stderr else Console(legacy_windows=False)
+        )
+    return Console(stderr=True) if stderr else Console()
+
+
 def _short(path: str) -> str:
     """Collapse the effective home directory to ``~`` for display."""
     return paths.display(path)
@@ -60,7 +77,7 @@ def _short(path: str) -> str:
 
 def render_scan(report: ScanReport, console: Console | None = None) -> None:
     """Render a scan report as a summary panel plus a table."""
-    console = console or Console()
+    console = console or make_console()
     summary = report.summary
     agents = ", ".join(summary.detected_agents) or "none"
     body = (
@@ -109,7 +126,7 @@ def render_scan(report: ScanReport, console: Console | None = None) -> None:
 
 def render_why(report: ResolutionReport, console: Console | None = None) -> None:
     """Render a resolution report as a header panel plus one block per copy."""
-    console = console or Console()
+    console = console or make_console()
     header = (
         f"[bold]Agent:[/bold] {escape(report.agent_name)}\n"
         f"[bold]Working Dir:[/bold] {escape(paths.display(report.cwd))}\n"
@@ -167,7 +184,7 @@ def render_agents(agents: Sequence[AgentDefinition], console: Console | None = N
     Lives here rather than in ``cli.py`` so that every Rich layout in the tool
     sits in one module and the command layer stays presentation-free.
     """
-    console = console or Console()
+    console = console or make_console()
     table = Table(show_header=True, header_style="bold")
     table.add_column("Agent")
     table.add_column("ID")
@@ -252,7 +269,7 @@ def render_diff(report: DiffReport, console: Console | None = None) -> None:
     Formatting only -- every decision (which copy is the baseline, what differs,
     what was truncated) is already recorded in the model.
     """
-    console = console or Console()
+    console = console or make_console()
 
     if not report.found:
         # The model's note says the same thing for ``--json`` consumers, where it
@@ -335,7 +352,7 @@ def render_doctor(
     message; this chooses colours and marks. ``suggest`` adds the advisory
     hint from the finding, never a new diagnosis or a repair command.
     """
-    console = console or Console()
+    console = console or make_console()
     counts = report.counts_by_severity()
     verdict = (
         "No problems found."
@@ -369,7 +386,7 @@ def render_doctor(
 
 def render_compare(report: CompareReport, console: Console | None = None) -> None:
     """Render a pairwise capability comparison as a table grouped by relation."""
-    console = console or Console()
+    console = console or make_console()
     counts = report.counts_by_relation()
     header = (
         f"[bold]A:[/bold] {escape(report.agent_a_name)} ({escape(report.agent_a)})  "
@@ -464,7 +481,7 @@ def render_search(report: SearchReport, console: Console | None = None) -> None:
     Control characters (an ESC sequence hidden in a folder name, say) are
     replaced by ``?`` first, because ``Text`` alone would pass them through.
     """
-    console = console or Console()
+    console = console or make_console()
     counts = report.counts()
     header = Text()
     header.append("Matches: ", style="bold")

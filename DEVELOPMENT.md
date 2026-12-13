@@ -202,6 +202,46 @@ The coverage threshold lives in `[tool.coverage.report]` and the type-check
 scope in `[tool.mypy]`, both in `pyproject.toml` — one source of truth each, so
 CI enforces exactly what a local run does.
 
+### Working on Windows
+
+On Windows, create and activate the environment with
+`python -m venv .venv` and `.venv\Scripts\activate` (PowerShell or `cmd`).
+The four commands above are the same. CI runs the test job on
+`windows-latest` for Python 3.11–3.14, and runs the packaging job's wheel
+checks there too.
+
+Run `scripts/smoke_wheel.py` on Windows with a python.org or uv-managed
+Python, not the Microsoft Store Python. The Store Python redirects writes
+under `AppData`, and creating the lane virtual environments then fails
+(`ensurepip` exits with code 103).
+
+Tests must work without special Windows rights. Use the helpers in
+`tests/fixtures/oshelpers.py` instead of calling the operating system directly:
+
+- `make_link` makes a real symlink. Without the symlink right it makes a
+  junction for a folder. A test that needs a *file* symlink skips with
+  reason D10 (a).
+- `make_folder_link` always makes a junction on Windows, for tests about
+  junctions. On macOS/Linux it makes the matching folder symlink.
+- `deny_read` and `restore_read` make a folder or file unreadable and restore
+  it. On Windows they add and remove an `icacls` deny entry for the current
+  account and check that it works. Do not use `chmod` in tests to make
+  something unreadable.
+- `set_test_home` points `HOME`, and on Windows also `USERPROFILE`,
+  `HOMEDRIVE` and `HOMEPATH`, at a test folder. On Windows an autouse fixture
+  also gives every test an empty decoy home, and fails a test that ends with
+  the real profile as its home.
+
+A test may skip on Windows only for one of the reasons in the plan
+(`docs/plans/2026-12-02-windows-support.md`, D10): (a) needs a file symlink
+and the account lacks the right; (b) needs a file name Windows cannot store;
+(c) checks a fact only macOS/Linux have; (d) the account cannot be denied
+access to its own folder. Write the reason with the matching `D10_*`
+constant.
+
+Line ends: `.gitattributes` checks text out with LF everywhere. Write test
+files with `newline=""` (the builders do), or Windows turns `\n` into `\r\n`.
+
 ### Replaying the U8 Help and lifecycle checks
 
 The U8 acceptance evidence is reproducible from the checkout:
@@ -392,7 +432,8 @@ checks; keep the tag-after-successful-upload order from step 6 above.
 
 PyPI renders the README as the project page, but it does **not** resolve relative
 links: `[LICENSE](./LICENSE)` works on GitHub and 404s on PyPI. Every link in
-`README.md` must therefore be an absolute URL.
+`README.md` must therefore be an absolute URL. The one exception is a link to
+a heading on the same page (`#windows-notes`), which PyPI does resolve.
 `tests/test_phase5_gate.py::test_readme_has_no_relative_links` enforces this.
 
 Editing the README does not change an already-published page either — a new
