@@ -687,14 +687,81 @@ def test_agents_payload_receives_registry_values_not_dict_keys(
 # ---------------------------------------------------------------------------
 
 
-def test_nested_payloads_are_byte_identical_to_command_json(mock_home: Path) -> None:
+def test_nested_payloads_are_byte_identical_to_command_json(
+    mock_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     home = mock_home.resolve()
     build_acceptance_farm(home)
+    write_skill(
+        home / ".claude" / "skills" / "shortcode_local",
+        "---\nname: shortcode_local\n"
+        'description: "score :100: then :rocket:"\n'
+        "---\n# Instructions\n\nBody :100: then :rocket:.\n",
+    )
+    shortcode_path = home / ".claude" / "skills" / "shortcode_local" / "SKILL.md"
+    assert 'description: "score :100: then :rocket:"' in shortcode_path.read_text(encoding="utf-8")
+
+    class _FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):  # type: ignore[no-untyped-def]
+            return FIXED_GENERATED_AT
+
+    monkeypatch.setattr(report_module, "datetime", _FrozenDatetime)
+
     report = runner.invoke(app, ["report", "--sandbox", str(home), "--json"])
     assert report.exit_code == 0
     payload = json.loads(report.stdout)
+
+    def shortcode_description(scan_payload: dict[str, object]) -> str:
+        skills = scan_payload["skills"]
+        assert isinstance(skills, list)
+        matches = [
+            skill
+            for skill in skills
+            if isinstance(skill, dict) and skill.get("name") == "shortcode_local"
+        ]
+        assert matches, "shortcode_local must appear in scan"
+        for skill in matches:
+            description = skill.get("description")
+            assert isinstance(description, str) and description, "description must be present"
+            assert ":100:" in description and ":rocket:" in description
+        result = matches[0].get("description")
+        assert isinstance(result, str)
+        return result
+
+    nested_description = shortcode_description(payload["scan"])
+    assert b":100:" in report.stdout_bytes
+    assert "💯".encode() not in report.stdout_bytes
+
     agents = runner.invoke(app, ["agents", "--json"])
     scan = runner.invoke(app, ["scan", "--sandbox", str(home), "--json"])
+    assert scan.exit_code == 0
+    standalone_payload = json.loads(scan.stdout)
+    standalone_description = shortcode_description(standalone_payload)
+    assert standalone_description == nested_description
+    assert b":100:" in scan.stdout_bytes
+    assert "💯".encode() not in scan.stdout_bytes
+    assert b"\x1b" not in scan.stdout_bytes
+    assert b"\r" not in scan.stdout_bytes
+    assert scan.stdout_bytes.endswith(b"\n") and not scan.stdout_bytes.endswith(b"\n\n")
+
+    report_output_file = tmp_path / "shortcode-report.json"
+    report_output = runner.invoke(
+        app,
+        [
+            "report",
+            "--sandbox",
+            str(home),
+            "--json",
+            "--output",
+            str(report_output_file),
+        ],
+    )
+    assert report_output.exit_code == 0
+    assert report_output.stdout_bytes == b""
+    assert report_output_file.read_bytes() == report.stdout_bytes
+    assert b":100:" in report_output_file.read_bytes()
+
     doctor = runner.invoke(app, ["doctor", "--sandbox", str(home), "--json"])
     doctor_suggest = runner.invoke(app, ["doctor", "--sandbox", str(home), "--json", "--suggest"])
     assert dumps(payload["agents"]) == dumps(json.loads(agents.stdout))
