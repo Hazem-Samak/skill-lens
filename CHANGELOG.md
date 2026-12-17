@@ -41,6 +41,15 @@ dated evidence below distinguishes those results from the historical records.
     their streams go to `NUL`.
   - The README has a short "Windows notes" section.
 
+### Fixed
+
+- **Preserve emoji shortcodes in JSON and errors.** Commands using `--json`
+  now keep text such as `:100:` and `:rocket:` intact on terminals and in
+  pipes. Tabs and non-ASCII characters retain their usual JSON escapes.
+  Skill Lens also preserves shortcodes in names and paths quoted in errors.
+  Ordinary text reports, JSON fields, exit codes and read-only behavior
+  are unchanged.
+
 ## [0.3.0] — 2026-12-01
 
 Find skills by their text, export a diagnostic report, and get suggested next

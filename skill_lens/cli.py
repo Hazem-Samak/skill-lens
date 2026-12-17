@@ -93,6 +93,7 @@ def _is_textual_available() -> bool:
             soft_wrap=True,
             markup=False,
             highlight=False,
+            emoji=False,
         )
         raise typer.Exit(code=int(ExitCode.INTERNAL)) from None
     return spec is not None
@@ -142,6 +143,7 @@ def _launch_tui(
             soft_wrap=True,
             markup=False,
             highlight=False,
+            emoji=False,
         )
         raise typer.Exit(code=int(ExitCode.INTERNAL)) from None
 
@@ -150,16 +152,17 @@ def _launch_tui(
 
 
 def _emit_json(payload: object) -> None:
-    """Print canonical JSON without wrapping, markup or highlighting.
+    """Write canonical JSON bytes verbatim without Rich processing.
 
-    Rich's default word-wrap would insert newlines inside JSON strings and
-    corrupt the output, so wrapping and markup are disabled explicitly.
+    Rich's console printer substitutes emoji shortcodes (``:100:``), expands
+    tabs and can wrap lines, silently changing script-visible values. JSON is
+    therefore sent through the same byte writer as ``report``.
     """
-    console.print(dumps(payload), soft_wrap=True, markup=False, highlight=False)
+    _emit_report_bytes((dumps(payload) + "\n").encode("utf-8"))
 
 
 def _emit_report_bytes(data: bytes) -> None:
-    """Write one report buffer to stdout verbatim.
+    """Write one output buffer to stdout verbatim.
 
     Rich is deliberately bypassed: its console printer substitutes emoji
     shortcodes (``:100:``) and expands tabs, so the bytes would differ from
@@ -327,6 +330,7 @@ def tui(
             soft_wrap=True,
             markup=False,
             highlight=False,
+            emoji=False,
         )
         raise typer.Exit(code=int(ExitCode.USAGE))
     _apply_sandbox(sandbox)
@@ -341,6 +345,7 @@ def tui(
             soft_wrap=True,
             markup=False,
             highlight=False,
+            emoji=False,
         )
         raise typer.Exit(code=int(ExitCode.USAGE))
     if not (_stream_isatty(sys.stdin) and _stream_isatty(sys.stdout)):
@@ -349,6 +354,7 @@ def tui(
             soft_wrap=True,
             markup=False,
             highlight=False,
+            emoji=False,
         )
         raise typer.Exit(code=int(ExitCode.USAGE))
     _launch_tui(home, working_dir, max_snapshot_bytes=max_snapshot_bytes)
@@ -418,6 +424,7 @@ def why(
             soft_wrap=True,
             markup=False,
             highlight=False,
+            emoji=False,
         )
         raise typer.Exit(code=2) from None
     if as_json:
@@ -471,6 +478,7 @@ def diff(
             soft_wrap=True,
             markup=False,
             highlight=False,
+            emoji=False,
         )
         raise typer.Exit(code=int(ExitCode.USAGE)) from None
     if as_json:
@@ -555,6 +563,7 @@ def compare(
             soft_wrap=True,
             markup=False,
             highlight=False,
+            emoji=False,
         )
         raise typer.Exit(code=2) from None
     if as_json:
@@ -610,6 +619,7 @@ def search(
             soft_wrap=True,
             markup=False,
             highlight=False,
+            emoji=False,
         )
         raise typer.Exit(code=int(ExitCode.USAGE)) from None
     except (KeyError, ValueError) as exc:
@@ -618,6 +628,7 @@ def search(
             soft_wrap=True,
             markup=False,
             highlight=False,
+            emoji=False,
         )
         raise typer.Exit(code=int(ExitCode.USAGE)) from None
     if as_json:
@@ -678,6 +689,7 @@ def report(
                 soft_wrap=True,
                 markup=False,
                 highlight=False,
+                emoji=False,
             )
             raise typer.Exit(code=int(ExitCode.USAGE)) from None
         compare_agents = (selected[0], selected[1])
@@ -693,6 +705,7 @@ def report(
                 soft_wrap=True,
                 markup=False,
                 highlight=False,
+                emoji=False,
             )
             raise typer.Exit(code=int(ExitCode.USAGE))
 
@@ -714,6 +727,7 @@ def report(
             soft_wrap=True,
             markup=False,
             highlight=False,
+            emoji=False,
         )
         raise typer.Exit(code=int(ExitCode.USAGE)) from None
 
@@ -730,6 +744,7 @@ def report(
                 soft_wrap=True,
                 markup=False,
                 highlight=False,
+                emoji=False,
             )
             raise typer.Exit(code=int(ExitCode.USAGE)) from None
         return

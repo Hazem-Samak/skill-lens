@@ -124,3 +124,30 @@ failure evidence and report needs its own mutation. Windows pipes already
 request LF, so no claim of a new Windows line ending policy is warranted.
 The stderr fix preserves shortcodes and brackets. Rich still expands tabs
 in human messages. Raw stderr is outside this issue's formatting change.
+
+## Execution receipt — 17 December 2026
+
+The owner-selected T3 roster above completed nine tasks against five
+expected. Four additional planning reviews addressed missing test coverage
+and a malformed YAML example. Three planning rounds, one implementation
+and one final review pair took about 100 minutes through review completion.
+Token usage was unavailable. All tasks ended without pending children.
+T3 confirmed the requested model settings and modes. Pi reported execution
+as River DeepSeek V4.1 Flash 1214. Upstream effort was not independently
+attested. MiniMax recorded its final pass in its T3 review document.
+
+Grok and MiniMax passed the implementation. The coordinator verified the
+reviewed hashes, scope, tests and stream behavior. No reviewer changed
+the checkout. The only follow-up edits were this receipt and clarification
+of existing JSON escapes in the changelog, as suggested by Grok.
+A warning about escape syntax in an external proof script does not affect
+the shipped tests. Separate pipe and terminal checks agreed byte for byte.
+
+- All seven affected commands failed the new byte checks before the fix.
+  Report passed before the fix. Deliberately breaking report output,
+  ordinary JSON output and an error site triggered the expected failures.
+- Local macOS verification passed with 1,756 tests passed, 9 skipped and
+  91.22% coverage. Type checking and both Ruff checks passed. All 18 focused
+  cases passed with forced color. No golden or snapshot updates.
+- Windows and Linux were not run locally. Hosted verification remains
+  separate. No pull request, integration or publication is part of this work.
