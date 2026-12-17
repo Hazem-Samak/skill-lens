@@ -522,7 +522,9 @@ def test_why_unknown_agent_stderr_preserves_shortcodes_and_brackets(
     for token in (SHORTCODE, ROCKET, BRACKETS, ACCENTED, CHINESE):
         assert token.encode("utf-8") in stderr
     assert EMOJI_100 not in stderr and EMOJI_ROCKET not in stderr
-    assert b"\r" not in stderr
+    # CliRunner bypasses _SkillLensTyper.__call__ (skill_lens/cli.py:48), so
+    # Windows in-process captured stderr keeps CRLF. Piped stderr LF is
+    # asserted in tests/test_output_bytes.py.
 
 
 def test_report_output_refusal_stderr_preserves_shortcodes_and_brackets(
