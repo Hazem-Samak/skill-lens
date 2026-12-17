@@ -3,7 +3,7 @@
 Status: Agreed
 Authorization: Owner requested branch-only planning, two independent approvals, freeze and immediate implementation, followed by independent reviews and coordinator judgment. Owner authorizes additional rounds until both reviewers and coordinator agree. No merge or release.
 Roster: Codex GPT-6.3 Astra Medium coordinates, reviews and judges. Pi River DeepSeek V4.1 Flash 1214 Max implements. Grok Build (local CLI) 4.7 High and MiniMax Code M3.1 Flash Max review both stages in fresh T3 contexts. Requested families are distinct. Catalog availability alone does not confirm execution.
-Reference: pending
+Reference: c898bc2e5b15db36a320e57b200588354ccbeb95
 Risk and review: High. Scripts consume these bytes. Grok checks compatibility and scope. MiniMax checks whether tests detect corruption across output streams.
 Expected child tasks: 5 before corrections (two plan reviews, one implementation, two final reviews).
 
