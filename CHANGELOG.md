@@ -43,6 +43,14 @@ dated evidence below distinguishes those results from the historical records.
 
 ### Fixed
 
+- **Sanitize CLI text output.** Terminal text reports for `scan`, `why`,
+  `diff`, `doctor`, `compare`, `agents` and `search` now show C0/DEL/C1
+  control characters (including ANSI and OSC escape sequences) in skill
+  names, descriptions, paths and diff bodies as `?`, so untrusted skill text
+  cannot inject terminal escapes. Literal emoji shortcodes such as `:100:`
+  and `:rocket:` stay verbatim instead of being rewritten into emoji
+  characters. JSON, report exports, exit codes and read-only behavior are
+  unchanged.
 - **Preserve emoji shortcodes in JSON and errors.** Commands using `--json`
   now keep text such as `:100:` and `:rocket:` intact on terminals and in
   pipes. Tabs and non-ASCII characters retain their usual JSON escapes.
