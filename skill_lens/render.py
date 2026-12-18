@@ -208,9 +208,17 @@ def render_why(report: ResolutionReport, console: Console | None = None) -> None
         # Only worth a second line when the entrypoint is genuinely a *different*
         # path -- comparing resolved paths avoids printing a link to the same
         # file twice when a parent directory is a symlink.
-        if not paths.same_location(
-            _safe(installation.entrypoint_path), _safe(installation.canonical_path)
-        ):
+        try:
+            same_location = paths.same_location(
+                installation.entrypoint_path, installation.canonical_path
+            )
+        except ValueError:
+            # A malformed path (an embedded NUL) cannot be inspected by Path();
+            # compare the sanitized value instead of crashing the renderer.
+            same_location = paths.same_location(
+                _safe(installation.entrypoint_path), _safe(installation.canonical_path)
+            )
+        if not same_location:
             console.print(
                 f"  Link:   {escape(_safe(paths.display(_safe(installation.entrypoint_path))))}",
                 emoji=False,

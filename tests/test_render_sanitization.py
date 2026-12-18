@@ -188,7 +188,7 @@ def test_render_scan_sanitizes_untrusted_fields() -> None:
 def test_render_why_sanitizes_untrusted_fields() -> None:
     installation = SkillInstallation(
         name=HOSTILE,
-        entrypoint_path=f"/skills/{HOSTILE}",
+        entrypoint_path=f"/entrypoints/{HOSTILE}",
         canonical_path=f"/skills/{HOSTILE}",
         scope=Scope.USER,
         parse_status=ParseStatus.VALID,
@@ -221,6 +221,7 @@ def test_render_why_sanitizes_untrusted_fields() -> None:
     output = _render(render_why, report)
     _assert_safe_output(output)
     assert "[bold]literal[/bold]" in output
+    assert "Link:" in output
 
     empty = replace(report, candidates=(), headline=HeadlineState.UNSEARCHED)
     empty_output = _render(render_why, empty)
