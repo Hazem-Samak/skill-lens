@@ -113,7 +113,9 @@ def _assert_safe_output(text: str, *, require_markers: bool = True) -> None:
 def _assert_safe_bytes(data: bytes, *, require_markers: bool = True) -> str:
     """The same checks on raw command stdout bytes."""
     assert b"\x1b" not in data
-    text = data.decode("utf-8")
+    # CliRunner on Windows turns line endings into CRLF; normalize only complete
+    # CRLF pairs so the shared check sees LF while lone CR stays a failure.
+    text = data.decode("utf-8").replace("\r\n", "\n")
     _assert_safe_output(text, require_markers=require_markers)
     assert "\U0001f4af".encode() not in data
     assert "\U0001f680".encode() not in data
