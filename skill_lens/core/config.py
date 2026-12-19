@@ -14,6 +14,7 @@ Security & privacy:
 
 from __future__ import annotations
 
+import functools
 import json
 import ntpath
 import os
@@ -452,12 +453,13 @@ def is_loadable_for_agent(
 # --- 5. Unified Resolved Agent Controls -----------------------------------
 
 
-def _opencode_pattern_matches(pattern: str, text: str) -> bool:
-    """Match OpenCode resource pattern against skill ID.
+#: Upper bound on compiled OpenCode glob patterns kept for reuse.
+_OPENCODE_PATTERN_CACHE_SIZE = 256
 
-    Only '*' and '?' are wildcards ('*' matches 0+ chars, '?' matches 1 char).
-    All other characters (including '[', ']', '(', ')', '.', etc.) are literal.
-    """
+
+@functools.lru_cache(maxsize=_OPENCODE_PATTERN_CACHE_SIZE)
+def _compiled_opencode_pattern(pattern: str) -> re.Pattern[str]:
+    """Compile one OpenCode resource glob, caching at most a bounded number."""
     regex_parts = ["^"]
     for ch in pattern:
         if ch == "*":
@@ -467,7 +469,16 @@ def _opencode_pattern_matches(pattern: str, text: str) -> bool:
         else:
             regex_parts.append(re.escape(ch))
     regex_parts.append("$")
-    return bool(re.match("".join(regex_parts), text))
+    return re.compile("".join(regex_parts))
+
+
+def _opencode_pattern_matches(pattern: str, text: str) -> bool:
+    """Match OpenCode resource pattern against skill ID.
+
+    Only '*' and '?' are wildcards ('*' matches 0+ chars, '?' matches 1 char).
+    All other characters (including '[', ']', '(', ')', '.', etc.) are literal.
+    """
+    return _compiled_opencode_pattern(pattern).match(text) is not None
 
 
 OPENCODE_BOUNDED_DISCLOSURE_NOTE = (

@@ -601,20 +601,20 @@ def capture_session(
 
 def entry_for_path(snapshot: SessionSnapshot, key: str) -> DiscoveredEntry:
     """Find a discovered entry by canonical key in the frozen index."""
-    for entry in snapshot.index.entries:
-        if canonical_key(entry) == key:
-            return entry
-    raise KeyError(f"unknown canonical key '{key}'")
+    entry = snapshot.index.entries_by_key.get(key)
+    if entry is None:
+        raise KeyError(f"unknown canonical key '{key}'")
+    return entry
 
 
 def snapshot_why(snapshot: SessionSnapshot, key: str, agent_id: str) -> ResolutionReport:
     """Resolve a skill entry for a specific agent using captured session state."""
     entry = entry_for_path(snapshot, key)
-    registry_dict = {a.id: a for a in snapshot.registry}
-    if agent_id not in registry_dict:
-        known = ", ".join(sorted(registry_dict))
+    registry_by_id = snapshot.registry_by_id
+    if agent_id not in registry_by_id:
+        known = ", ".join(sorted(registry_by_id))
         raise KeyError(f"unknown agent '{agent_id}'. Known agents: {known}")
-    agent = registry_dict[agent_id]
+    agent = registry_by_id[agent_id]
     lookup_name = lookup_name_for_entry(entry, agent)
     ctrl = (
         snapshot.resolved_controls.get(agent_id)
@@ -633,7 +633,7 @@ def snapshot_why(snapshot: SessionSnapshot, key: str, agent_id: str) -> Resoluti
         snapshot.cwd,
         snapshot.home,
         index=snapshot.index,
-        registry=registry_dict,
+        registry=registry_by_id,
         controls=ctrl,
         disabled_overrides=overrides if ctrl is None else None,
         display_paths=disp_paths,
@@ -643,20 +643,19 @@ def snapshot_why(snapshot: SessionSnapshot, key: str, agent_id: str) -> Resoluti
 def snapshot_diff(snapshot: SessionSnapshot, key: str) -> DiffReport:
     """Build a unified diff report using the entry directory name and captured files."""
     entry = entry_for_path(snapshot, key)
-    registry_dict = {a.id: a for a in snapshot.registry}
     return build_diff_report(
         entry.name,
         snapshot.cwd,
         snapshot.home,
         index=snapshot.index,
-        registry=registry_dict,
+        registry=dict(snapshot.registry_by_id),
         captured_files=snapshot.files,
     )
 
 
 def snapshot_compare(snapshot: SessionSnapshot, agent_a: str, agent_b: str) -> CompareReport:
     """Compare two agents using captured index and registry."""
-    registry_dict = {a.id: a for a in snapshot.registry}
+    registry_dict = dict(snapshot.registry_by_id)
     validate_compare_agents(agent_a, agent_b, registry_dict)
     return run_compare(
         agent_a,

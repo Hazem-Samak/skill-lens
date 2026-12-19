@@ -36,6 +36,12 @@ from skill_lens.core.discovery import (
     discover,
     labels_for_entries,
 )
+from skill_lens.core.lookup import (
+    CandidateLookup,
+    SearchedCandidateSlot,
+    build_candidate_lookup,
+    entrypoint_alias,
+)
 from skill_lens.core.oscompat import PROGRAM_DATA_PREFIX
 from skill_lens.core.snapshot_models import FrozenDiscoveryIndex
 from skill_lens.models.enums import (
@@ -155,14 +161,6 @@ def _default_root_id(agent: AgentDefinition) -> str:
     return agent.roots[0].id if agent.roots else f"{agent.id}_roots"
 
 
-def entrypoint_alias(path: str | Path, is_file: bool = False) -> str:
-    """Return the filename stem (for files) or directory name for an entrypoint path."""
-    p = Path(path)
-    if is_file:
-        return p.stem
-    return p.name
-
-
 def _hit_identity_names(agent: AgentDefinition, entry: DiscoveredEntry, hit: RootHit) -> set[str]:
     """Every name this agent would use to look up a candidate reached through ``hit``."""
     alias = entrypoint_alias(hit.entrypoint_path, hit.is_file)
@@ -267,86 +265,68 @@ def _candidates_for(
     *,
     controls: ResolvedAgentControls,
     explicit_overrides: frozenset[str] | None = None,
+    candidate_lookup: CandidateLookup | None = None,
 ) -> list[Candidate]:
     """Build one candidate per entrypoint this agent reaches for name.
 
-    Uses unified controls to determine override status without duplicate reads.
+    Uses the ordered candidate lookup when supplied (or derived from a frozen
+    index); a mutable DiscoveryIndex is never cached, so direct calls stay fresh.
     """
     fallback_root_id = _default_root_id(agent)
     candidates: list[Candidate] = []
-    for entry in index.entries:
-        hits = _searched_hits(agent, entry)
-        if hits:
-            best: dict[str, RootHit] = {}
-            for hit in hits:
-                path = hit.entrypoint_path
-                current = best.get(path)
-                if agent.id == "opencode":
-                    hit_key = (hit.rank, hit.specificity)
-                    cur_key = (current.rank, current.specificity) if current else (-1, -1)
-                else:
-                    hit_key = (hit.rank, 0)
-                    cur_key = (current.rank, 0) if current else (-1, 0)
-                if current is None or hit_key > cur_key:
-                    best[path] = hit
-            for hit in best.values():
-                hit_names = _hit_identity_names(agent, entry, hit)
-                if name in hit_names:
-                    ctrls = resolve_candidate_controls(
-                        agent,
-                        entry,
-                        hit,
-                        hit_names,
-                        controls=controls,
-                        captured_disabled_overrides=explicit_overrides,
-                    )
-                    candidates.append(
-                        Candidate(
-                            entry=entry,
-                            hit=hit,
-                            searched=True,
-                            overridden=ctrls.is_disabled,
-                        )
-                    )
+    lookup = candidate_lookup
+    if lookup is None:
+        if isinstance(index, FrozenDiscoveryIndex):
+            lookup = index.candidate_lookup
         else:
-            aliases = {entrypoint_alias(h.entrypoint_path, h.is_file) for h in entry.hits}
-            if entry.entrypoint_paths:
-                aliases.update(entrypoint_alias(p, entry.is_file) for p in entry.entrypoint_paths)
-            aliases.add(entry.name)
-            fm = (
-                entry.parse.frontmatter_name
-                if entry.parse and entry.parse.frontmatter_name
-                else None
+            lookup = build_candidate_lookup(index.entries)
+    for slot in lookup.slots_for(name):
+        if isinstance(slot, SearchedCandidateSlot):
+            if slot.agent_id != agent.id:
+                continue
+            hit_names = slot.identity_names(agent.identity_source)
+            if name not in hit_names:
+                continue
+            hit = slot.hit
+            ctrls = resolve_candidate_controls(
+                agent,
+                slot.entry,
+                hit,
+                hit_names,
+                controls=controls,
+                captured_disabled_overrides=explicit_overrides,
             )
-
-            if agent.identity_source == "directory_name":
-                matches = name in aliases
-                supported_identities = aliases
-            elif agent.identity_source == "frontmatter_name":
-                matches = (name == fm) if fm else (name in aliases)
-                supported_identities = {fm} if fm else aliases
-            else:
-                matches = (name in aliases) or (fm is not None and name == fm)
-                supported_identities = aliases | ({fm} if fm else set())
-
-            if matches:
-                rep_hit = _representative_hit(agent, entry, fallback_root_id)
-                ctrls = resolve_candidate_controls(
-                    agent,
-                    entry,
-                    rep_hit,
-                    supported_identities,
-                    controls=controls,
-                    captured_disabled_overrides=explicit_overrides,
+            candidates.append(
+                Candidate(
+                    entry=slot.entry,
+                    hit=hit,
+                    searched=True,
+                    overridden=ctrls.is_disabled,
                 )
-                candidates.append(
-                    Candidate(
-                        entry=entry,
-                        hit=rep_hit,
-                        searched=False,
-                        overridden=ctrls.is_disabled,
-                    )
-                )
+            )
+            continue
+        if agent.id in slot.hit_agent_ids:
+            continue
+        if not slot.matches(agent.identity_source, name):
+            continue
+        supported_identities = slot.supported_identities(agent.identity_source)
+        rep_hit = _representative_hit(agent, slot.entry, fallback_root_id)
+        ctrls = resolve_candidate_controls(
+            agent,
+            slot.entry,
+            rep_hit,
+            supported_identities,
+            controls=controls,
+            captured_disabled_overrides=explicit_overrides,
+        )
+        candidates.append(
+            Candidate(
+                entry=slot.entry,
+                hit=rep_hit,
+                searched=False,
+                overridden=ctrls.is_disabled,
+            )
+        )
     return candidates
 
 
@@ -784,11 +764,12 @@ def resolve_skill(
     cwd: Path,
     home: Path,
     index: DiscoveryIndex | FrozenDiscoveryIndex | None = None,
-    registry: dict[str, AgentDefinition] | None = None,
+    registry: Mapping[str, AgentDefinition] | None = None,
     *,
     disabled_overrides: frozenset[str] | None = None,
     controls: ResolvedAgentControls | None = None,
     display_paths: Mapping[str, str] | None = None,
+    candidate_lookup: CandidateLookup | None = None,
 ) -> ResolutionReport:
     """Resolve ``name`` for ``agent_id`` from ``cwd`` and explain the result."""
     if disabled_overrides is not None:
@@ -804,12 +785,16 @@ def resolve_skill(
                 "disabled_overrides must be supplied when index is a FrozenDiscoveryIndex"
             )
 
-    agents = registry if registry is not None else load_registry()
+    agents: Mapping[str, AgentDefinition] = registry if registry is not None else load_registry()
     if agent_id not in agents:
         known = ", ".join(sorted(agents))
         raise KeyError(f"unknown agent '{agent_id}'. Known agents: {known}")
     agent = agents[agent_id]
-    discovery = index if index is not None else discover(home, cwd, agents)
+    if index is None:
+        registry_arg = agents if isinstance(agents, dict) else dict(agents)
+        discovery: DiscoveryIndex | FrozenDiscoveryIndex = discover(home, cwd, registry_arg)
+    else:
+        discovery = index
 
     # Determine unified effective controls
     if controls is not None:
@@ -828,6 +813,7 @@ def resolve_skill(
         name,
         controls=effective_controls,
         explicit_overrides=disabled_overrides,
+        candidate_lookup=candidate_lookup,
     )
     outcomes, winner = _assign_states(agent, candidates)
     headline = _headline_from_states([state for _candidate, state in outcomes])
