@@ -14,6 +14,7 @@ from skill_lens.core.hasher import (
     hash_directory,
     hash_file,
     hash_path,
+    hash_path_bounded,
     iter_files,
 )
 from tests.fixtures.builders import make_skill, symlink
@@ -407,3 +408,23 @@ def test_hash_path_cancelled(tmp_path: Path) -> None:
     with pytest.raises(CaptureCancelled):
         hash_path(file_path, cancelled=cancel_in_hash_file)
     assert calls_file >= 2, "Expected check_cancelled inside hash_file"
+
+
+def test_hash_path_bounded_reuses_relative_paths_without_walking(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "skill"
+    make_skill(root, "deploy", "Deploy things.")
+    (root / "asset.bin").write_bytes(b"asset")
+    relative_paths = iter_files(root)
+    expected_hash = hash_directory(root, relative_paths=relative_paths)
+    expected_bytes = sum((root / relative).stat().st_size for relative in relative_paths)
+
+    def forbidden_walk(*args: object, **kwargs: object) -> list[Path]:
+        raise AssertionError("bounded hashing walked a prelisted directory again")
+
+    monkeypatch.setattr(hasher_module, "iter_files", forbidden_walk)
+    digest, size = hash_path_bounded(root, max_bytes=expected_bytes, relative_paths=relative_paths)
+
+    assert digest == expected_hash
+    assert size == expected_bytes

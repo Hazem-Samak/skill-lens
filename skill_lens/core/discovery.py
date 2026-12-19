@@ -11,10 +11,12 @@ agent's search rules.
 
 from __future__ import annotations
 
+import codecs
 import os
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Any
 
 from skill_lens.core import paths
 from skill_lens.core.cancellation import check_cancelled
@@ -57,6 +59,280 @@ MAX_PI_WALK_DEPTH = 16
 MAX_STANDALONE_QUALIFICATION_BYTES = 1024 * 1024
 
 _MIB = 1024 * 1024
+
+_LINE_BREAK_CHARS = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
+_LINE_BREAK_TRANSLATION = str.maketrans(
+    {ord(char): "\n" for char in "\n\v\f\x1c\x1d\x1e\x85\u2028\u2029"}
+)
+_WHITESPACE_RUN_LIMIT = 1024
+
+
+class _QualificationRejected(Exception):
+    """A bounded frontmatter probe proved the document does not qualify."""
+
+
+class _FrontmatterFenceScanner:
+    """Locate the closing frontmatter fence with bounded memory.
+
+    Matches :func:`parser.split_frontmatter` line splitting and fence stripping:
+    all leading BOMs are skipped, every ``str.splitlines`` boundary ends a line,
+    and a closing fence counts only after its complete line (including at EOF)
+    is exactly ``---`` around surrounding whitespace. It reads the rest of the
+    file only to validate UTF-8, never retaining the header or body.
+    """
+
+    def __init__(self, handle: Any, cancelled: Callable[[], bool] | None = None) -> None:
+        self._handle = handle
+        self._cancelled = cancelled
+        self._decoder = codecs.getincrementaldecoder("utf-8")()
+        self._first_raw = True
+        self._pending_cr = False
+        self._stage = "bom"
+        self._first_dashes = 0
+        self._first_only_ws = True
+        self._line_index = 0
+        self._line_mode = "lead"
+        self._fence_line_index: int | None = None
+
+    def scan(self) -> int:
+        while True:
+            check_cancelled(self._cancelled)
+            chunk = self._handle.read(4096 if self._first_raw else 64 * 1024)
+            if not chunk:
+                if self._pending_cr:
+                    self._pending_cr = False
+                    if self._stage != "closed":
+                        self._feed("\n")
+                try:
+                    tail = self._decoder.decode(b"", final=True)
+                except UnicodeDecodeError as err:
+                    raise _QualificationRejected from err
+                if tail and self._stage != "closed":
+                    self._feed(self._translate(tail))
+                if self._stage != "closed":
+                    self._finish_eof()
+                if self._fence_line_index is None:
+                    raise _QualificationRejected
+                return self._fence_line_index
+            self._first_raw = False
+            try:
+                text = self._decoder.decode(chunk)
+            except UnicodeDecodeError as err:
+                raise _QualificationRejected from err
+            if self._stage == "closed":
+                continue
+            if text:
+                self._feed(self._translate(text))
+
+    def _translate(self, text: str) -> str:
+        prefix = ""
+        if self._pending_cr:
+            prefix = "\n"
+            self._pending_cr = False
+            if text.startswith("\n"):
+                text = text[1:]
+        if text.endswith("\r"):
+            text = text[:-1]
+            self._pending_cr = True
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        return prefix + text.translate(_LINE_BREAK_TRANSLATION)
+
+    def _feed(self, text: str) -> None:
+        index = 0
+        length = len(text)
+        while index < length and self._stage != "closed":
+            if self._stage == "bom":
+                while index < length and text[index] == "\ufeff":
+                    index += 1
+                if index >= length:
+                    return
+                self._stage = "first"
+            elif self._stage == "first":
+                char = text[index]
+                if char == "\n":
+                    if self._first_dashes != 3 or not self._first_only_ws:
+                        raise _QualificationRejected
+                    self._stage = "header"
+                    self._line_index = 1
+                    self._line_mode = "lead"
+                    index += 1
+                else:
+                    if self._first_dashes < 3:
+                        if char != "-":
+                            raise _QualificationRejected
+                        self._first_dashes += 1
+                    elif not char.isspace():
+                        raise _QualificationRejected
+                    index += 1
+            else:
+                index = self._feed_header(text, index)
+
+    def _feed_header(self, text: str, index: int) -> int:
+        length = len(text)
+        while index < length:
+            mode = self._line_mode
+            if mode == "content":
+                newline = text.find("\n", index)
+                if newline == -1:
+                    return length
+                self._line_index += 1
+                self._line_mode = "lead"
+                index = newline + 1
+                continue
+            char = text[index]
+            if char == "\n":
+                if mode in ("d3", "after3"):
+                    self._fence_line_index = self._line_index
+                    self._stage = "closed"
+                    return index + 1
+                self._line_index += 1
+                self._line_mode = "lead"
+                index += 1
+                continue
+            if char == "-" and mode == "lead":
+                self._line_mode = "d1"
+            elif char == "-" and mode == "d1":
+                self._line_mode = "d2"
+            elif char == "-" and mode == "d2":
+                self._line_mode = "d3"
+            elif char.isspace() and mode == "lead":
+                pass
+            elif char.isspace() and mode == "d3":
+                self._line_mode = "after3"
+            elif char.isspace() and mode == "after3":
+                pass
+            else:
+                self._line_mode = "content"
+            index += 1
+        return index
+
+    def _finish_eof(self) -> None:
+        if self._stage != "header":
+            raise _QualificationRejected
+        if self._line_mode in ("d3", "after3"):
+            self._fence_line_index = self._line_index
+            self._stage = "closed"
+            return
+        raise _QualificationRejected
+
+
+class _HeaderReplayStream:
+    """Replay the exact header lines before the closing fence to YAML.
+
+    The scanner has already validated the whole file's UTF-8 and located the
+    fence line. This stream reproduces ``"\n".join(lines[1:index])`` from
+    :func:`parser.split_frontmatter`, preserving all header whitespace exactly.
+    """
+
+    def __init__(
+        self,
+        handle: Any,
+        fence_line_index: int,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> None:
+        self._handle = handle
+        self._cancelled = cancelled
+        self._decoder = codecs.getincrementaldecoder("utf-8")()
+        self._first_raw = True
+        self._pending_cr = False
+        self._fence_line_index = fence_line_index
+        self._stage = "bom"
+        self._line_index = 1
+        self._out: list[str] = []
+        self._done = fence_line_index <= 1
+
+    def read(self, size: int | None = -1) -> str:
+        check_cancelled(self._cancelled)
+        while not self._out and not self._done:
+            self._pull_chunk()
+        if not self._out:
+            return ""
+        data = "".join(self._out)
+        self._out.clear()
+        if size is None or size < 0 or len(data) <= size:
+            return data
+        self._out.append(data[size:])
+        return data[:size]
+
+    def _pull_chunk(self) -> None:
+        check_cancelled(self._cancelled)
+        chunk = self._handle.read(4096 if self._first_raw else 64 * 1024)
+        if not chunk:
+            if self._pending_cr:
+                self._pending_cr = False
+                self._feed("\n")
+            try:
+                tail = self._decoder.decode(b"", final=True)
+            except UnicodeDecodeError as err:
+                raise _QualificationRejected from err
+            if tail:
+                self._feed(self._translate(tail))
+            self._done = True
+            return
+        self._first_raw = False
+        try:
+            text = self._decoder.decode(chunk)
+        except UnicodeDecodeError as err:
+            raise _QualificationRejected from err
+        if text:
+            self._feed(self._translate(text))
+
+    def _translate(self, text: str) -> str:
+        prefix = ""
+        if self._pending_cr:
+            prefix = "\n"
+            self._pending_cr = False
+            if text.startswith("\n"):
+                text = text[1:]
+        if text.endswith("\r"):
+            text = text[:-1]
+            self._pending_cr = True
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        return prefix + text.translate(_LINE_BREAK_TRANSLATION)
+
+    def _feed(self, text: str) -> None:
+        if self._done:
+            return
+        index = 0
+        length = len(text)
+        if self._stage == "bom":
+            while index < length and text[index] == "\ufeff":
+                index += 1
+            if index >= length:
+                return
+            self._stage = "first"
+        if self._stage == "first":
+            newline = text.find("\n", index)
+            if newline == -1:
+                return
+            self._stage = "lines"
+            self._line_index = 1
+            index = newline + 1
+        while index < length and not self._done:
+            newline = text.find("\n", index)
+            if newline == -1:
+                chunk = text[index:]
+                if chunk:
+                    self._out.append(chunk)
+                return
+            chunk = text[index:newline]
+            if chunk:
+                self._out.append(chunk)
+            if self._line_index < self._fence_line_index - 1:
+                self._out.append("\n")
+            self._line_index += 1
+            if self._line_index >= self._fence_line_index:
+                self._done = True
+                return
+            index = newline + 1
+
+
+def _complete_lines_text(text: str) -> str:
+    """Keep only complete lines from a bounded prefix (including EOF lines later)."""
+    if not text or text[-1] in _LINE_BREAK_CHARS:
+        return text
+    last_break = max(text.rfind(char) for char in _LINE_BREAK_CHARS)
+    return text[: last_break + 1] if last_break >= 0 else ""
 
 
 class SearchRefused(Exception):
@@ -443,18 +719,24 @@ def _is_skill_dir(path: Path) -> bool:
     return find_skill_document(path) is not None
 
 
-def _read_qualification_prefix(path: Path, max_bytes: int) -> tuple[str, bool] | None:
+def _read_qualification_prefix(
+    path: Path,
+    max_bytes: int,
+    cancelled: Callable[[], bool] | None = None,
+) -> tuple[str, bool] | None:
     """Read a standalone document prefix and say whether the file was truncated.
 
     ``None`` means the file could not be read at all. A truncated prefix can
     still hold a complete frontmatter block; that is enough to qualify a skill
     whose body is larger than the prefix.
     """
+    check_cancelled(cancelled)
     try:
         with path.open("rb") as handle:
             data = bytearray()
             remaining = max_bytes + 1
             while remaining > 0:
+                check_cancelled(cancelled)
                 chunk = handle.read(min(64 * 1024, remaining))
                 if not chunk:
                     break
@@ -478,7 +760,39 @@ def _read_qualification_prefix(path: Path, max_bytes: int) -> tuple[str, bool] |
     return text, truncated
 
 
-def _qualified_standalone_prefix(path: Path, max_bytes: int) -> bool:
+def _qualified_standalone_prefix_capture(
+    path: Path,
+    max_bytes: int,
+    cancelled: Callable[[], bool] | None = None,
+) -> bool:
+    """Capture-mode standalone qualification without bulk-reading the body.
+
+    Incidental Markdown is rejected as soon as its opening bytes cannot be a
+    frontmatter fence. Otherwise a bounded pass locates the exact closing fence
+    and validates the whole file's UTF-8, then a replay streams the exact header
+    text to the shared YAML rules. This matches live discovery even for long,
+    invalid or unclosed headers without retaining unbounded text.
+    """
+    del max_bytes
+    check_cancelled(cancelled)
+    try:
+        with path.open("rb") as handle:
+            scanner = _FrontmatterFenceScanner(handle, cancelled)
+            fence_line_index = scanner.scan()
+            handle.seek(0)
+            stream = _HeaderReplayStream(handle, fence_line_index, cancelled)
+            return frontmatter_has_description(stream)
+    except (OSError, _QualificationRejected):
+        return False
+
+
+def _qualified_standalone_prefix(
+    path: Path,
+    max_bytes: int,
+    *,
+    cancelled: Callable[[], bool] | None = None,
+    strict: bool = True,
+) -> bool:
     """Qualify a standalone Markdown file from a bounded frontmatter prefix.
 
     Incidental Markdown is never promoted: without a frontmatter fence at the
@@ -486,33 +800,43 @@ def _qualified_standalone_prefix(path: Path, max_bytes: int) -> bool:
     frontmatter block qualifies even when the body is much larger than the
     prefix, because the real payload budget is enforced afterwards. If the
     prefix ends while a frontmatter block is still open, the bound is reported
-    instead of guessing in either direction.
+    instead of guessing in either direction; snapshot capture opts into
+    ``strict=False`` so an inconclusive probe keeps the candidate for full
+    payload sizing instead of leaking a search-only refusal.
     """
-    read = _read_qualification_prefix(path, max_bytes)
+    if cancelled is None:
+        read = _read_qualification_prefix(path, max_bytes)
+    else:
+        read = _read_qualification_prefix(path, max_bytes, cancelled)
     if read is None:
         return False
     text, truncated = read
-    complete_text = text
-    if truncated:
-        # A cutoff partway through a line can make the first part look like a
-        # closing YAML fence. Only complete lines can qualify the document.
-        complete_text = text[: text.rfind("\n") + 1]
+    # A cutoff partway through a line can make the first part look like a
+    # closing YAML fence. Only complete lines can qualify the document.
+    complete_text = _complete_lines_text(text) if truncated else text
     frontmatter_text, _body = split_frontmatter(complete_text)
     if frontmatter_text is not None:
         return frontmatter_has_description(frontmatter_text)
     stripped = text.lstrip("\ufeff")
-    first_line = stripped.split("\n", 1)[0]
+    stripped_lines = stripped.splitlines()
+    first_line = stripped_lines[0] if stripped_lines else ""
     if (
         truncated
         and stripped.startswith(FRONTMATTER_DELIM)
         and first_line.strip() == FRONTMATTER_DELIM
     ):
+        if not strict:
+            return True
         raise StandaloneQualificationTooLarge(path, max_bytes)
     return False
 
 
 def _is_declared_or_qualified_standalone_md(
-    path: Path, *, max_prefix_bytes: int | None = None
+    path: Path,
+    *,
+    max_prefix_bytes: int | None = None,
+    cancelled: Callable[[], bool] | None = None,
+    strict_qualification: bool = True,
 ) -> bool:
     """True when ``path`` is an explicit skill document or a qualified standalone .md.
 
@@ -532,7 +856,14 @@ def _is_declared_or_qualified_standalone_md(
     if path.suffix.lower() != ".md":
         return False
     if max_prefix_bytes is not None:
-        return _qualified_standalone_prefix(path, max_prefix_bytes)
+        if not strict_qualification:
+            return _qualified_standalone_prefix_capture(path, max_prefix_bytes, cancelled)
+        return _qualified_standalone_prefix(
+            path,
+            max_prefix_bytes,
+            cancelled=cancelled,
+            strict=strict_qualification,
+        )
     try:
         parse = parse_skill(path)
         return bool(parse and parse.description and parse.description.strip())
@@ -541,12 +872,22 @@ def _is_declared_or_qualified_standalone_md(
 
 
 def _is_standalone_md_allowed(
-    fmt: EntryFormat | str, path: Path, *, max_prefix_bytes: int | None = None
+    fmt: EntryFormat | str,
+    path: Path,
+    *,
+    max_prefix_bytes: int | None = None,
+    cancelled: Callable[[], bool] | None = None,
+    strict_qualification: bool = True,
 ) -> bool:
     if fmt in (EntryFormat.STANDALONE_MD, EntryFormat.OPENCODE_V2):
         return True
     if fmt == EntryFormat.QUALIFIED_STANDALONE_MD:
-        return _is_declared_or_qualified_standalone_md(path, max_prefix_bytes=max_prefix_bytes)
+        return _is_declared_or_qualified_standalone_md(
+            path,
+            max_prefix_bytes=max_prefix_bytes,
+            cancelled=cancelled,
+            strict_qualification=strict_qualification,
+        )
     return False
 
 
@@ -556,6 +897,7 @@ def _list_entries(
     cancelled: Callable[[], bool] | None = None,
     root: AgentRoot | None = None,
     max_prefix_bytes: int | None = None,
+    strict_qualification: bool = True,
 ) -> list[tuple[Path, bool]]:
     """List skill entrypoints directly under ``base`` as ``(path, is_file)``.
 
@@ -602,7 +944,10 @@ def _list_entries(
                     is_exact_or_qual = child.name == "SKILL.md" or (
                         child.suffix.lower() == ".md"
                         and _is_declared_or_qualified_standalone_md(
-                            target, max_prefix_bytes=max_prefix_bytes
+                            target,
+                            max_prefix_bytes=max_prefix_bytes,
+                            cancelled=cancelled,
+                            strict_qualification=strict_qualification,
                         )
                     )
                     if is_exact_or_qual:
@@ -615,7 +960,11 @@ def _list_entries(
                 if _is_skill_dir(child) or _unreadable(child):
                     results.append((child, False))
         elif child.suffix.lower() == ".md" and _is_standalone_md_allowed(
-            fmt, child, max_prefix_bytes=max_prefix_bytes
+            fmt,
+            child,
+            max_prefix_bytes=max_prefix_bytes,
+            cancelled=cancelled,
+            strict_qualification=strict_qualification,
         ):
             results.append((child, True))
     return results
@@ -665,6 +1014,7 @@ def _list_recursive_entries(
     truncated_collector: list[UnreadableRoot] | None = None,
     agent_id: str = "",
     max_prefix_bytes: int | None = None,
+    strict_qualification: bool = True,
 ) -> list[tuple[Path, bool]]:
     """Find skill directories under ``base``."""
     check_cancelled(cancelled)
@@ -768,7 +1118,10 @@ def _list_recursive_entries(
                     continue
                 if target.is_file() and (child.suffix.lower() == ".md" or child.name == "SKILL.md"):
                     if _is_declared_or_qualified_standalone_md(
-                        target, max_prefix_bytes=max_prefix_bytes
+                        target,
+                        max_prefix_bytes=max_prefix_bytes,
+                        cancelled=cancelled,
+                        strict_qualification=strict_qualification,
                     ):
                         found.append((child, True))
                 elif target.is_dir() and (_has_exact_skill_md(target) or _unreadable(target)):
@@ -779,7 +1132,10 @@ def _list_recursive_entries(
                 and (
                     child.name in ("SKILL.md", "skill.md")
                     or _is_declared_or_qualified_standalone_md(
-                        child, max_prefix_bytes=max_prefix_bytes
+                        child,
+                        max_prefix_bytes=max_prefix_bytes,
+                        cancelled=cancelled,
+                        strict_qualification=strict_qualification,
                     )
                 )
             ):
@@ -845,6 +1201,7 @@ def _list_recursive_entries(
                     cancelled=cancelled,
                     root=root,
                     max_prefix_bytes=max_prefix_bytes,
+                    strict_qualification=strict_qualification,
                 )
             )
             dirnames[:] = []
@@ -876,6 +1233,7 @@ class _BuiltPayload:
     content_hash: str | None
     traversal_complete: bool
     traversal_error: str | None
+    payload_bytes: int = 0
 
 
 def _measure_pending_payload(
@@ -955,6 +1313,17 @@ def discover(
     *,
     cancelled: Callable[[], bool] | None = None,
     max_payload_bytes: int | None = None,
+    capture_prepare: Callable[
+        [list[_PendingEntry], Callable[[], bool] | None],
+        Mapping[str, tuple[Path, ...]] | None,
+    ]
+    | None = None,
+    capture_validate: Callable[
+        [Path, bool, CanonicalResult],
+        _BuiltPayload | None,
+    ]
+    | None = None,
+    capture_limit: int | None = None,
 ) -> DiscoveryIndex:
     """Scan every agent's roots and return a tagged :class:`DiscoveryIndex`.
 
@@ -964,21 +1333,37 @@ def discover(
     skill document or support file is read. Reads made while deciding whether a
     standalone Markdown file qualifies are bounded too. A value of ``None`` or
     ``0`` keeps the existing unbounded discovery behaviour.
+
+    Snapshot capture supplies ``capture_prepare`` to receive the ordered pending
+    entries before any payload is built, and optionally returns the measured
+    relative-file listings for that pass. The validation pass supplies
+    ``capture_validate`` to reuse a verified payload only when fresh bytes match
+    its captured copy; returning ``None`` falls back to ordinary parsing and
+    hashing.
     """
     check_cancelled(cancelled)
     agents = registry if registry is not None else load_registry()
     cwd = normalize_cwd(cwd, home)
     index = DiscoveryIndex(home=str(home), cwd=str(cwd))
     budgeted = max_payload_bytes is not None and max_payload_bytes > 0
+    capture_mode = capture_prepare is not None or capture_validate is not None
+    capture_budget = (
+        _PayloadBudget(capture_limit)
+        if capture_mode and capture_limit is not None and capture_limit > 0
+        else None
+    )
+    strict_qualification = not capture_mode
     qualification_bytes: int | None = None
     if budgeted and max_payload_bytes is not None:
         qualification_bytes = min(max_payload_bytes, MAX_STANDALONE_QUALIFICATION_BYTES)
+    elif capture_mode and capture_limit is not None:
+        qualification_bytes = MAX_STANDALONE_QUALIFICATION_BYTES
     pending: list[_PendingEntry] = []
     built_payloads: dict[str, _BuiltPayload] = {}
     boundaries: dict[str, Path | None] = {}
     probe_cache: dict[str, str] = {}
     listing_cache: dict[
-        tuple[str, bool, EntryFormat, bool, int | None],
+        tuple[str, bool, EntryFormat, bool, int | None, bool],
         tuple[list[tuple[Path, bool]], bool],
     ] = {}
 
@@ -1052,6 +1437,7 @@ def discover(
                         root.entry_format,
                         _is_pi_root(root),
                         qualification_bytes,
+                        strict_qualification,
                     )
                     cached_listing = listing_cache.get(listing_key)
                     if cached_listing is not None:
@@ -1069,6 +1455,7 @@ def discover(
                                 truncated_collector=local_truncated,
                                 agent_id=agent.id,
                                 max_prefix_bytes=qualification_bytes,
+                                strict_qualification=strict_qualification,
                             )
                             truncated = bool(local_truncated)
                             if truncated:
@@ -1079,6 +1466,7 @@ def discover(
                                 cancelled=cancelled,
                                 root=root,
                                 max_prefix_bytes=qualification_bytes,
+                                strict_qualification=strict_qualification,
                             )
                         listing_cache[listing_key] = (listing, truncated)
                 for entrypoint, is_file in listing:
@@ -1104,7 +1492,7 @@ def discover(
                         is_file=is_file,
                         loadability=root.loadability,
                     )
-                    if budgeted:
+                    if budgeted or capture_prepare is not None:
                         pending.append(
                             _PendingEntry(
                                 entrypoint=entrypoint,
@@ -1127,11 +1515,25 @@ def discover(
                                 _entry_from_payload(entrypoint, is_file, hit, canonical, payload)
                             )
                             continue
+                        if capture_validate is not None and resolved is not None:
+                            validated = capture_validate(entrypoint, is_file, canonical)
+                            if validated is not None:
+                                check_cancelled(cancelled)
+                                if capture_budget is not None:
+                                    capture_budget.add(validated.payload_bytes)
+                                built_payloads[resolved] = validated
+                                index.entries.append(
+                                    _entry_from_payload(
+                                        entrypoint, is_file, hit, canonical, validated
+                                    )
+                                )
+                                continue
                         entry = _build_entry(
                             entrypoint,
                             is_file,
                             hit,
                             canonical=canonical,
+                            budget=capture_budget,
                             cancelled=cancelled,
                         )
                         if resolved is not None:
@@ -1178,6 +1580,42 @@ def discover(
             )
             built[copy_key] = entry
             index.entries.append(entry)
+    elif capture_prepare is not None:
+        listings = capture_prepare(pending, cancelled)
+        prepared_listings: Mapping[str, tuple[Path, ...]] = listings or {}
+        for item in pending:
+            check_cancelled(cancelled)
+            copy_key = item.canonical.resolved_path or f"@{item.entrypoint}"
+            cached_payload = built_payloads.get(copy_key)
+            if cached_payload is not None:
+                check_cancelled(cancelled)
+                index.entries.append(
+                    _entry_from_payload(
+                        item.entrypoint,
+                        item.is_file,
+                        item.hit,
+                        item.canonical,
+                        cached_payload,
+                    )
+                )
+                continue
+            relative_paths = prepared_listings.get(copy_key)
+            entry = _build_entry(
+                item.entrypoint,
+                item.is_file,
+                item.hit,
+                canonical=item.canonical,
+                budget=capture_budget,
+                cancelled=cancelled,
+                prelisted_paths=relative_paths,
+            )
+            built_payloads[copy_key] = _BuiltPayload(
+                parse=entry.parse,
+                content_hash=entry.content_hash,
+                traversal_complete=entry.traversal_complete,
+                traversal_error=entry.traversal_error,
+            )
+            index.entries.append(entry)
 
     index.entries = _merge_entries(index.entries)
     return index
@@ -1199,6 +1637,7 @@ def _build_entry(
     canonical: CanonicalResult | None = None,
     budget: _PayloadBudget | None = None,
     cancelled: Callable[[], bool] | None = None,
+    prelisted_paths: Sequence[Path] | None = None,
 ) -> DiscoveredEntry:
     check_cancelled(cancelled)
     canonical = canonical if canonical is not None else canonicalize(entrypoint)
@@ -1235,12 +1674,20 @@ def _build_entry(
         check_cancelled(cancelled)
         try:
             if budget is None:
-                content_hash = hash_path(entrypoint, cancelled=cancelled)
+                if prelisted_paths is None:
+                    content_hash = hash_path(entrypoint, cancelled=cancelled)
+                else:
+                    content_hash = hash_path(
+                        entrypoint,
+                        cancelled=cancelled,
+                        relative_paths=prelisted_paths,
+                    )
             else:
                 content_hash, fingerprint_bytes = hash_path_bounded(
                     entrypoint,
                     max_bytes=budget.remaining,
                     cancelled=cancelled,
+                    relative_paths=prelisted_paths,
                 )
         except PayloadLimitExceeded as err:
             consumed = budget.consumed if budget is not None else 0

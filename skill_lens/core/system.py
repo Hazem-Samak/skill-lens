@@ -87,6 +87,9 @@ def live_discovery(
     *,
     cancelled: Callable[[], bool] | None = None,
     max_payload_bytes: int | None = None,
+    capture_prepare: Callable[..., Any] | None = None,
+    capture_validate: Callable[..., Any] | None = None,
+    capture_limit: int | None = None,
 ) -> DiscoveryIndex:
     """Run a full discovery pass against the live (or sandboxed) environment.
 
@@ -105,4 +108,7 @@ def live_discovery(
         registry,
         cancelled=cancelled,
         max_payload_bytes=max_payload_bytes,
+        capture_prepare=capture_prepare,
+        capture_validate=capture_validate,
+        capture_limit=capture_limit,
     )
