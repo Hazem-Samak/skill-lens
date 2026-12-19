@@ -216,3 +216,90 @@ def test_pi_nested_link_depth_limits_cancellation_and_junction_skip(
             registry=registry,
             cancelled=lambda: calls >= 4,
         )
+
+
+def test_pi_root_file_symlink_discovery_capture_and_incidental_rejection(
+    mock_home: Path,
+) -> None:
+    home = mock_home.resolve()
+    paths.set_sandbox(home)
+    source = home / "source.md"
+    source.write_text(
+        "---\nname: linked_skill\ndescription: Linked standalone.\n---\nbody\n",
+        encoding="utf-8",
+    )
+    pi_root = home / ".pi" / "agent" / "skills"
+    pi_root.mkdir(parents=True)
+    link = pi_root / "linked.md"
+    make_link(source, link, directory=False)
+    incidental_target = home / "notes.txt"
+    incidental_target.write_text("Just notes, no frontmatter.\n", encoding="utf-8")
+    incidental_link = pi_root / "notes.md"
+    make_link(incidental_target, incidental_link, directory=False)
+    registry = load_registry()
+    index = discover(home=home, cwd=home, registry=registry)
+    entries = [
+        entry
+        for entry in index.entries
+        if str(link) in entry.entrypoint_paths or entry.entrypoint_path == str(link)
+    ]
+    assert len(entries) == 1
+    entry = entries[0]
+    assert entry.is_file is True
+    assert entry.canonical_path == str(source.resolve())
+    resolution = resolve_skill(
+        "linked_skill", "pi", cwd=home, home=home, index=index, registry=registry
+    )
+    assert resolution.found is True
+    assert resolution.headline is HeadlineState.ACTIVE
+    assert resolution.candidates[0].installation.entrypoint_path == str(link)
+    assert not any(
+        str(incidental_link) in candidate.entrypoint_paths
+        or candidate.entrypoint_path == str(incidental_link)
+        for candidate in index.entries
+    )
+    payload = source.stat().st_size
+    snapshot = capture_session(
+        generation=1,
+        home=home,
+        cwd=home,
+        registry=registry,
+        max_snapshot_bytes=payload,
+    )
+    captured_entry = next(
+        candidate for candidate in snapshot.index.entries if str(link) in candidate.entrypoint_paths
+    )
+    assert captured_entry.is_file is True
+    files = snapshot.files[canonical_key(captured_entry)]
+    assert len(files) == 1
+    assert files[0].data == source.read_bytes()
+    assert sum(len(item.data) for values in snapshot.files.values() for item in values) == payload
+
+
+def test_pi_depth_limit_only_reports_pruned_directory_candidates(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = mock_home.resolve()
+    paths.set_sandbox(home)
+    base = home / ".pi" / "agent" / "skills"
+    deep = base
+    for depth_index in range(16):
+        deep = deep / f"d{depth_index}"
+    deep.mkdir(parents=True)
+    (deep / "README.txt").write_text("ordinary file, not a directory\n", encoding="utf-8")
+    registry = load_registry()
+    clean = discover(home=home, cwd=home, registry=registry)
+    assert not any(
+        root.detail == "depth_limit_truncated" and root.path == str(base)
+        for root in clean.unreadable_roots
+    )
+    target = home / "outside" / "depth17"
+    make_skill(target, "depth17", "Too deep.")
+    link17 = deep / "link17"
+    symlink(target, link17)
+    truncated = discover(home=home, cwd=home, registry=registry)
+    assert any(
+        root.detail == "depth_limit_truncated" and root.path == str(base)
+        for root in truncated.unreadable_roots
+    )
+    assert not any(entry.canonical_path == str(target.resolve()) for entry in truncated.entries)

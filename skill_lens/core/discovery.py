@@ -1201,10 +1201,7 @@ def _list_recursive_entries(
                 continue
 
             if depth >= MAX_PI_WALK_DEPTH:
-                has_visible_children = bool(dirnames) or any(
-                    not name.startswith(".") and name != "node_modules" for name in filenames
-                )
-                if has_visible_children and truncated_collector is not None and root is not None:
+                if dirnames and truncated_collector is not None and root is not None:
                     _record_truncation(truncated_collector, agent_id, root, base)
                 dirnames[:] = []
                 continue
