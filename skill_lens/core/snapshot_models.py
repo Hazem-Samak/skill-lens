@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, cast
 
 from skill_lens.core.discovery import DiscoveredEntry, UnreadableRoot, canonical_key
 from skill_lens.core.lookup import CandidateLookup, build_candidate_lookup
@@ -19,6 +19,21 @@ if TYPE_CHECKING:
     from skill_lens.core.config import ResolvedAgentControls
     from skill_lens.core.scanner import ScanReport
     from skill_lens.models.doctor import DoctorReport
+
+
+def _hide_derived_cache_fields(cls: type[object], names: tuple[str, ...]) -> None:
+    """Keep private cache slots out of dataclass field traversal.
+
+    The caches must stay slots so frozen snapshots can reuse them, and the
+    generated frozen ``__setattr__`` keeps them immutable. But dataclasses
+    ``asdict()``, ``fields()`` and ``replace()`` walk ``__dataclass_fields__``,
+    and ``asdict()`` cannot deepcopy the mappingproxy-backed caches. Remove only
+    the derived cache names from that runtime field list so public field
+    traversal matches the fields that existed before the caches were added.
+    """
+    dataclass_fields = cast(dict[str, object], vars(cls)["__dataclass_fields__"])
+    for name in names:
+        dataclass_fields.pop(name)
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +116,13 @@ class SessionSnapshot:
     def registry_by_id(self) -> Mapping[str, AgentDefinition]:
         """Read-only agent ID -> definition map derived once per snapshot."""
         return self._registry_by_id
+
+
+_hide_derived_cache_fields(
+    FrozenDiscoveryIndex,
+    ("_candidate_lookup", "_entries_by_key"),
+)
+_hide_derived_cache_fields(SessionSnapshot, ("_registry_by_id",))
 
 
 __all__ = [

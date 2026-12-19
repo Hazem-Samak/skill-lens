@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from dataclasses import FrozenInstanceError, replace
+from dataclasses import FrozenInstanceError, asdict, fields, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -599,6 +599,82 @@ def test_opencode_pattern_cache_is_bounded_and_preserves_semantics() -> None:
     bounded = config_module._compiled_opencode_pattern.cache_info()
     assert bounded.currsize == bounded.maxsize
     config_module._compiled_opencode_pattern.cache_clear()
+
+
+def test_frozen_models_serialize_only_original_fields(mock_home: Path) -> None:
+    _rich_scenario(mock_home)
+    home = mock_home.resolve()
+    registry = load_registry()
+    live = discover(home, home, registry)
+
+    frozen = FrozenDiscoveryIndex(
+        home=str(home),
+        cwd=str(home),
+        entries=tuple(live.entries),
+        unreadable_roots=tuple(live.unreadable_roots),
+    )
+    assert [f.name for f in fields(FrozenDiscoveryIndex)] == [
+        "home",
+        "cwd",
+        "entries",
+        "unreadable_roots",
+    ]
+    frozen_dict = asdict(frozen)
+    assert set(frozen_dict) == {"home", "cwd", "entries", "unreadable_roots"}
+    assert frozen_dict["entries"]
+    assert frozen_dict["unreadable_roots"] == frozen.unreadable_roots
+
+    same = FrozenDiscoveryIndex(
+        home=str(home),
+        cwd=str(home),
+        entries=tuple(live.entries),
+        unreadable_roots=tuple(live.unreadable_roots),
+    )
+    assert frozen == same
+    assert asdict(frozen) == asdict(same)
+    assert frozen.entries_by_key is frozen.entries_by_key
+    rebuilt = replace(frozen, entries=())
+    assert rebuilt.entries_by_key == {}
+    assert frozen.entries_by_key
+    with pytest.raises(FrozenInstanceError):
+        frozen._entries_by_key = MappingProxyType({})  # type: ignore[misc]
+
+    empty = FrozenDiscoveryIndex(home="/tmp", cwd="/tmp")
+    assert asdict(empty) == {
+        "home": "/tmp",
+        "cwd": "/tmp",
+        "entries": (),
+        "unreadable_roots": (),
+    }
+
+    snapshot = _minimal_snapshot(empty, tuple(registry.values()), home)
+    snapshot = replace(snapshot, resolved_controls={})
+    snapshot_fields = [
+        "generation",
+        "home",
+        "cwd",
+        "registry",
+        "index",
+        "files",
+        "config_inputs",
+        "disabled_overrides",
+        "display_paths",
+        "same_locations",
+        "scan",
+        "doctor",
+        "resolved_controls",
+    ]
+    assert [f.name for f in fields(SessionSnapshot)] == snapshot_fields
+    snapshot_dict = asdict(snapshot)
+    assert set(snapshot_dict) == set(snapshot_fields)
+    assert "_registry_by_id" not in snapshot_dict
+    assert "_candidate_lookup" not in snapshot_dict["index"]
+    assert "_entries_by_key" not in snapshot_dict["index"]
+    assert snapshot.registry_by_id is snapshot.registry_by_id
+    rebuilt_snapshot = replace(snapshot, registry=(registry["codex"],))
+    assert set(rebuilt_snapshot.registry_by_id) == {"codex"}
+    with pytest.raises(FrozenInstanceError):
+        snapshot._registry_by_id = MappingProxyType({})  # type: ignore[misc]
 
 
 def test_frozen_index_construction_has_no_filesystem_reads(
