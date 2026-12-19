@@ -649,6 +649,14 @@ def _record_truncation(
         )
 
 
+def _is_pi_root(root: AgentRoot | None) -> bool:
+    """Whether a root uses Pi's stop-at-SKILL.md recursive discovery semantics."""
+    return root is not None and (
+        root.id in ("pi_global_agent", "pi_global", "pi_project", "pi_project_agents")
+        or (root.id.startswith("pi_") and root.rule_id.startswith("pi_"))
+    )
+
+
 def _list_recursive_entries(
     base: Path,
     *,
@@ -742,11 +750,7 @@ def _list_recursive_entries(
         return found
 
     # 2. Pi Coding Agent discovery (stop-at-SKILL.md, recursion with ignore rules)
-    is_pi_root = root is not None and (
-        root.id in ("pi_global_agent", "pi_global", "pi_project", "pi_project_agents")
-        or (root.id.startswith("pi_") and root.rule_id.startswith("pi_"))
-    )
-    if is_pi_root:
+    if _is_pi_root(root):
         try:
             root_children = sorted(base.iterdir(), key=lambda p: p.name)
         except OSError:
@@ -769,14 +773,17 @@ def _list_recursive_entries(
                         found.append((child, True))
                 elif target.is_dir() and (_has_exact_skill_md(target) or _unreadable(target)):
                     found.append((child, False))
-            elif child.is_file() and child.suffix.lower() == ".md":
-                if child.name in (
-                    "SKILL.md",
-                    "skill.md",
-                ) or _is_declared_or_qualified_standalone_md(
-                    child, max_prefix_bytes=max_prefix_bytes
-                ):
-                    found.append((child, True))
+            elif (
+                child.is_file()
+                and child.suffix.lower() == ".md"
+                and (
+                    child.name in ("SKILL.md", "skill.md")
+                    or _is_declared_or_qualified_standalone_md(
+                        child, max_prefix_bytes=max_prefix_bytes
+                    )
+                )
+            ):
+                found.append((child, True))
 
         visited_real_pi: set[Path] = set()
         for dirpath, dirnames, _filenames in walk(base):
@@ -859,6 +866,16 @@ class _PendingEntry:
     is_file: bool
     hit: RootHit
     canonical: CanonicalResult
+
+
+@dataclass(frozen=True, slots=True)
+class _BuiltPayload:
+    """Reusable payload from one canonical copy, without alias metadata."""
+
+    parse: ParseResult | None
+    content_hash: str | None
+    traversal_complete: bool
+    traversal_error: str | None
 
 
 def _measure_pending_payload(
@@ -957,54 +974,113 @@ def discover(
     if budgeted and max_payload_bytes is not None:
         qualification_bytes = min(max_payload_bytes, MAX_STANDALONE_QUALIFICATION_BYTES)
     pending: list[_PendingEntry] = []
+    built_payloads: dict[str, _BuiltPayload] = {}
+    boundaries: dict[str, Path | None] = {}
+    probe_cache: dict[str, str] = {}
+    listing_cache: dict[
+        tuple[str, bool, EntryFormat, bool, int | None],
+        tuple[list[tuple[Path, bool]], bool],
+    ] = {}
 
     seen: set[tuple[str, str, str]] = set()
     for agent in agents.values():
         check_cancelled(cancelled)
-        boundary = find_walk_boundary(cwd, agent.walk_boundary)
+        if agent.walk_boundary not in boundaries:
+            boundaries[agent.walk_boundary] = find_walk_boundary(cwd, agent.walk_boundary)
+        boundary = boundaries[agent.walk_boundary]
         for root in agent.roots:
             check_cancelled(cancelled)
             for base, nested in _directories_for_root(home, cwd, root, boundary):
                 check_cancelled(cancelled)
-                try:
-                    if not base.exists() and not is_link(base):
-                        continue
-                    if base.is_dir() and not is_link(base) and _unreadable(base):
-                        index.unreadable_roots.append(
-                            UnreadableRoot(
-                                agent_id=agent.id,
-                                root_id=root.id,
-                                path=str(base),
-                                detail=ERR_PERMISSION_DENIED,
-                                display_path=paths.display(base),
-                            )
-                        )
-                        continue
-                except OSError:
-                    # The root, or a parent directory, cannot be inspected --
-                    # e.g. a nested root under a TCC-blocked parent. The blocked
-                    # parent is recorded as unreadable on its own pass; skip
-                    # this one rather than letting a stat behind it abort the
-                    # whole walk (Python 3.11-3.13 re-raise PermissionError from
-                    # ``exists``/``is_dir``; 3.14 swallows it).
+                base_key = str(base)
+                probe_status: str | None = None if budgeted else probe_cache.get(base_key)
+                if probe_status is None:
+                    try:
+                        if not base.exists() and not is_link(base):
+                            probe_status = "missing"
+                        elif base.is_dir() and not is_link(base) and _unreadable(base):
+                            probe_status = "unreadable"
+                        else:
+                            probe_status = "ready"
+                    except OSError:
+                        # The root, or a parent directory, cannot be inspected --
+                        # e.g. a nested root under a TCC-blocked parent. The blocked
+                        # parent is recorded as unreadable on its own pass; skip
+                        # this one rather than letting a stat behind it abort the
+                        # whole walk (Python 3.11-3.13 re-raise PermissionError from
+                        # ``exists``/``is_dir``; 3.14 swallows it). Never cache this
+                        # outcome, so each agent/root gets its own probe attempt.
+                        probe_status = "error"
+                    if not budgeted and probe_status != "error":
+                        probe_cache[base_key] = probe_status
+                if probe_status == "missing" or probe_status == "error":
                     continue
-                listing = (
-                    _list_recursive_entries(
-                        base,
-                        cancelled=cancelled,
-                        root=root,
-                        truncated_collector=index.unreadable_roots,
-                        agent_id=agent.id,
-                        max_prefix_bytes=qualification_bytes,
+                if probe_status == "unreadable":
+                    index.unreadable_roots.append(
+                        UnreadableRoot(
+                            agent_id=agent.id,
+                            root_id=root.id,
+                            path=str(base),
+                            detail=ERR_PERMISSION_DENIED,
+                            display_path=paths.display(base),
+                        )
                     )
-                    if root.recursive or root.entry_format == EntryFormat.OPENCODE_V2
-                    else _list_entries(
-                        base,
-                        cancelled=cancelled,
-                        root=root,
-                        max_prefix_bytes=qualification_bytes,
+                    continue
+                recursive = root.recursive or root.entry_format == EntryFormat.OPENCODE_V2
+                if budgeted:
+                    listing = (
+                        _list_recursive_entries(
+                            base,
+                            cancelled=cancelled,
+                            root=root,
+                            truncated_collector=index.unreadable_roots,
+                            agent_id=agent.id,
+                            max_prefix_bytes=qualification_bytes,
+                        )
+                        if recursive
+                        else _list_entries(
+                            base,
+                            cancelled=cancelled,
+                            root=root,
+                            max_prefix_bytes=qualification_bytes,
+                        )
                     )
-                )
+                else:
+                    listing_key = (
+                        base_key,
+                        recursive,
+                        root.entry_format,
+                        _is_pi_root(root),
+                        qualification_bytes,
+                    )
+                    cached_listing = listing_cache.get(listing_key)
+                    if cached_listing is not None:
+                        listing, truncated = cached_listing
+                        if truncated:
+                            _record_truncation(index.unreadable_roots, agent.id, root, base)
+                    else:
+                        truncated = False
+                        if recursive:
+                            local_truncated: list[UnreadableRoot] = []
+                            listing = _list_recursive_entries(
+                                base,
+                                cancelled=cancelled,
+                                root=root,
+                                truncated_collector=local_truncated,
+                                agent_id=agent.id,
+                                max_prefix_bytes=qualification_bytes,
+                            )
+                            truncated = bool(local_truncated)
+                            if truncated:
+                                _record_truncation(index.unreadable_roots, agent.id, root, base)
+                        else:
+                            listing = _list_entries(
+                                base,
+                                cancelled=cancelled,
+                                root=root,
+                                max_prefix_bytes=qualification_bytes,
+                            )
+                        listing_cache[listing_key] = (listing, truncated)
                 for entrypoint, is_file in listing:
                     check_cancelled(cancelled)
                     key = (agent.id, root.id, str(entrypoint))
@@ -1038,9 +1114,34 @@ def discover(
                             )
                         )
                     else:
-                        index.entries.append(
-                            _build_entry(entrypoint, is_file, hit, cancelled=cancelled)
+                        canonical = canonicalize(entrypoint)
+                        resolved = (
+                            canonical.resolved_path
+                            if canonical.status is CanonicalStatus.OK
+                            else None
                         )
+                        payload = built_payloads.get(resolved) if resolved is not None else None
+                        if payload is not None:
+                            check_cancelled(cancelled)
+                            index.entries.append(
+                                _entry_from_payload(entrypoint, is_file, hit, canonical, payload)
+                            )
+                            continue
+                        entry = _build_entry(
+                            entrypoint,
+                            is_file,
+                            hit,
+                            canonical=canonical,
+                            cancelled=cancelled,
+                        )
+                        if resolved is not None:
+                            built_payloads[resolved] = _BuiltPayload(
+                                parse=entry.parse,
+                                content_hash=entry.content_hash,
+                                traversal_complete=entry.traversal_complete,
+                                traversal_error=entry.traversal_error,
+                            )
+                        index.entries.append(entry)
 
     if budgeted:
         assert max_payload_bytes is not None
@@ -1178,6 +1279,34 @@ def _build_entry(
         entrypoint_paths=(str(entrypoint),),
         traversal_complete=traversal_complete,
         traversal_error=traversal_error,
+    )
+
+
+def _entry_from_payload(
+    entrypoint: Path,
+    is_file: bool,
+    hit: RootHit,
+    canonical: CanonicalResult,
+    payload: _BuiltPayload,
+) -> DiscoveredEntry:
+    """Build an alias entry around payload cached for its canonical target.
+
+    The parsed text, fingerprint and incomplete-tree status are shared; every
+    alias-specific field (name, canonical result, link/file flags and paths)
+    is reconstructed for this hit.
+    """
+    return DiscoveredEntry(
+        entrypoint_path=str(entrypoint),
+        name=_entry_name(entrypoint, is_file, None),
+        is_file=is_file,
+        is_symlink=is_link(entrypoint),
+        canonical=canonical,
+        parse=payload.parse,
+        content_hash=payload.content_hash,
+        hits=(hit,),
+        entrypoint_paths=(str(entrypoint),),
+        traversal_complete=payload.traversal_complete,
+        traversal_error=payload.traversal_error,
     )
 
 

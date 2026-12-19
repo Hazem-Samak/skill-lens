@@ -17,7 +17,6 @@ import hashlib
 import os
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from skill_lens.core.cancellation import check_cancelled
 from skill_lens.core.oscompat import (
@@ -25,9 +24,6 @@ from skill_lens.core.oscompat import (
     read_error_reason,
     unresolvable_link_reason,
 )
-
-if TYPE_CHECKING:
-    from hashlib import _Hash
 
 HASH_PREFIX = "sha256:"
 _CHUNK_SIZE = 64 * 1024
@@ -115,66 +111,60 @@ def iter_files(root: Path, *, cancelled: Callable[[], bool] | None = None) -> li
     return collected
 
 
-def _update_text(hasher: _Hash, path: Path, *, cancelled: Callable[[], bool] | None = None) -> None:
-    """Stream ``path`` as UTF-8 text, normalising ``\\r\\n`` across chunks."""
-    check_cancelled(cancelled)
-    pending_cr = False
-    with path.open("r", encoding="utf-8", newline="") as handle:
-        while True:
-            check_cancelled(cancelled)
-            chunk = handle.read(_CHUNK_SIZE)
-            if not chunk:
-                break
-            if pending_cr:
-                chunk = "\r" + chunk
-                pending_cr = False
-            if chunk.endswith("\r"):
-                chunk = chunk[:-1]
-                pending_cr = True
-            hasher.update(chunk.replace("\r\n", "\n").encode("utf-8"))
-        if pending_cr:
-            hasher.update(b"\r")
-
-
-def _update_binary(
-    hasher: _Hash, path: Path, *, cancelled: Callable[[], bool] | None = None
-) -> None:
-    check_cancelled(cancelled)
-    with path.open("rb") as handle:
-        while True:
-            check_cancelled(cancelled)
-            chunk = handle.read(_CHUNK_SIZE)
-            if not chunk:
-                break
-            hasher.update(chunk)
-
-
 def hash_file(path: Path, *, cancelled: Callable[[], bool] | None = None) -> str:
     """Fingerprint a single file, choosing text or binary handling.
 
     UTF-8 decodability decides: decodable files are newline-normalised as text;
-    anything else is hashed as raw bytes.
+    anything else is hashed as raw bytes. Both candidate hashes are fed from one
+    binary stream, so a file is never opened or read twice to discover that it
+    is binary. The text hash is kept only when the whole file decodes, exactly
+    as before.
     """
     check_cancelled(cancelled)
     text_hasher = hashlib.sha256()
+    binary_hasher = hashlib.sha256()
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    text_ok = True
+    pending_cr = False
     try:
-        _update_text(text_hasher, path, cancelled=cancelled)
-    except UnicodeDecodeError:
-        binary_hasher = hashlib.sha256()
-        try:
-            _update_binary(binary_hasher, path, cancelled=cancelled)
-        except IncompleteTreeError:
-            raise
-        except OSError as err:
-            reason = read_error_reason(err, path)
-            raise IncompleteTreeError(path=path, reason=reason) from err
-        return HASH_PREFIX + binary_hasher.hexdigest()
+        check_cancelled(cancelled)
+        with path.open("rb") as handle:
+            while True:
+                check_cancelled(cancelled)
+                chunk = handle.read(_CHUNK_SIZE)
+                if not chunk:
+                    break
+                binary_hasher.update(chunk)
+                if not text_ok:
+                    continue
+                try:
+                    decoded = decoder.decode(chunk)
+                except UnicodeDecodeError:
+                    text_ok = False
+                    continue
+                if pending_cr:
+                    decoded = "\r" + decoded
+                    pending_cr = False
+                if decoded.endswith("\r"):
+                    decoded = decoded[:-1]
+                    pending_cr = True
+                text_hasher.update(decoded.replace("\r\n", "\n").encode("utf-8"))
+            if text_ok:
+                try:
+                    tail = decoder.decode(b"", final=True)
+                except UnicodeDecodeError:
+                    text_ok = False
+                else:
+                    if pending_cr:
+                        tail = "\r" + tail
+                    text_hasher.update(tail.replace("\r\n", "\n").encode("utf-8"))
     except IncompleteTreeError:
         raise
     except OSError as err:
         reason = read_error_reason(err, path)
         raise IncompleteTreeError(path=path, reason=reason) from err
-    return HASH_PREFIX + text_hasher.hexdigest()
+    hasher = text_hasher if text_ok else binary_hasher
+    return HASH_PREFIX + hasher.hexdigest()
 
 
 def format_directory_entry(relative_posix: str, file_hash: str) -> bytes:
