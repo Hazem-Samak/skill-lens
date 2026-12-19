@@ -11,8 +11,9 @@ agent's search rules.
 
 from __future__ import annotations
 
+import codecs
 import os
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -443,18 +444,24 @@ def _is_skill_dir(path: Path) -> bool:
     return find_skill_document(path) is not None
 
 
-def _read_qualification_prefix(path: Path, max_bytes: int) -> tuple[str, bool] | None:
+def _read_qualification_prefix(
+    path: Path,
+    max_bytes: int,
+    cancelled: Callable[[], bool] | None = None,
+) -> tuple[str, bool] | None:
     """Read a standalone document prefix and say whether the file was truncated.
 
     ``None`` means the file could not be read at all. A truncated prefix can
     still hold a complete frontmatter block; that is enough to qualify a skill
     whose body is larger than the prefix.
     """
+    check_cancelled(cancelled)
     try:
         with path.open("rb") as handle:
             data = bytearray()
             remaining = max_bytes + 1
             while remaining > 0:
+                check_cancelled(cancelled)
                 chunk = handle.read(min(64 * 1024, remaining))
                 if not chunk:
                     break
@@ -478,7 +485,92 @@ def _read_qualification_prefix(path: Path, max_bytes: int) -> tuple[str, bool] |
     return text, truncated
 
 
-def _qualified_standalone_prefix(path: Path, max_bytes: int) -> bool:
+def _qualified_standalone_prefix_capture(
+    path: Path,
+    max_bytes: int,
+    cancelled: Callable[[], bool] | None = None,
+) -> bool:
+    """Capture-mode standalone qualification without bulk-reading the body.
+
+    Incidental Markdown is rejected as soon as its opening bytes are not a
+    frontmatter fence. A header spanning chunks is streamed until the closing
+    fence gives a decision; a valid description is then admitted only after the
+    remaining bytes decode as UTF-8 (checked without retaining them). An open
+    header beyond the probe bound is inconclusive and kept as a candidate for
+    full sizing rather than dropped or reported as a search refusal.
+    """
+    check_cancelled(cancelled)
+    try:
+        with path.open("rb") as handle:
+            prefix = handle.read(3)
+            if prefix == b"\xef\xbb\xbf":
+                prefix = handle.read(3)
+            else:
+                prefix += handle.read(1)
+            if prefix[:3] != b"---" or len(prefix) < 3:
+                return False
+            decoder = codecs.getincrementaldecoder("utf-8")()
+            try:
+                text = decoder.decode(prefix)
+            except UnicodeDecodeError:
+                return False
+            bytes_read = len(prefix)
+            while True:
+                check_cancelled(cancelled)
+                normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+                lines = normalized.split("\n")
+                if ("\n" in normalized or "\r" in normalized) and lines[0].strip() != "---":
+                    return False
+                if lines and lines[0].strip() == "---":
+                    header_lines = lines[1:]
+                    closing: int | None = None
+                    for idx, line in enumerate(header_lines):
+                        if line.strip() == "---":
+                            closing = idx
+                            break
+                    if closing is not None:
+                        header_text = "\n".join(header_lines[:closing])
+                        if not frontmatter_has_description(header_text):
+                            return False
+                        while True:
+                            check_cancelled(cancelled)
+                            chunk = handle.read(64 * 1024)
+                            if not chunk:
+                                try:
+                                    decoder.decode(b"", final=True)
+                                except UnicodeDecodeError:
+                                    return False
+                                return True
+                            bytes_read += len(chunk)
+                            try:
+                                decoder.decode(chunk)
+                            except UnicodeDecodeError:
+                                return False
+                if bytes_read > max_bytes:
+                    return True
+                chunk = handle.read(64 * 1024)
+                if not chunk:
+                    try:
+                        decoder.decode(b"", final=True)
+                    except UnicodeDecodeError:
+                        return False
+                    return False
+                bytes_read += len(chunk)
+                try:
+                    text += decoder.decode(chunk)
+                except UnicodeDecodeError:
+                    return False
+    except OSError:
+        return False
+
+
+def _qualified_standalone_prefix(
+    path: Path,
+    max_bytes: int,
+    *,
+    cancelled: Callable[[], bool] | None = None,
+    strict: bool = True,
+) -> bool:
     """Qualify a standalone Markdown file from a bounded frontmatter prefix.
 
     Incidental Markdown is never promoted: without a frontmatter fence at the
@@ -486,9 +578,14 @@ def _qualified_standalone_prefix(path: Path, max_bytes: int) -> bool:
     frontmatter block qualifies even when the body is much larger than the
     prefix, because the real payload budget is enforced afterwards. If the
     prefix ends while a frontmatter block is still open, the bound is reported
-    instead of guessing in either direction.
+    instead of guessing in either direction; snapshot capture opts into
+    ``strict=False`` so an inconclusive probe keeps the candidate for full
+    payload sizing instead of leaking a search-only refusal.
     """
-    read = _read_qualification_prefix(path, max_bytes)
+    if cancelled is None:
+        read = _read_qualification_prefix(path, max_bytes)
+    else:
+        read = _read_qualification_prefix(path, max_bytes, cancelled)
     if read is None:
         return False
     text, truncated = read
@@ -507,12 +604,18 @@ def _qualified_standalone_prefix(path: Path, max_bytes: int) -> bool:
         and stripped.startswith(FRONTMATTER_DELIM)
         and first_line.strip() == FRONTMATTER_DELIM
     ):
+        if not strict:
+            return True
         raise StandaloneQualificationTooLarge(path, max_bytes)
     return False
 
 
 def _is_declared_or_qualified_standalone_md(
-    path: Path, *, max_prefix_bytes: int | None = None
+    path: Path,
+    *,
+    max_prefix_bytes: int | None = None,
+    cancelled: Callable[[], bool] | None = None,
+    strict_qualification: bool = True,
 ) -> bool:
     """True when ``path`` is an explicit skill document or a qualified standalone .md.
 
@@ -532,7 +635,14 @@ def _is_declared_or_qualified_standalone_md(
     if path.suffix.lower() != ".md":
         return False
     if max_prefix_bytes is not None:
-        return _qualified_standalone_prefix(path, max_prefix_bytes)
+        if not strict_qualification:
+            return _qualified_standalone_prefix_capture(path, max_prefix_bytes, cancelled)
+        return _qualified_standalone_prefix(
+            path,
+            max_prefix_bytes,
+            cancelled=cancelled,
+            strict=strict_qualification,
+        )
     try:
         parse = parse_skill(path)
         return bool(parse and parse.description and parse.description.strip())
@@ -541,12 +651,22 @@ def _is_declared_or_qualified_standalone_md(
 
 
 def _is_standalone_md_allowed(
-    fmt: EntryFormat | str, path: Path, *, max_prefix_bytes: int | None = None
+    fmt: EntryFormat | str,
+    path: Path,
+    *,
+    max_prefix_bytes: int | None = None,
+    cancelled: Callable[[], bool] | None = None,
+    strict_qualification: bool = True,
 ) -> bool:
     if fmt in (EntryFormat.STANDALONE_MD, EntryFormat.OPENCODE_V2):
         return True
     if fmt == EntryFormat.QUALIFIED_STANDALONE_MD:
-        return _is_declared_or_qualified_standalone_md(path, max_prefix_bytes=max_prefix_bytes)
+        return _is_declared_or_qualified_standalone_md(
+            path,
+            max_prefix_bytes=max_prefix_bytes,
+            cancelled=cancelled,
+            strict_qualification=strict_qualification,
+        )
     return False
 
 
@@ -556,6 +676,7 @@ def _list_entries(
     cancelled: Callable[[], bool] | None = None,
     root: AgentRoot | None = None,
     max_prefix_bytes: int | None = None,
+    strict_qualification: bool = True,
 ) -> list[tuple[Path, bool]]:
     """List skill entrypoints directly under ``base`` as ``(path, is_file)``.
 
@@ -602,7 +723,10 @@ def _list_entries(
                     is_exact_or_qual = child.name == "SKILL.md" or (
                         child.suffix.lower() == ".md"
                         and _is_declared_or_qualified_standalone_md(
-                            target, max_prefix_bytes=max_prefix_bytes
+                            target,
+                            max_prefix_bytes=max_prefix_bytes,
+                            cancelled=cancelled,
+                            strict_qualification=strict_qualification,
                         )
                     )
                     if is_exact_or_qual:
@@ -615,7 +739,11 @@ def _list_entries(
                 if _is_skill_dir(child) or _unreadable(child):
                     results.append((child, False))
         elif child.suffix.lower() == ".md" and _is_standalone_md_allowed(
-            fmt, child, max_prefix_bytes=max_prefix_bytes
+            fmt,
+            child,
+            max_prefix_bytes=max_prefix_bytes,
+            cancelled=cancelled,
+            strict_qualification=strict_qualification,
         ):
             results.append((child, True))
     return results
@@ -665,6 +793,7 @@ def _list_recursive_entries(
     truncated_collector: list[UnreadableRoot] | None = None,
     agent_id: str = "",
     max_prefix_bytes: int | None = None,
+    strict_qualification: bool = True,
 ) -> list[tuple[Path, bool]]:
     """Find skill directories under ``base``."""
     check_cancelled(cancelled)
@@ -768,7 +897,10 @@ def _list_recursive_entries(
                     continue
                 if target.is_file() and (child.suffix.lower() == ".md" or child.name == "SKILL.md"):
                     if _is_declared_or_qualified_standalone_md(
-                        target, max_prefix_bytes=max_prefix_bytes
+                        target,
+                        max_prefix_bytes=max_prefix_bytes,
+                        cancelled=cancelled,
+                        strict_qualification=strict_qualification,
                     ):
                         found.append((child, True))
                 elif target.is_dir() and (_has_exact_skill_md(target) or _unreadable(target)):
@@ -779,7 +911,10 @@ def _list_recursive_entries(
                 and (
                     child.name in ("SKILL.md", "skill.md")
                     or _is_declared_or_qualified_standalone_md(
-                        child, max_prefix_bytes=max_prefix_bytes
+                        child,
+                        max_prefix_bytes=max_prefix_bytes,
+                        cancelled=cancelled,
+                        strict_qualification=strict_qualification,
                     )
                 )
             ):
@@ -845,6 +980,7 @@ def _list_recursive_entries(
                     cancelled=cancelled,
                     root=root,
                     max_prefix_bytes=max_prefix_bytes,
+                    strict_qualification=strict_qualification,
                 )
             )
             dirnames[:] = []
@@ -955,6 +1091,17 @@ def discover(
     *,
     cancelled: Callable[[], bool] | None = None,
     max_payload_bytes: int | None = None,
+    capture_prepare: Callable[
+        [list[_PendingEntry], Callable[[], bool] | None],
+        Mapping[str, tuple[Path, ...]] | None,
+    ]
+    | None = None,
+    capture_validate: Callable[
+        [Path, bool, CanonicalResult],
+        _BuiltPayload | None,
+    ]
+    | None = None,
+    capture_limit: int | None = None,
 ) -> DiscoveryIndex:
     """Scan every agent's roots and return a tagged :class:`DiscoveryIndex`.
 
@@ -964,21 +1111,32 @@ def discover(
     skill document or support file is read. Reads made while deciding whether a
     standalone Markdown file qualifies are bounded too. A value of ``None`` or
     ``0`` keeps the existing unbounded discovery behaviour.
+
+    Snapshot capture supplies ``capture_prepare`` to receive the ordered pending
+    entries before any payload is built, and optionally returns the measured
+    relative-file listings for that pass. The validation pass supplies
+    ``capture_validate`` to reuse a verified payload only when fresh bytes match
+    its captured copy; returning ``None`` falls back to ordinary parsing and
+    hashing.
     """
     check_cancelled(cancelled)
     agents = registry if registry is not None else load_registry()
     cwd = normalize_cwd(cwd, home)
     index = DiscoveryIndex(home=str(home), cwd=str(cwd))
     budgeted = max_payload_bytes is not None and max_payload_bytes > 0
+    capture_mode = capture_prepare is not None or capture_validate is not None
+    strict_qualification = not capture_mode
     qualification_bytes: int | None = None
     if budgeted and max_payload_bytes is not None:
         qualification_bytes = min(max_payload_bytes, MAX_STANDALONE_QUALIFICATION_BYTES)
+    elif capture_mode and capture_limit is not None:
+        qualification_bytes = MAX_STANDALONE_QUALIFICATION_BYTES
     pending: list[_PendingEntry] = []
     built_payloads: dict[str, _BuiltPayload] = {}
     boundaries: dict[str, Path | None] = {}
     probe_cache: dict[str, str] = {}
     listing_cache: dict[
-        tuple[str, bool, EntryFormat, bool, int | None],
+        tuple[str, bool, EntryFormat, bool, int | None, bool],
         tuple[list[tuple[Path, bool]], bool],
     ] = {}
 
@@ -1052,6 +1210,7 @@ def discover(
                         root.entry_format,
                         _is_pi_root(root),
                         qualification_bytes,
+                        strict_qualification,
                     )
                     cached_listing = listing_cache.get(listing_key)
                     if cached_listing is not None:
@@ -1069,6 +1228,7 @@ def discover(
                                 truncated_collector=local_truncated,
                                 agent_id=agent.id,
                                 max_prefix_bytes=qualification_bytes,
+                                strict_qualification=strict_qualification,
                             )
                             truncated = bool(local_truncated)
                             if truncated:
@@ -1079,6 +1239,7 @@ def discover(
                                 cancelled=cancelled,
                                 root=root,
                                 max_prefix_bytes=qualification_bytes,
+                                strict_qualification=strict_qualification,
                             )
                         listing_cache[listing_key] = (listing, truncated)
                 for entrypoint, is_file in listing:
@@ -1104,7 +1265,7 @@ def discover(
                         is_file=is_file,
                         loadability=root.loadability,
                     )
-                    if budgeted:
+                    if budgeted or capture_prepare is not None:
                         pending.append(
                             _PendingEntry(
                                 entrypoint=entrypoint,
@@ -1127,6 +1288,17 @@ def discover(
                                 _entry_from_payload(entrypoint, is_file, hit, canonical, payload)
                             )
                             continue
+                        if capture_validate is not None and resolved is not None:
+                            validated = capture_validate(entrypoint, is_file, canonical)
+                            if validated is not None:
+                                check_cancelled(cancelled)
+                                built_payloads[resolved] = validated
+                                index.entries.append(
+                                    _entry_from_payload(
+                                        entrypoint, is_file, hit, canonical, validated
+                                    )
+                                )
+                                continue
                         entry = _build_entry(
                             entrypoint,
                             is_file,
@@ -1178,6 +1350,41 @@ def discover(
             )
             built[copy_key] = entry
             index.entries.append(entry)
+    elif capture_prepare is not None:
+        listings = capture_prepare(pending, cancelled)
+        prepared_listings: Mapping[str, tuple[Path, ...]] = listings or {}
+        for item in pending:
+            check_cancelled(cancelled)
+            copy_key = item.canonical.resolved_path or f"@{item.entrypoint}"
+            cached_payload = built_payloads.get(copy_key)
+            if cached_payload is not None:
+                check_cancelled(cancelled)
+                index.entries.append(
+                    _entry_from_payload(
+                        item.entrypoint,
+                        item.is_file,
+                        item.hit,
+                        item.canonical,
+                        cached_payload,
+                    )
+                )
+                continue
+            relative_paths = prepared_listings.get(copy_key)
+            entry = _build_entry(
+                item.entrypoint,
+                item.is_file,
+                item.hit,
+                canonical=item.canonical,
+                cancelled=cancelled,
+                prelisted_paths=relative_paths,
+            )
+            built_payloads[copy_key] = _BuiltPayload(
+                parse=entry.parse,
+                content_hash=entry.content_hash,
+                traversal_complete=entry.traversal_complete,
+                traversal_error=entry.traversal_error,
+            )
+            index.entries.append(entry)
 
     index.entries = _merge_entries(index.entries)
     return index
@@ -1199,6 +1406,7 @@ def _build_entry(
     canonical: CanonicalResult | None = None,
     budget: _PayloadBudget | None = None,
     cancelled: Callable[[], bool] | None = None,
+    prelisted_paths: Sequence[Path] | None = None,
 ) -> DiscoveredEntry:
     check_cancelled(cancelled)
     canonical = canonical if canonical is not None else canonicalize(entrypoint)
@@ -1235,7 +1443,14 @@ def _build_entry(
         check_cancelled(cancelled)
         try:
             if budget is None:
-                content_hash = hash_path(entrypoint, cancelled=cancelled)
+                if prelisted_paths is None:
+                    content_hash = hash_path(entrypoint, cancelled=cancelled)
+                else:
+                    content_hash = hash_path(
+                        entrypoint,
+                        cancelled=cancelled,
+                        relative_paths=prelisted_paths,
+                    )
             else:
                 content_hash, fingerprint_bytes = hash_path_bounded(
                     entrypoint,

@@ -134,17 +134,20 @@ def display(path: str | os.PathLike[str]) -> str:
         # ``Path`` would turn its ``/`` back into ``\``.
         return os.fspath(path)
     target = Path(path)
+    roots = _home_variants()
+    for root in roots:
+        try:
+            relative = target.relative_to(root)
+        except ValueError:
+            continue
+        return "~" if relative == Path(".") else f"~/{relative.as_posix()}"
     resolved = _resolved(target)
-    targets = (target,) if resolved == target else (target, resolved)
-    for root in _home_variants():
-        for candidate in targets:
+    if resolved != target:
+        for root in roots:
             try:
-                relative = candidate.relative_to(root)
+                relative = resolved.relative_to(root)
             except ValueError:
                 continue
-            # ``as_posix()``: ``~`` is shorthand, shown with ``/`` on every
-            # platform. On macOS/Linux it is ``str(relative)`` unchanged (a
-            # backslash inside a POSIX file name stays a backslash).
             return "~" if relative == Path(".") else f"~/{relative.as_posix()}"
     return str(target)
 

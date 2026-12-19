@@ -172,15 +172,23 @@ def format_directory_entry(relative_posix: str, file_hash: str) -> bytes:
     return f"{relative_posix}\0{file_hash}\n".encode()
 
 
-def hash_directory(root: Path, *, cancelled: Callable[[], bool] | None = None) -> str:
+def hash_directory(
+    root: Path,
+    *,
+    cancelled: Callable[[], bool] | None = None,
+    relative_paths: Sequence[Path] | None = None,
+) -> str:
     """Fingerprint an entire skill directory.
 
     Combines sorted relative paths with each file's own content hash, so a
-    rename, an added file or an edited file all change the fingerprint.
+    rename, an added file or an edited file all change the fingerprint. A
+    caller that already holds a fresh ordered listing may pass it as
+    ``relative_paths`` instead of walking the directory a second time.
     """
     check_cancelled(cancelled)
     hasher = hashlib.sha256()
-    for relative in iter_files(root, cancelled=cancelled):
+    paths = relative_paths if relative_paths is not None else iter_files(root, cancelled=cancelled)
+    for relative in paths:
         check_cancelled(cancelled)
         posix = relative.as_posix()
         try:
@@ -194,11 +202,16 @@ def hash_directory(root: Path, *, cancelled: Callable[[], bool] | None = None) -
     return HASH_PREFIX + hasher.hexdigest()
 
 
-def hash_path(path: Path, *, cancelled: Callable[[], bool] | None = None) -> str:
+def hash_path(
+    path: Path,
+    *,
+    cancelled: Callable[[], bool] | None = None,
+    relative_paths: Sequence[Path] | None = None,
+) -> str:
     """Fingerprint a file or a directory, dispatching on the real type."""
     check_cancelled(cancelled)
     if path.is_dir():
-        return hash_directory(path, cancelled=cancelled)
+        return hash_directory(path, cancelled=cancelled, relative_paths=relative_paths)
     return hash_file(path, cancelled=cancelled)
 
 
