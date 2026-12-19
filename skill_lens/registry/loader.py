@@ -113,8 +113,10 @@ def roots_for_platform(roots: tuple[AgentRoot, ...], platform: str) -> tuple[Age
     return tuple(root for root in roots if root_applies_to_platform(root.path, platform))
 
 
-def load_agent_file(path: Path, platform: str = sys.platform) -> AgentDefinition:
+def load_agent_file(path: Path, platform: str | None = None) -> AgentDefinition:
     """Load one agent TOML file into an :class:`AgentDefinition`."""
+    if platform is None:
+        platform = sys.platform
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     roots = roots_for_platform(tuple(_parse_root(raw) for raw in data.get("roots", ())), platform)
     return AgentDefinition(
@@ -135,14 +137,35 @@ def load_agent_file(path: Path, platform: str = sys.platform) -> AgentDefinition
     )
 
 
-def load_registry(directory: Path | None = None) -> dict[str, AgentDefinition]:
-    """Load every agent definition, keyed by agent id."""
-    registry_dir = directory or REGISTRY_DIR
+#: Parsed bundled registry definitions, keyed by ``(platform, registry location)``.
+#: Only the immutable package registry is cached; explicit directories are read fresh.
+_BUNDLED_REGISTRY_CACHE: dict[tuple[str, Path], dict[str, AgentDefinition]] = {}
+
+
+def _load_registry_directory(registry_dir: Path) -> dict[str, AgentDefinition]:
     agents: dict[str, AgentDefinition] = {}
     for path in sorted(registry_dir.glob("*.toml")):
         agent = load_agent_file(path)
         agents[agent.id] = agent
     return agents
+
+
+def load_registry(directory: Path | None = None) -> dict[str, AgentDefinition]:
+    """Load every agent definition, keyed by agent id.
+
+    Bundled definitions are immutable at runtime, so their parsed result is
+    cached per platform and registry location. Callers always receive a new
+    dictionary, and explicit directories are re-read every time.
+    """
+    platform = sys.platform
+    if directory is not None:
+        return _load_registry_directory(directory)
+    key = (platform, REGISTRY_DIR)
+    cached = _BUNDLED_REGISTRY_CACHE.get(key)
+    if cached is None:
+        cached = _load_registry_directory(REGISTRY_DIR)
+        _BUNDLED_REGISTRY_CACHE[key] = cached
+    return dict(cached)
 
 
 def list_agents(directory: Path | None = None) -> list[AgentDefinition]:

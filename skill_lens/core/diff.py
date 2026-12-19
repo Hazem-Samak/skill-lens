@@ -10,8 +10,9 @@ Three rules from the specification (section 6, command 5) drive the design:
 * **One copy per canonical target.** The index is already deduplicated, so this
   module never re-groups entrypoints. Two symlinks onto one target are one copy
   and cannot produce a diff.
-* **The fingerprint decides, not the raw bytes.** File comparison reuses
-  :func:`~skill_lens.core.hasher.hash_file`, which normalises ``\\r\\n`` to
+* **The fingerprint decides, not the raw bytes.** File comparison reads each
+  file once and reuses :func:`~skill_lens.core.hasher.hash_bytes`, which
+  normalises ``\\r\\n`` to
   ``\\n``. Two copies that differ only by line endings therefore share a content
   hash and produce no diff -- a raw byte comparison here would contradict the
   hash that ``scan`` and ``why`` report, which is exactly finding F-16.
@@ -37,10 +38,12 @@ from skill_lens.core.discovery import (
 )
 from skill_lens.core.hasher import (
     IncompleteTreeError,
-    hash_file,
+    hash_bytes,
+    hash_file,  # noqa: F401 - re-exported; purity gates patch this module attribute
     iter_files,
     normalized_text,
 )
+from skill_lens.core.oscompat import read_error_reason
 from skill_lens.core.snapshot_models import CapturedFile, FrozenDiscoveryIndex
 from skill_lens.models.diff import DiffChange, DiffCopy, DiffFile, DiffHunk, DiffReport
 from skill_lens.models.enums import ParseStatus
@@ -109,20 +112,15 @@ def _read_normalized(path: Path) -> str | None:
 
 
 def _collect(path: Path) -> _Collected:
-    """Fingerprint and read one file, preserving error cause on failure."""
+    """Read one file once and derive both its text and fingerprint from it."""
     try:
-        fingerprint = hash_file(path)
+        data = path.read_bytes()
     except IncompleteTreeError:
         raise
     except OSError as err:
-        reason = (
-            "denied"
-            if isinstance(err, PermissionError)
-            else ("disappeared" if isinstance(err, FileNotFoundError) else "io")
-        )
-        raise IncompleteTreeError(path=path, reason=reason) from err
-    text = _read_normalized(path)
-    return _Collected(text=text, fingerprint=fingerprint, is_binary=text is None)
+        raise IncompleteTreeError(path=path, reason=read_error_reason(err, path)) from err
+    text = normalized_text(data)
+    return _Collected(text=text, fingerprint=hash_bytes(data), is_binary=text is None)
 
 
 def _copy_files(

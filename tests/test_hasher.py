@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -78,6 +79,46 @@ def test_hash_file_streams_beyond_chunk_size(tmp_path: Path) -> None:
     a.write_text("A" * (200 * 1024) + "END", encoding="utf-8")
     b.write_text("A" * (200 * 1024) + "end", encoding="utf-8")
     assert hash_file(a) != hash_file(b)
+
+
+def test_hash_file_binary_reads_once_and_matches_raw_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "large.bin"
+    data = b"\xff\xfe\x00" + b"Y" * (200 * 1024)
+    path.write_bytes(data)
+    opens: list[object] = []
+    orig_open = Path.open
+
+    def tracking_open(self: Path, *args: object, **kwargs: object) -> object:
+        if self == path:
+            opens.append(args[0] if args else kwargs.get("mode"))
+        return orig_open(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "open", tracking_open)
+    assert hash_file(path) == HASH_PREFIX + hashlib.sha256(data).hexdigest()
+    assert opens == ["rb"]
+
+
+def test_hash_file_text_reads_once_across_multibyte_boundary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "split.txt"
+    data = b"A" * 65535 + "é\r\n".encode() + b"tail\r"
+    path.write_bytes(data)
+    opens: list[object] = []
+    orig_open = Path.open
+
+    def tracking_open(self: Path, *args: object, **kwargs: object) -> object:
+        if self == path:
+            opens.append(args[0] if args else kwargs.get("mode"))
+        return orig_open(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "open", tracking_open)
+    normalized = data.decode("utf-8").replace("\r\n", "\n")
+    expected = HASH_PREFIX + hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+    assert hash_file(path) == expected
+    assert opens == ["rb"]
 
 
 # --- iter_files ------------------------------------------------------------
@@ -255,24 +296,16 @@ def test_hash_file_cancelled_text(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 
 def test_hash_file_cancelled_binary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / "large.bin"
-    # Invalid UTF-8 prefix ensures _update_text fails with UnicodeDecodeError,
-    # entering _update_binary fallback.
+    # Invalid UTF-8 prefix exercises the binary decision inside the single pass.
     path.write_bytes(b"\xff\xfe\x00" + b"Y" * (200 * 1024))
 
     # Cancelled before open
     with pytest.raises(CaptureCancelled):
         hash_file(path, cancelled=lambda: True)
 
-    # Prove fallback: _update_text fails on UnicodeDecodeError, then _update_binary
-    # reads at least 1 binary chunk before cancellation interrupts it.
-    text_attempts: list[str] = []
+    # Prove one binary pass: one open, one chunk read, then cancellation.
+    open_modes: list[object] = []
     binary_reads: list[int] = []
-
-    orig_update_text = hasher_module._update_text
-
-    def tracked_update_text(hasher: object, p: Path, *, cancelled: object = None) -> None:
-        text_attempts.append("text_failed_decoding")
-        orig_update_text(hasher, p, cancelled=cancelled)  # type: ignore[arg-type]
 
     class TrackingBinaryFile:
         def __init__(self, real_file: object) -> None:
@@ -295,11 +328,11 @@ def test_hash_file_cancelled_binary(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
     def tracked_open(self: Path, *args: object, **kwargs: object) -> object:
         handle = orig_open(self, *args, **kwargs)
-        if self == path and args and "b" in str(args[0]):
+        if self == path:
+            open_modes.append(args[0] if args else kwargs.get("mode"))
             return TrackingBinaryFile(handle)
         return handle
 
-    monkeypatch.setattr(hasher_module, "_update_text", tracked_update_text)
     monkeypatch.setattr(Path, "open", tracked_open)
 
     def cancel_after_first_binary_chunk() -> bool:
@@ -308,9 +341,7 @@ def test_hash_file_cancelled_binary(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     with pytest.raises(CaptureCancelled):
         hash_file(path, cancelled=cancel_after_first_binary_chunk)
 
-    assert len(text_attempts) == 1, (
-        "Expected _update_text to be attempted and fail with UnicodeDecodeError"
-    )
+    assert open_modes == ["rb"], f"Expected a single binary open, got {open_modes}"
     assert len(binary_reads) == 1, f"Expected exactly 1 binary chunk read, got {len(binary_reads)}"
 
 
