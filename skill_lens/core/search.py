@@ -18,6 +18,7 @@ from pathlib import Path
 
 from skill_lens.core.config import ResolvedAgentControls, resolve_agent_controls
 from skill_lens.core.discovery import DiscoveredEntry, DiscoveryIndex, canonical_key, discover
+from skill_lens.core.lookup import CandidateLookup, build_candidate_lookup
 from skill_lens.core.resolver import lookup_names_for_entry, resolve_skill
 from skill_lens.core.scanner import ScanEntry, build_scan_report
 from skill_lens.core.system import live_discovery
@@ -288,6 +289,7 @@ def _lookup_states(
     cwd: Path,
     controls_cache: dict[str, ResolvedAgentControls],
     report_cache: dict[tuple[str, str], ResolutionReport],
+    candidate_lookup: CandidateLookup,
 ) -> tuple[LookupState, ...]:
     """State of this copy under every lookup name each agent can use for it.
 
@@ -320,6 +322,7 @@ def _lookup_states(
                     index=discovery,
                     registry=agents,
                     controls=controls,
+                    candidate_lookup=candidate_lookup,
                 )
                 report_cache[key] = report
             states.append(LookupState(agent_id, name, _copy_state(report, hit.canonical_path)))
@@ -366,6 +369,7 @@ def build_search_report(
     agents = registry if registry is not None else load_registry()
     agent = _require_agent(agent_id, agents) if agent_id is not None else None
     discovery = index if index is not None else discover(home, cwd, agents)
+    candidate_lookup = build_candidate_lookup(discovery.entries)
     scan = build_scan_report(home, cwd, index=discovery, registry=agents)
     entries = {canonical_key(entry): entry for entry in discovery.entries}
 
@@ -417,6 +421,7 @@ def build_search_report(
             cwd=cwd,
             controls_cache=controls_cache,
             report_cache=report_cache,
+            candidate_lookup=candidate_lookup,
         )
         state = _selected_state(states, matched_names) if agent_id is not None else None
         stated.append(replace(hit, state=state, states=states))

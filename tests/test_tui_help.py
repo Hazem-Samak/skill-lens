@@ -2789,13 +2789,26 @@ def test_help_restores_raw_json_scroll_on_every_screen(
             await _wait_workers_settled(pilot, app)
             await pilot.pause()
             await pilot.press("J")
-            await pilot.pause()
             view = origin.query_one(selector, JsonView)
+            await _until(
+                pilot,
+                lambda: (
+                    view.display
+                    and view.has_focus
+                    and view.shows_document
+                    and view.max_scroll_y > 0
+                ),
+                f"{target} JSON view ready",
+            )
             assert view.shows_document
             assert view.max_scroll_y > 0, f"{target} JSON must be scrollable"
             before = min(3, view.max_scroll_y)
             view.scroll_to(y=before, animate=False)
-            await pilot.pause()
+            await _until(
+                pilot,
+                lambda: view.scroll_offset.y == before,
+                f"{target} JSON initial scroll",
+            )
             assert view.scroll_offset.y == before
 
             await pilot.press("f1")
@@ -2805,6 +2818,11 @@ def test_help_restores_raw_json_scroll_on_every_screen(
             await pilot.pause()
             assert app.screen is origin
             assert getattr(origin, "json_mode", False) is True
+            await _until(
+                pilot,
+                lambda: view.scroll_offset.y == before,
+                f"{target} JSON scroll restored",
+            )
             assert view.scroll_offset.y == before
             await pilot.press("q")
 
