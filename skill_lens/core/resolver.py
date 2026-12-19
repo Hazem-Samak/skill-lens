@@ -666,7 +666,7 @@ _STATE_ORDER = {
 }
 
 
-def _assign_variant_labels(candidates: list[Candidate]) -> dict[int, str]:
+def _assign_variant_labels(candidates: list[Candidate], *, query: str) -> dict[int, str]:
     """Label differing copies of one name as Variant A / B / C.
 
     Delegates to the shared rule in :mod: so that
@@ -676,7 +676,7 @@ def _assign_variant_labels(candidates: list[Candidate]) -> dict[int, str]:
     with. Which copy actually wins is reported by the candidate's state, not
     by its letter.
     """
-    labels_by_key = labels_for_entries(candidate.entry for candidate in candidates)
+    labels_by_key = labels_for_entries((candidate.entry for candidate in candidates), query=query)
     position_by_key: dict[str, int] = {}
     for position, candidate in enumerate(candidates):
         position_by_key.setdefault(canonical_key(candidate.entry), position)
@@ -837,7 +837,7 @@ def resolve_skill(
 
     labels = {
         candidates[index].entrypoint_path: label
-        for index, label in _assign_variant_labels(candidates).items()
+        for index, label in _assign_variant_labels(candidates, query=name).items()
     }
     ordered = [_label_resolution(resolution, labels) for resolution in ordered]
 

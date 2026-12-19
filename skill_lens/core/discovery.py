@@ -470,7 +470,11 @@ def canonical_key(entry: DiscoveredEntry) -> str:
     return entry.canonical_path or entry.entrypoint_path
 
 
-def labels_for_entries(entries: Iterable[DiscoveredEntry]) -> dict[str, str]:
+def labels_for_entries(
+    entries: Iterable[DiscoveredEntry],
+    *,
+    query: str | None = None,
+) -> dict[str, str]:
     """Variant labels for a set of entries, keyed by :func:`canonical_key`.
 
     This is the one place the label inputs are assembled, so ``scan``, ``why``
@@ -482,13 +486,16 @@ def labels_for_entries(entries: Iterable[DiscoveredEntry]) -> dict[str, str]:
     * the scope is always :func:`entry_scope`'s, because a copy's label must be
       a property of the copy and not of whichever command is asking;
     * ``position`` is the entry's index in the order given, which is what breaks
-      ties between two copies of equal scope specificity.
+      ties between two copies of equal scope specificity;
+    * default grouping is by stored name for inventory consumers; a one-query
+      caller passes ``query`` so the selected copies share one variant group.
     """
     by_name: dict[str, list[tuple[str, str, str | None, Scope, int]]] = {}
     for position, entry in enumerate(entries):
         if entry.parse_status != ParseStatus.VALID.value or entry.content_hash is None:
             continue
-        by_name.setdefault(entry.name, []).append(
+        group = query if query is not None else entry.name
+        by_name.setdefault(group, []).append(
             (entry.name, canonical_key(entry), entry.content_hash, entry_scope(entry), position)
         )
     labels: dict[str, str] = {}

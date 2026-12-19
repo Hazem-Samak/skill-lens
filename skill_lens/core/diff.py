@@ -43,6 +43,7 @@ from skill_lens.core.hasher import (
     iter_files,
     normalized_text,
 )
+from skill_lens.core.lookup import entrypoint_alias
 from skill_lens.core.oscompat import read_error_reason
 from skill_lens.core.snapshot_models import CapturedFile, FrozenDiscoveryIndex
 from skill_lens.models.diff import DiffChange, DiffCopy, DiffFile, DiffHunk, DiffReport
@@ -446,6 +447,21 @@ def _truncate(files: Sequence[DiffFile], *, changed_budget: int, char_budget: in
 # --- Public entry point ----------------------------------------------------
 
 
+def _entry_matches_query(entry: DiscoveredEntry, query: str) -> bool:
+    """Case-sensitive membership across stored, declared and entrypoint names."""
+    if entry.name == query:
+        return True
+    if entry.parse is not None and entry.parse.frontmatter_name == query:
+        return True
+    hit_flags = {hit.entrypoint_path: hit.is_file for hit in entry.hits}
+    candidate_paths = [entry.entrypoint_path, *entry.entrypoint_paths, *hit_flags]
+    for path in candidate_paths:
+        is_file = hit_flags.get(path, entry.is_file)
+        if entrypoint_alias(path, is_file) == query:
+            return True
+    return False
+
+
 def _is_valid(entry: DiscoveredEntry) -> bool:
     return entry.parse_status == ParseStatus.VALID.value
 
@@ -526,7 +542,7 @@ def build_diff_report(
     agents = registry if registry is not None else load_registry()
     discovery = index if index is not None else discover(home, cwd, agents)
 
-    entries = [entry for entry in discovery.entries if entry.name == name]
+    entries = [entry for entry in discovery.entries if _entry_matches_query(entry, name)]
     if not entries:
         return DiffReport(
             skill_name=name,
@@ -542,7 +558,7 @@ def build_diff_report(
             if key not in captured_files:
                 raise ValueError(f"missing captured files for key {key!r}")
 
-    labels = labels_for_entries(entries)
+    labels = labels_for_entries(entries, query=name)
     baseline_index = next(
         (
             position
