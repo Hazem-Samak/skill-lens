@@ -476,7 +476,8 @@ OPENCODE_BOUNDED_DISCLOSURE_NOTE = (
     "OpenCode evaluation assumes base 'build' agent in a new session; "
     "system/managed configuration locations, system skills, existing-session selections, "
     "and agent-specific policies are omitted from runtime modeling, which may affect "
-    "permission and discovery confidence."
+    "permission and discovery confidence. Project configuration search is bounded to the "
+    "effective home or explicit sandbox ceiling; configuration above that ceiling is not read."
 )
 
 
@@ -667,6 +668,8 @@ def _agent_ancestors(
     cwd: Path,
     sandbox: Path | None,
 ) -> list[Path]:
+    if sandbox is not None and not _is_within(cwd, sandbox):
+        return []
     ceiling = _safe_config_ceiling(home, cwd, sandbox, agent.walk_boundary)
     if agent.id == "opencode":
         lower = ceiling if ceiling is not None and _is_within(cwd, ceiling) else cwd

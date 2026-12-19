@@ -2182,7 +2182,7 @@ def test_claude_user_settings_read_once_and_sandbox_bounded(tmp_path: Path) -> N
             collected = collect_agent_config_paths(agent, home, cwd)
             assert collected.count(settings) == 1
             assert parent_settings not in collected
-            assert all(str(path).startswith(str(root)) for path in collected)
+            assert all(path.is_relative_to(root) for path in collected)
             controls = resolve_agent_controls(agent, home, cwd)
             assert controls.errors == (f"Malformed user settings: {settings}",)
             assert controls.notes == (
@@ -2235,7 +2235,7 @@ def test_claude_git_boundaries_and_marker_above_ceiling(tmp_path: Path) -> None:
         collected = collect_agent_config_paths(agent, home, loose)
         assert root_settings in collected
         assert tmp_path / ".claude" / "settings.json" not in collected
-        assert all(str(path).startswith(str(root)) for path in collected)
+        assert all(path.is_relative_to(root) for path in collected)
 
         for name, is_file in (("repo", False), ("worktree", True)):
             repo = root / name
@@ -2363,7 +2363,7 @@ def test_config_boundaries_exclude_parent_with_sandbox_and_synthetic_home(
     try:
 
         def guarded_read(self: Path) -> bytes:
-            if not str(self).startswith(str(root) + "/") and self != root:
+            if not self.is_relative_to(root):
                 raise AssertionError(f"read outside sandbox: {self}")
             return original_read(self)
 
@@ -2371,7 +2371,7 @@ def test_config_boundaries_exclude_parent_with_sandbox_and_synthetic_home(
         registry = load_registry()
         for agent_id in ("claude", "opencode"):
             collected = collect_agent_config_paths(registry[agent_id], home, cwd)
-            assert all(str(path).startswith(str(root)) for path in collected)
+            assert all(path.is_relative_to(root) for path in collected)
             resolve_agent_controls(registry[agent_id], home, cwd)
 
         external = tmp_path / "outside" / "sub"
@@ -2391,7 +2391,7 @@ def test_config_boundaries_exclude_parent_with_sandbox_and_synthetic_home(
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
 
     def guarded_home_read(self: Path) -> bytes:
-        if not str(self).startswith(str(fake_home) + "/") and self != fake_home:
+        if not self.is_relative_to(fake_home):
             raise AssertionError(f"read outside synthetic home: {self}")
         return original_read(self)
 
@@ -2399,7 +2399,7 @@ def test_config_boundaries_exclude_parent_with_sandbox_and_synthetic_home(
     registry = load_registry()
     for agent_id in ("claude", "opencode"):
         collected = collect_agent_config_paths(registry[agent_id], fake_home, fake_cwd)
-        assert all(str(path).startswith(str(fake_home)) for path in collected)
+        assert all(path.is_relative_to(fake_home) for path in collected)
         resolve_agent_controls(registry[agent_id], fake_home, fake_cwd)
 
 
@@ -2420,5 +2420,73 @@ def test_config_boundaries_nearer_sandbox_inside_home(tmp_path: Path) -> None:
         assert collected.count(outer_user) == 1
         assert outer_local not in collected
         assert sandbox / ".claude" / "settings.json" in collected
+    finally:
+        paths.set_sandbox(None)
+
+
+def test_config_boundaries_skip_project_local_outside_explicit_sandbox(
+    tmp_path: Path,
+) -> None:
+    root = (tmp_path / "sandbox").resolve()
+    root.mkdir()
+    home = root
+    paths.set_sandbox(root)
+    try:
+        external = (root.parent / "external").resolve()
+        external.mkdir()
+        (external / ".claude").mkdir()
+        external_claude = external / ".claude" / "settings.json"
+        external_claude.write_text('{"skillOverrides":{"deploy":"off"}}', encoding="utf-8")
+        external_local = external / ".claude" / "settings.local.json"
+        external_local.write_text('{"skillOverrides":{"deploy":"off"}}', encoding="utf-8")
+        external_opencode = external / "opencode.json"
+        external_opencode.write_text(
+            '{"permissions":[{"action":"skill","resource":"deploy","effect":"deny"}]}',
+            encoding="utf-8",
+        )
+        registry = load_registry()
+        claude_agent = registry["claude"]
+        opencode_agent = registry["opencode"]
+        claude_controls = resolve_agent_controls(claude_agent, home, external)
+        assert claude_controls.disabled_names == frozenset()
+        assert claude_controls.claude_settings is not None
+        assert claude_controls.claude_settings.get("deploy") is None
+        opencode_controls = resolve_agent_controls(opencode_agent, home, external)
+        assert opencode_controls.opencode_rules == ()
+        for agent in (claude_agent, opencode_agent):
+            collected = collect_agent_config_paths(agent, home, external)
+            assert external_claude not in collected
+            assert external_local not in collected
+            assert external_opencode not in collected
+
+        linked = root / "linked-external"
+        make_link(external, linked, directory=True)
+        linked_claude = resolve_agent_controls(claude_agent, home, linked)
+        assert linked_claude.disabled_names == frozenset()
+        linked_opencode = resolve_agent_controls(opencode_agent, home, linked)
+        assert linked_opencode.opencode_rules == ()
+
+        make_skill(external / ".claude" / "skills" / "deploy", "deploy", "External deploy.")
+        snapshot = capture_session(generation=1, home=home, cwd=external, registry=registry)
+        assert snapshot.resolved_controls["claude"].disabled_names == frozenset()
+        assert snapshot.resolved_controls["opencode"].opencode_rules == ()
+        assert str(external_claude) not in snapshot.config_inputs
+        assert str(external_local) not in snapshot.config_inputs
+        assert str(external_opencode) not in snapshot.config_inputs
+
+        inside = root / "inside"
+        inside.mkdir()
+        (inside / ".claude").mkdir()
+        inside_claude = inside / ".claude" / "settings.json"
+        inside_claude.write_text('{"skillOverrides":{"deploy":"off"}}', encoding="utf-8")
+        inside_opencode = inside / "opencode.json"
+        inside_opencode.write_text(
+            '{"permissions":[{"action":"skill","resource":"deploy","effect":"deny"}]}',
+            encoding="utf-8",
+        )
+        inside_claude_controls = resolve_agent_controls(claude_agent, home, inside)
+        assert inside_claude_controls.disabled_names == frozenset({"deploy"})
+        inside_opencode_controls = resolve_agent_controls(opencode_agent, home, inside)
+        assert inside_opencode_controls.evaluate_opencode_permission("deploy").value == "deny"
     finally:
         paths.set_sandbox(None)
