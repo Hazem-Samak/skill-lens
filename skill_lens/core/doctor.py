@@ -20,6 +20,7 @@ from skill_lens.core import paths
 from skill_lens.core.config import is_loadable_for_agent
 from skill_lens.core.discovery import DiscoveredEntry, DiscoveryIndex, discover
 from skill_lens.core.health import classify_entry_health
+from skill_lens.core.lookup import entrypoint_alias
 from skill_lens.core.oscompat import is_link, unreadable_cause
 from skill_lens.core.system import (
     ERR_MISSING_FILE,
@@ -439,7 +440,8 @@ def _traversal_findings(index: DiscoveryIndex) -> list[DoctorFinding]:
                     severity=Severity.WARNING,
                     message=(
                         f"{hit.agent_id}'s root '{hit.root_id}' recursed through a "
-                        f"'{_TRAVERSAL_MARKER}' tree and found '{entry.name}' -- "
+                        f"'{_TRAVERSAL_MARKER}' tree and found "
+                        f"'{entrypoint_alias(hit.entrypoint_path, hit.is_file)}' -- "
                         "third-party skill files may load unintentionally."
                     ),
                     rule_id="doctor_traversal_hazard",

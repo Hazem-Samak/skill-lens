@@ -259,6 +259,8 @@ def test_no_traversal_warning_without_node_modules(mock_home: Path) -> None:
 _CLEAN_CLAUDE = ".claude/skills/shared"
 _RISKY_DSH = ".dsh/profiles/node_modules/pkg/skills/shared"
 _SHARED_TARGET = ".agents/skills/shared"
+_CLEAN_CLAUDE_MIXED = ".claude/skills/personal"
+_RISKY_DSH_MIXED = ".dsh/profiles/node_modules/pkg/skills/bundled"
 
 
 def _traversal_entry(
@@ -269,6 +271,7 @@ def _traversal_entry(
     relative_path: str,
     target: str = _SHARED_TARGET,
     name: str = "shared",
+    is_file: bool = False,
 ) -> DiscoveredEntry:
     """One synthetic single-hit entry whose canonical target is shared."""
     entrypoint = home / relative_path
@@ -280,11 +283,12 @@ def _traversal_entry(
         evidence="documented",
         scope=Scope.USER,
         entrypoint_path=str(entrypoint),
+        is_file=is_file,
     )
     return DiscoveredEntry(
         entrypoint_path=str(entrypoint),
         name=name,
-        is_file=False,
+        is_file=is_file,
         is_symlink=False,
         canonical=CanonicalResult(
             status=CanonicalStatus.OK,
@@ -452,6 +456,176 @@ def test_traversal_lookalike_directory_is_not_a_hazard(mock_home: Path) -> None:
 
     assert len(merged) == 1
     assert _traversal_findings(_traversal_report(home, merged)) == []
+
+
+def _assert_mixed_alias_warning(
+    findings: list[DoctorFinding],
+    *,
+    expected_alias: str,
+    expected_path: str,
+    forbidden_aliases: tuple[str, ...],
+) -> None:
+    assert len(findings) == 1
+    finding = findings[0]
+    assert finding.severity is Severity.WARNING
+    assert finding.rule_id == "doctor_traversal_hazard"
+    assert finding.detail == "node_modules"
+    assert "dsh's root 'dsh_profiles'" in finding.message
+    assert f"found '{expected_alias}'" in finding.message
+    assert "claude" not in finding.message
+    for alias in forbidden_aliases:
+        assert f"'{alias}'" not in finding.message
+    assert finding.path == expected_path
+
+
+def test_traversal_mixed_alias_clean_first_uses_risky_hit_alias(mock_home: Path) -> None:
+    """A merged entry named for Claude's clean folder must warn with DSH's alias."""
+    home = mock_home.resolve()
+    clean = _traversal_entry(
+        home,
+        agent_id="claude",
+        root_id="claude_personal",
+        relative_path=_CLEAN_CLAUDE_MIXED,
+        name="personal",
+    )
+    risky = _traversal_entry(
+        home,
+        agent_id="dsh",
+        root_id="dsh_profiles",
+        relative_path=_RISKY_DSH_MIXED,
+        name="bundled",
+    )
+    merged = _merge_entries([clean, risky])
+
+    assert len(merged) == 1
+    assert merged[0].name == "personal"
+    _assert_mixed_alias_warning(
+        _traversal_findings(_traversal_report(home, merged)),
+        expected_alias="bundled",
+        expected_path="~/.dsh/profiles/node_modules/pkg/skills/bundled",
+        forbidden_aliases=("personal",),
+    )
+
+
+def test_traversal_mixed_alias_risky_first_uses_risky_hit_alias(mock_home: Path) -> None:
+    """Reversing merged order keeps DSH's own alias on the warning."""
+    home = mock_home.resolve()
+    clean = _traversal_entry(
+        home,
+        agent_id="claude",
+        root_id="claude_personal",
+        relative_path=_CLEAN_CLAUDE_MIXED,
+        name="personal",
+    )
+    risky = _traversal_entry(
+        home,
+        agent_id="dsh",
+        root_id="dsh_profiles",
+        relative_path=_RISKY_DSH_MIXED,
+        name="bundled",
+    )
+    merged = _merge_entries([risky, clean])
+
+    assert len(merged) == 1
+    assert merged[0].name == "bundled"
+    _assert_mixed_alias_warning(
+        _traversal_findings(_traversal_report(home, merged)),
+        expected_alias="bundled",
+        expected_path="~/.dsh/profiles/node_modules/pkg/skills/bundled",
+        forbidden_aliases=("personal",),
+    )
+
+
+def test_traversal_mixed_file_alias_clean_first_uses_risky_stem(mock_home: Path) -> None:
+    """A standalone file hit is named by its stem, not by Claude's merged name."""
+    home = mock_home.resolve()
+    clean = _traversal_entry(
+        home,
+        agent_id="claude",
+        root_id="claude_personal",
+        relative_path=".claude/skills/personal.md",
+        name="personal",
+        is_file=True,
+    )
+    risky = _traversal_entry(
+        home,
+        agent_id="dsh",
+        root_id="dsh_profiles",
+        relative_path=".dsh/profiles/node_modules/pkg/skills/bundled.md",
+        name="bundled",
+        is_file=True,
+    )
+    merged = _merge_entries([clean, risky])
+
+    assert len(merged) == 1
+    assert merged[0].name == "personal"
+    _assert_mixed_alias_warning(
+        _traversal_findings(_traversal_report(home, merged)),
+        expected_alias="bundled",
+        expected_path="~/.dsh/profiles/node_modules/pkg/skills/bundled.md",
+        forbidden_aliases=("personal", "bundled.md"),
+    )
+
+
+def test_traversal_mixed_file_alias_risky_first_uses_risky_stem(mock_home: Path) -> None:
+    """Reversing merged order keeps the risky file hit's stem on the warning."""
+    home = mock_home.resolve()
+    clean = _traversal_entry(
+        home,
+        agent_id="claude",
+        root_id="claude_personal",
+        relative_path=".claude/skills/personal.md",
+        name="personal",
+        is_file=True,
+    )
+    risky = _traversal_entry(
+        home,
+        agent_id="dsh",
+        root_id="dsh_profiles",
+        relative_path=".dsh/profiles/node_modules/pkg/skills/bundled.md",
+        name="bundled",
+        is_file=True,
+    )
+    merged = _merge_entries([risky, clean])
+
+    assert len(merged) == 1
+    assert merged[0].name == "bundled"
+    _assert_mixed_alias_warning(
+        _traversal_findings(_traversal_report(home, merged)),
+        expected_alias="bundled",
+        expected_path="~/.dsh/profiles/node_modules/pkg/skills/bundled.md",
+        forbidden_aliases=("personal", "bundled.md"),
+    )
+
+
+def test_traversal_md_named_directory_alias_keeps_directory_name(mock_home: Path) -> None:
+    """A directory named ``.md`` keeps its full directory name, not a file stem."""
+    home = mock_home.resolve()
+    clean = _traversal_entry(
+        home,
+        agent_id="claude",
+        root_id="claude_personal",
+        relative_path=".claude/skills/personal.md",
+        name="personal.md",
+        is_file=False,
+    )
+    risky = _traversal_entry(
+        home,
+        agent_id="dsh",
+        root_id="dsh_profiles",
+        relative_path=".dsh/profiles/node_modules/pkg/skills/bundled.md",
+        name="bundled.md",
+        is_file=False,
+    )
+    merged = _merge_entries([clean, risky])
+
+    assert len(merged) == 1
+    _assert_mixed_alias_warning(
+        _traversal_findings(_traversal_report(home, merged)),
+        expected_alias="bundled.md",
+        expected_path="~/.dsh/profiles/node_modules/pkg/skills/bundled.md",
+        forbidden_aliases=("personal.md", "bundled"),
+    )
 
 
 # --- Symlink farm and lockfile ----------------------------------------------
