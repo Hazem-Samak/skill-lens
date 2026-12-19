@@ -924,6 +924,114 @@ def test_loose_markdown_bom_and_linebreaks_match_live_qualification(
     assert entry.parse.description == "ok"
 
 
+@pytest.mark.parametrize(
+    ("frontmatter", "expected"),
+    [
+        (
+            "defaults: &defaults\n  description: from base\n<<: *defaults\n",
+            True,
+        ),
+        ("description: ok\nother: *missing\n", False),
+        ("description: ok\nother: !foo text\n", False),
+        ("base: &b ok\ndescription: *b\n", True),
+        ("base: &b description\n*b: ok\n", True),
+        ("a: &x ok\nb: &x nope\ndescription: *x\n", False),
+        ("description: true\n", False),
+        ("description: 42\n", True),
+    ],
+    ids=[
+        "merge-key",
+        "invalid-alias",
+        "unknown-tag",
+        "alias-value",
+        "alias-key",
+        "duplicate-anchor",
+        "boolean-description",
+        "numeric-description",
+    ],
+)
+def test_loose_markdown_yaml_semantics_match_live_qualification(
+    mock_home: Path, frontmatter: str, expected: bool
+) -> None:
+    from skill_lens.core.discovery import discover
+
+    home = mock_home.resolve()
+    document = home / ".pi" / "agent" / "skills" / "README.md"
+    document.parent.mkdir(parents=True)
+    document.write_text(f"---\n{frontmatter}---\n# Body\n", encoding="utf-8")
+    live = discover(home=home, cwd=home)
+    live_present = any(entry.name == "README" for entry in live.entries)
+    assert live_present is expected
+    snapshot = capture_session(
+        generation=1,
+        home=home,
+        cwd=home,
+        max_snapshot_bytes=1024,
+    )
+    captured = [entry for entry in snapshot.index.entries if entry.name == "README"]
+    if expected:
+        assert len(captured) == 1
+        assert captured[0].parse is not None
+        assert captured[0].parse.description is not None
+    else:
+        assert captured == []
+        assert snapshot.files == {}
+
+
+def test_loose_markdown_merge_key_qualifies_before_tiny_limit_refusal(
+    mock_home: Path,
+) -> None:
+    home = mock_home.resolve()
+    document = home / ".pi" / "agent" / "skills" / "README.md"
+    document.parent.mkdir(parents=True)
+    document.write_text(
+        "---\ndefaults: &defaults\n  description: from base\n<<: *defaults\n---\n# Body\n",
+        encoding="utf-8",
+    )
+    payload = document.stat().st_size
+    snapshot = capture_session(
+        generation=1,
+        home=home,
+        cwd=home,
+        max_snapshot_bytes=payload,
+    )
+    entry = next(entry for entry in snapshot.index.entries if entry.name == "README")
+    assert entry.parse is not None
+    assert entry.parse.description == "from base"
+    with pytest.raises(SnapshotTooLarge) as exc_info:
+        capture_session(
+            generation=1,
+            home=home,
+            cwd=home,
+            max_snapshot_bytes=1,
+        )
+    assert exc_info.value.total_bytes == payload
+    assert exc_info.value.limit_bytes == 1
+
+
+def test_loose_markdown_whitespace_only_line_keeps_memory_bounded(
+    mock_home: Path,
+) -> None:
+    import tracemalloc
+
+    from skill_lens.core import discovery as discovery_module
+
+    home = mock_home.resolve()
+    document = home / ".pi" / "agent" / "skills" / "README.md"
+    document.parent.mkdir(parents=True)
+    document.write_bytes(b"---\n" + b" " * (2 * 1024 * 1024) + b"\n---\n")
+    tracemalloc.start()
+    try:
+        qualified = discovery_module._qualified_standalone_prefix_capture(
+            document, discovery_module.MAX_STANDALONE_QUALIFICATION_BYTES
+        )
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert qualified is False
+    assert peak < 1_000_000
+
+
 def test_loose_markdown_malformed_small_header_is_omitted(mock_home: Path) -> None:
     home = mock_home.resolve()
     document = home / ".pi" / "agent" / "skills" / "unclosed.md"

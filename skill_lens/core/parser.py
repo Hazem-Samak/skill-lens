@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 from collections.abc import Callable
 from pathlib import Path
+from typing import Protocol
 
 import yaml
 
@@ -32,6 +33,12 @@ from skill_lens.models.parsing import (
 
 FRONTMATTER_DELIM = "---"
 _SKILL_FILENAMES = ("SKILL.md", "skill.md")
+
+
+class _TextReader(Protocol):
+    """Minimal readable text stream accepted by :func:`yaml.safe_load`."""
+
+    def read(self, size: int | None = -1) -> str: ...
 
 
 class DocumentTooLarge(Exception):
@@ -229,12 +236,15 @@ def _read_document_text(
     return data.decode("utf-8")
 
 
-def frontmatter_has_description(frontmatter_text: str) -> bool:
+def frontmatter_has_description(frontmatter_text: str | _TextReader) -> bool:
     """True when frontmatter is a mapping with a usable ``description``.
 
     Used by bounded standalone qualification to decide from a document prefix,
-    without needing to parse a potentially huge body. The rules match
-    :func:`_parse_skill_text` exactly, including empty/whitespace descriptions.
+    without needing to parse a potentially huge body. It accepts text or a
+    readable text stream so capture can feed a header without retaining it in
+    full. The rules use ``yaml.safe_load`` and match :func:`_parse_skill_text`
+    exactly, including empty/whitespace descriptions, aliases, merge keys and
+    constructor failures such as unknown tags.
     """
     try:
         loaded = yaml.safe_load(frontmatter_text)

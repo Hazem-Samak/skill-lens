@@ -13,12 +13,11 @@ from __future__ import annotations
 
 import codecs
 import os
+from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
-
-import yaml
 
 from skill_lens.core import paths
 from skill_lens.core.cancellation import check_cancelled
@@ -66,8 +65,7 @@ _LINE_BREAK_CHARS = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
 _LINE_BREAK_TRANSLATION = str.maketrans(
     {ord(char): "\n" for char in "\n\v\f\x1c\x1d\x1e\x85\u2028\u2029"}
 )
-_YAML_STR_TAG = "tag:yaml.org,2002:str"
-_YAML_NUMERIC_TAGS = frozenset({"tag:yaml.org,2002:int", "tag:yaml.org,2002:float"})
+_WHITESPACE_RUN_LIMIT = 1024
 
 
 class _QualificationRejected(Exception):
@@ -82,7 +80,8 @@ class _FrontmatterCaptureStream:
     only after its complete line (including at EOF) is exactly ``---`` around
     surrounding whitespace. An unfinished line ending in three dashes is never a
     closing fence. Bytes after the fence are decoded only to validate UTF-8,
-    and long incidental lines are passed through in chunks rather than kept.
+    and long incidental lines are passed through in bounded chunks rather than
+    kept.
     """
 
     def __init__(self, handle: Any, cancelled: Callable[[], bool] | None = None) -> None:
@@ -98,23 +97,52 @@ class _FrontmatterCaptureStream:
         self._first_dashes = 0
         self._first_only_ws = True
         self._line_mode = "lead"
-        self._candidate: list[str] = []
-        self._out: list[str] = []
+        self._dash_buffer = ""
+        self._leading_runs: list[tuple[str, int]] = []
+        self._trailing_runs: list[tuple[str, int]] = []
+        self._leading_streamed = False
+        self._trailing_collapsed = False
+        self._out: deque[str | tuple[str, int]] = deque()
 
     def read(self, size: int | None = -1) -> str:
         check_cancelled(self._cancelled)
-        while not self._out and not self._closed and not self._eof:
-            self._pull_chunk()
-        if not self._out:
-            if self._closed and not self._body_checked:
-                self._drain_body()
+        remaining = None if size is None or size < 0 else size
+        if remaining == 0:
             return ""
-        data = "".join(self._out)
-        self._out.clear()
-        if size is None or size < 0 or len(data) <= size:
-            return data
-        self._out.append(data[size:])
-        return data[:size]
+        parts: list[str] = []
+        while True:
+            while self._out and (remaining is None or remaining > 0):
+                item = self._out.popleft()
+                if isinstance(item, str):
+                    if remaining is None or len(item) <= remaining:
+                        parts.append(item)
+                        if remaining is not None:
+                            remaining -= len(item)
+                    else:
+                        parts.append(item[:remaining])
+                        self._out.appendleft(item[remaining:])
+                        remaining = 0
+                else:
+                    char, count = item
+                    take = count if remaining is None else min(count, remaining)
+                    parts.append(char * take)
+                    if remaining is not None:
+                        remaining -= take
+                    if take < count:
+                        self._out.appendleft((char, count - take))
+            if remaining is not None:
+                if remaining == 0:
+                    break
+            elif parts:
+                break
+            if self._closed:
+                if not self._body_checked:
+                    self._drain_body()
+                break
+            if self._eof:
+                break
+            self._pull_chunk()
+        return "".join(parts)
 
     def finish(self) -> None:
         if not self._closed:
@@ -187,72 +215,182 @@ class _FrontmatterCaptureStream:
                         raise _QualificationRejected
                     index += 1
             elif self._stage == "header":
-                if self._line_mode == "content":
-                    newline = text.find("\n", index)
-                    if newline == -1:
-                        self._out.append(text[index:])
-                        return
-                    self._out.append(text[index:newline])
-                    self._finish_line()
-                    index = newline + 1
-                    continue
-                char = text[index]
-                if char == "\n":
-                    self._finish_line()
-                else:
-                    self._consume_line_char(char)
-                index += 1
+                index = self._feed_header(text, index)
             else:
                 return
 
-    def _consume_line_char(self, char: str) -> None:
-        mode = self._line_mode
-        if mode == "lead" and char.isspace():
-            self._candidate.append(char)
+    def _emit_text(self, chunk: str) -> None:
+        if chunk:
+            self._out.append(chunk)
+
+    def _buffer_leading_whitespace(self, chunk: str) -> None:
+        if self._leading_streamed:
+            self._emit_text(chunk)
             return
-        if mode == "lead" and char == "-":
-            self._candidate.append(char)
-            self._line_mode = "d1"
+        first = chunk[0]
+        if chunk.count(first) == len(chunk):
+            if len(self._leading_runs) >= _WHITESPACE_RUN_LIMIT:
+                # Pathological alternating whitespace: stream it now instead
+                # of growing a run table or delaying the line indefinitely.
+                self._emit_runs(self._leading_runs)
+                self._emit_text(chunk)
+                self._leading_streamed = True
+                return
+            self._append_run(self._leading_runs, first, len(chunk))
             return
-        if mode == "d1" and char == "-":
-            self._candidate.append(char)
-            self._line_mode = "d2"
+        index = 0
+        length = len(chunk)
+        while index < length:
+            char = chunk[index]
+            end = index + 1
+            while end < length and chunk[end] == char:
+                end += 1
+            if len(self._leading_runs) >= _WHITESPACE_RUN_LIMIT:
+                self._emit_runs(self._leading_runs)
+                self._emit_text(chunk[index:])
+                self._leading_streamed = True
+                return
+            self._append_run(self._leading_runs, char, end - index)
+            index = end
+
+    def _buffer_whitespace(self, runs: list[tuple[str, int]], chunk: str) -> None:
+        """Keep whitespace as compact runs instead of one list item per char."""
+        if not chunk or self._trailing_collapsed:
             return
-        if mode == "d2" and char == "-":
-            self._candidate.append(char)
-            self._line_mode = "d3"
+        first = chunk[0]
+        if chunk.count(first) == len(chunk):
+            if len(runs) >= _WHITESPACE_RUN_LIMIT:
+                self._collapse_trailing_runs(runs)
+                return
+            self._append_run(runs, first, len(chunk))
             return
-        if mode == "d3" and char.isspace():
-            self._candidate.append(char)
-            self._line_mode = "after3"
-            return
-        if mode == "after3" and char.isspace():
-            self._candidate.append(char)
-            return
-        self._out.append("".join(self._candidate))
-        self._candidate.clear()
-        self._out.append(char)
+        index = 0
+        length = len(chunk)
+        while index < length:
+            char = chunk[index]
+            end = index + 1
+            while end < length and chunk[end] == char:
+                end += 1
+            if len(runs) >= _WHITESPACE_RUN_LIMIT:
+                # Trailing fence whitespace is either discarded with the fence
+                # or a separator before more content; one space preserves both.
+                self._collapse_trailing_runs(runs)
+                return
+            self._append_run(runs, char, end - index)
+            index = end
+
+    def _collapse_trailing_runs(self, runs: list[tuple[str, int]]) -> None:
+        runs.clear()
+        runs.append((" ", 1))
+        self._trailing_collapsed = True
+
+    @staticmethod
+    def _append_run(runs: list[tuple[str, int]], char: str, count: int) -> None:
+        if runs and runs[-1][0] == char:
+            _, previous = runs[-1]
+            runs[-1] = (char, previous + count)
+        else:
+            runs.append((char, count))
+
+    def _emit_runs(self, runs: list[tuple[str, int]]) -> None:
+        if runs:
+            self._out.extend(runs)
+            runs.clear()
+
+    def _promote_to_content(self) -> None:
+        self._emit_runs(self._leading_runs)
+        if self._dash_buffer:
+            self._emit_text(self._dash_buffer)
+            self._dash_buffer = ""
+        self._emit_runs(self._trailing_runs)
+        self._leading_streamed = False
+        self._trailing_collapsed = False
         self._line_mode = "content"
+
+    def _feed_header(self, text: str, index: int) -> int:
+        length = len(text)
+        while index < length:
+            if self._line_mode == "content":
+                newline = text.find("\n", index)
+                if newline == -1:
+                    self._emit_text(text[index:])
+                    return length
+                self._emit_text(text[index:newline])
+                self._finish_line()
+                return newline + 1
+            char = text[index]
+            if char == "\n":
+                self._finish_line()
+                return index + 1
+            mode = self._line_mode
+            if char.isspace():
+                end = index + 1
+                while end < length and text[end] != "\n" and text[end].isspace():
+                    end += 1
+                chunk = text[index:end]
+                if mode == "lead":
+                    self._buffer_leading_whitespace(chunk)
+                elif mode in ("d3", "after3"):
+                    self._buffer_whitespace(self._trailing_runs, chunk)
+                    if mode == "d3":
+                        self._line_mode = "after3"
+                else:
+                    self._promote_to_content()
+                    self._emit_text(chunk)
+                index = end
+                continue
+            if char == "-" and mode == "lead":
+                self._dash_buffer = "-"
+                self._line_mode = "d1"
+                index += 1
+                continue
+            if char == "-" and mode == "d1":
+                self._dash_buffer = "--"
+                self._line_mode = "d2"
+                index += 1
+                continue
+            if char == "-" and mode == "d2":
+                self._dash_buffer = "---"
+                self._line_mode = "d3"
+                index += 1
+                continue
+            self._promote_to_content()
+            self._emit_text(char)
+            index += 1
+        return index
 
     def _finish_line(self, *, at_eof: bool = False) -> None:
         mode = self._line_mode
         if mode in ("d3", "after3"):
-            self._candidate.clear()
+            self._leading_runs.clear()
+            self._dash_buffer = ""
+            self._trailing_runs.clear()
+            self._leading_streamed = False
+            self._trailing_collapsed = False
             self._closed = True
             self._stage = "closed"
             return
-        self._out.append("".join(self._candidate))
-        self._candidate.clear()
+        if mode == "lead":
+            # A whitespace-only line is blank to YAML. Drop the spaces so a
+            # multi-megabyte indentation run is never scanned token by token.
+            self._leading_runs.clear()
+            self._leading_streamed = False
+        else:
+            self._emit_runs(self._leading_runs)
+            if self._dash_buffer:
+                self._emit_text(self._dash_buffer)
+                self._dash_buffer = ""
+            self._emit_runs(self._trailing_runs)
+            self._leading_streamed = False
+            self._trailing_collapsed = False
         if not at_eof:
-            self._out.append("\n")
+            self._emit_text("\n")
         self._line_mode = "lead"
 
     def _finish_eof(self) -> None:
         if self._closed:
             return
         if self._stage != "header":
-            raise _QualificationRejected
-        if self._line_mode == "lead" and not self._candidate:
             raise _QualificationRejected
         self._finish_line(at_eof=True)
         if not self._closed:
@@ -271,120 +409,6 @@ class _FrontmatterCaptureStream:
         except UnicodeDecodeError as err:
             raise _QualificationRejected from err
         self._body_checked = True
-
-
-def _yaml_scalar_tag(resolver: Any, event: Any) -> str:
-    if event.tag is not None:
-        return str(event.tag)
-    return str(resolver.resolve(yaml.nodes.ScalarNode, event.value, event.implicit))
-
-
-def _yaml_scalar_description_allowed(resolver: Any, event: Any) -> bool:
-    tag = _yaml_scalar_tag(resolver, event)
-    if tag == _YAML_STR_TAG:
-        return bool(str(event.value).strip())
-    return tag in _YAML_NUMERIC_TAGS
-
-
-def _frontmatter_stream_has_description(
-    stream: _FrontmatterCaptureStream,
-    cancelled: Callable[[], bool] | None,
-) -> bool:
-    """Qualify streamed frontmatter with the same description rules as parsing."""
-    resolver = yaml.resolver.Resolver()
-    anchors: dict[str, bool] = {}
-    stack: list[str] = []
-    documents = 0
-    expect_key = True
-    pending_is_desc = False
-    complex_key_pending = False
-    description_ok = False
-    saw_root = False
-    try:
-        events = yaml.parse(stream, Loader=yaml.SafeLoader)
-        for event in events:
-            check_cancelled(cancelled)
-            if isinstance(event, (yaml.StreamStartEvent, yaml.StreamEndEvent)):
-                continue
-            if isinstance(event, yaml.DocumentStartEvent):
-                documents += 1
-                if documents > 1:
-                    return False
-                stack.clear()
-                expect_key = True
-                pending_is_desc = False
-                complex_key_pending = False
-                saw_root = False
-                continue
-            if isinstance(event, yaml.DocumentEndEvent):
-                continue
-            if isinstance(event, yaml.ScalarEvent):
-                scalar_ok = _yaml_scalar_description_allowed(resolver, event)
-                if isinstance(event.anchor, str):
-                    anchors[event.anchor] = scalar_ok
-                if len(stack) != 1:
-                    continue
-                if expect_key:
-                    pending_is_desc = (
-                        _yaml_scalar_tag(resolver, event) == _YAML_STR_TAG
-                        and event.value == "description"
-                    )
-                    expect_key = False
-                else:
-                    if pending_is_desc:
-                        description_ok = scalar_ok
-                    pending_is_desc = False
-                    expect_key = True
-                continue
-            if isinstance(event, yaml.AliasEvent):
-                if len(stack) == 1:
-                    if expect_key:
-                        pending_is_desc = False
-                        expect_key = False
-                    else:
-                        if pending_is_desc:
-                            description_ok = anchors.get(str(event.anchor), False)
-                        pending_is_desc = False
-                        expect_key = True
-                continue
-            if isinstance(event, (yaml.MappingStartEvent, yaml.SequenceStartEvent)):
-                if not saw_root:
-                    if not isinstance(event, yaml.MappingStartEvent):
-                        return False
-                    saw_root = True
-                    stack.append("root")
-                    continue
-                if not stack:
-                    return False
-                if len(stack) == 1:
-                    if expect_key:
-                        complex_key_pending = True
-                    elif pending_is_desc:
-                        description_ok = False
-                stack.append("nested")
-                continue
-            if isinstance(event, (yaml.MappingEndEvent, yaml.SequenceEndEvent)):
-                if not stack:
-                    continue
-                popped = stack.pop()
-                if popped == "root":
-                    continue
-                if len(stack) == 1:
-                    if complex_key_pending:
-                        expect_key = False
-                        pending_is_desc = False
-                        complex_key_pending = False
-                    else:
-                        expect_key = True
-                        pending_is_desc = False
-                continue
-    except (yaml.YAMLError, _QualificationRejected):
-        return False
-    try:
-        stream.finish()
-    except _QualificationRejected:
-        return False
-    return saw_root and bool(stack == []) and description_ok
 
 
 def _complete_lines_text(text: str) -> str:
@@ -838,7 +862,10 @@ def _qualified_standalone_prefix_capture(
     try:
         with path.open("rb") as handle:
             stream = _FrontmatterCaptureStream(handle, cancelled)
-            return _frontmatter_stream_has_description(stream, cancelled)
+            if not frontmatter_has_description(stream):
+                return False
+            stream.finish()
+            return True
     except (OSError, _QualificationRejected):
         return False
 
