@@ -6,7 +6,7 @@ Specification reference: FULL_SCREEN_TUI.md §21.2.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, cast
@@ -72,6 +72,13 @@ class FrozenDiscoveryIndex:
             entries_by_key.setdefault(canonical_key(entry), entry)
         object.__setattr__(self, "_entries_by_key", MappingProxyType(entries_by_key))
 
+    def __setstate__(self, state: object) -> None:
+        """Restore public fields and rebuild derived caches after copy or unpickle."""
+        values = cast(list[object] | tuple[object, ...], state)
+        for public_field, value in zip(fields(self), values, strict=True):
+            object.__setattr__(self, public_field.name, value)
+        self.__post_init__()
+
     @property
     def candidate_lookup(self) -> CandidateLookup:
         """Immutable ordered resolution buckets for the frozen entries."""
@@ -111,6 +118,13 @@ class SessionSnapshot:
     def __post_init__(self) -> None:
         registry_by_id = {agent.id: agent for agent in self.registry}
         object.__setattr__(self, "_registry_by_id", MappingProxyType(registry_by_id))
+
+    def __setstate__(self, state: object) -> None:
+        """Restore public fields and rebuild derived caches after copy or unpickle."""
+        values = cast(list[object] | tuple[object, ...], state)
+        for public_field, value in zip(fields(self), values, strict=True):
+            object.__setattr__(self, public_field.name, value)
+        self.__post_init__()
 
     @property
     def registry_by_id(self) -> Mapping[str, AgentDefinition]:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+import pickle
 from collections.abc import Iterator
 from dataclasses import FrozenInstanceError, asdict, fields, replace
 from pathlib import Path
@@ -675,6 +677,73 @@ def test_frozen_models_serialize_only_original_fields(mock_home: Path) -> None:
     assert set(rebuilt_snapshot.registry_by_id) == {"codex"}
     with pytest.raises(FrozenInstanceError):
         snapshot._registry_by_id = MappingProxyType({})  # type: ignore[misc]
+
+
+def test_frozen_models_rebuild_derived_caches_after_copy_and_unpickle(
+    mock_home: Path,
+) -> None:
+    _rich_scenario(mock_home)
+    home = mock_home.resolve()
+    registry = load_registry()
+    live = discover(home, home, registry)
+    frozen = FrozenDiscoveryIndex(
+        home=str(home),
+        cwd=str(home),
+        entries=tuple(live.entries),
+        unreadable_roots=tuple(live.unreadable_roots),
+    )
+    first_key = canonical_key(frozen.entries[0])
+    expected_slots = frozen.candidate_lookup.slots_for("folder-key")
+    assert expected_slots
+    assert frozen.entries_by_key[first_key] is frozen.entries[0]
+
+    restored_indexes = (
+        copy.copy(frozen),
+        copy.deepcopy(frozen),
+        pickle.loads(pickle.dumps(frozen)),
+    )
+    for restored in restored_indexes:
+        assert restored == frozen
+        assert asdict(restored) == asdict(frozen)
+        assert restored.entries_by_key == frozen.entries_by_key
+        assert restored.entries_by_key is restored.entries_by_key
+        assert restored.candidate_lookup.buckets == frozen.candidate_lookup.buckets
+        assert restored.candidate_lookup.slots_for("folder-key") == expected_slots
+        assert (
+            resolve_skill(
+                "folder-key",
+                "claude",
+                home,
+                home,
+                index=restored,
+                registry=registry,
+                disabled_overrides=frozenset(),
+            ).found
+            is True
+        )
+        with pytest.raises(FrozenInstanceError):
+            restored._entries_by_key = MappingProxyType({})  # type: ignore[misc]
+
+    snapshot = replace(
+        _minimal_snapshot(frozen, tuple(registry.values()), home),
+        resolved_controls={},
+    )
+    restored_snapshots = (
+        copy.copy(snapshot),
+        copy.deepcopy(snapshot),
+        pickle.loads(pickle.dumps(snapshot)),
+    )
+    assert restored_snapshots[0].index is snapshot.index
+    for restored_snapshot in restored_snapshots:
+        assert restored_snapshot == snapshot
+        assert restored_snapshot.registry_by_id == snapshot.registry_by_id
+        assert restored_snapshot.registry_by_id is restored_snapshot.registry_by_id
+        assert set(restored_snapshot.registry_by_id) == set(registry)
+        assert restored_snapshot.index == frozen
+        assert restored_snapshot.index.entries_by_key == frozen.entries_by_key
+        assert restored_snapshot.index.candidate_lookup.slots_for("folder-key") == expected_slots
+        with pytest.raises(FrozenInstanceError):
+            restored_snapshot._registry_by_id = MappingProxyType({})  # type: ignore[misc]
 
 
 def test_frozen_index_construction_has_no_filesystem_reads(
