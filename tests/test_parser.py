@@ -6,14 +6,19 @@ from pathlib import Path
 
 import pytest
 
+from skill_lens.core.discovery import discover
+from skill_lens.core.lookup import build_candidate_lookup
 from skill_lens.core.parser import (
     canonicalize,
     find_skill_document,
     parse_skill,
+    parse_skill_bytes,
     parse_skill_document,
     split_frontmatter,
 )
-from skill_lens.models.enums import ParseStatus
+from skill_lens.core.resolver import resolve_skill
+from skill_lens.core.snapshot_models import FrozenDiscoveryIndex
+from skill_lens.models.enums import HeadlineState, ParseStatus
 from skill_lens.models.parsing import (
     ERR_DANGLING_SYMLINK,
     ERR_MALFORMED_YAML,
@@ -23,6 +28,7 @@ from skill_lens.models.parsing import (
     ERR_UNDECODABLE_TEXT,
     CanonicalStatus,
 )
+from skill_lens.registry.loader import load_registry
 from tests.fixtures.builders import make_skill, symlink, write_skill
 from tests.fixtures.oshelpers import deny_read, make_link, restore_read, running_as_root
 
@@ -225,3 +231,194 @@ def test_canonicalize_self_cycle(tmp_path: Path) -> None:
     make_link(link, link)
     result = canonicalize(link)
     assert result.status is CanonicalStatus.CYCLE
+
+
+# --- frontmatter name conversion -------------------------------------------
+
+
+def _toggle_source(
+    name_line: str, description_line: str = "description: Toggle the switch.\n"
+) -> str:
+    return f"---\n{name_line}\n{description_line}---\n# Toggle\n\nKeep this body.\n"
+
+
+@pytest.mark.parametrize(
+    ("raw_name", "expected_header"),
+    [
+        ("true", True),
+        ("false", False),
+        ("on", True),
+        ("off", False),
+        ("yes", True),
+        ("no", False),
+    ],
+)
+def test_unquoted_boolean_name_is_unset_in_document_and_captured_bytes(
+    mock_home: Path, raw_name: str, expected_header: bool
+) -> None:
+    source = _toggle_source(f"name: {raw_name}")
+    document_path = write_skill(mock_home / "toggle", source)
+    results = (
+        parse_skill_document(document_path),
+        parse_skill_bytes(source.encode("utf-8"), source_path=str(document_path)),
+    )
+    for result in results:
+        assert result.frontmatter_name is None
+        assert isinstance(result.frontmatter["name"], bool)
+        assert result.frontmatter["name"] is expected_header
+        assert result.directory_name == "toggle"
+        assert result.description == "Toggle the switch."
+        assert result.body == "# Toggle\n\nKeep this body.\n"
+        assert result.status is ParseStatus.VALID
+        assert result.errors == ()
+
+
+@pytest.mark.parametrize(
+    "description_line",
+    ["", "description: true\n", "description: false\n"],
+)
+def test_boolean_name_with_missing_or_boolean_description_keeps_error(
+    mock_home: Path, description_line: str
+) -> None:
+    source = _toggle_source("name: on", description_line)
+    document_path = write_skill(mock_home / "toggle", source)
+    results = (
+        parse_skill_document(document_path),
+        parse_skill_bytes(source.encode("utf-8"), source_path=str(document_path)),
+    )
+    for result in results:
+        assert result.frontmatter_name is None
+        assert result.frontmatter["name"] is True
+        assert result.directory_name == "toggle"
+        assert result.description is None
+        assert result.body == "# Toggle\n\nKeep this body.\n"
+        assert result.status is ParseStatus.MISSING_DESCRIPTION
+        assert ERR_MISSING_DESCRIPTION in result.errors
+
+
+def test_string_name_with_missing_description_keeps_name_and_error(mock_home: Path) -> None:
+    source = _toggle_source("name: toggle", "")
+    document_path = write_skill(mock_home / "toggle", source)
+    results = (
+        parse_skill_document(document_path),
+        parse_skill_bytes(source.encode("utf-8"), source_path=str(document_path)),
+    )
+    for result in results:
+        assert result.frontmatter_name == "toggle"
+        assert result.directory_name == "toggle"
+        assert result.description is None
+        assert result.body == "# Toggle\n\nKeep this body.\n"
+        assert result.status is ParseStatus.MISSING_DESCRIPTION
+        assert ERR_MISSING_DESCRIPTION in result.errors
+
+
+@pytest.mark.parametrize(
+    ("name_line", "expected_name"),
+    [
+        ('name: "on"', "on"),
+        ('name: "true"', "true"),
+        ('name: "False"', "False"),
+        ('name: "  deploy  "', "deploy"),
+        ('name: "   "', None),
+        ("name:", None),
+        ("name: 0", "0"),
+        ("name: -7", "-7"),
+        ("name: 3.5", "3.5"),
+        ("name: null", None),
+        ("name: ~", None),
+        ("name: [on, off]", None),
+        ("name: {on: true}", None),
+    ],
+)
+def test_name_conversion_controls(
+    mock_home: Path, name_line: str, expected_name: str | None
+) -> None:
+    source = _toggle_source(name_line, "description: Control description.\n")
+    document_path = write_skill(mock_home / "toggle", source)
+    results = (
+        parse_skill_document(document_path),
+        parse_skill_bytes(source.encode("utf-8"), source_path=str(document_path)),
+    )
+    for result in results:
+        assert result.frontmatter_name == expected_name
+        assert result.directory_name == "toggle"
+        assert result.description == "Control description."
+        assert result.status is ParseStatus.VALID
+        assert result.errors == ()
+
+
+def test_codex_boolean_name_falls_back_to_alias_in_live_and_indexed_resolution(
+    mock_home: Path,
+) -> None:
+    home = mock_home.resolve()
+    make_skill(home / ".codex" / "skills" / "toggle", "on", "Toggle the switch.")
+    registry = {"codex": load_registry()["codex"]}
+    index = discover(home, home, registry)
+
+    assert len(index.entries) == 1
+    entry = index.entries[0]
+    assert entry.name == "toggle"
+    assert entry.parse is not None
+    assert entry.parse.frontmatter_name is None
+    assert entry.parse.directory_name == "toggle"
+
+    frozen = FrozenDiscoveryIndex(
+        home=str(home),
+        cwd=str(home),
+        entries=tuple(index.entries),
+        unreadable_roots=tuple(index.unreadable_roots),
+    )
+    lookup = build_candidate_lookup(index.entries)
+    found_reports = {
+        "live": resolve_skill("toggle", "codex", home, home, index=index, registry=registry),
+        "shared_lookup": resolve_skill(
+            "toggle",
+            "codex",
+            home,
+            home,
+            index=index,
+            registry=registry,
+            candidate_lookup=lookup,
+        ),
+        "frozen": resolve_skill(
+            "toggle",
+            "codex",
+            home,
+            home,
+            index=frozen,
+            registry=registry,
+            disabled_overrides=frozenset(),
+        ),
+    }
+    for mode, report in found_reports.items():
+        assert report.found is True, mode
+        assert report.headline is HeadlineState.ACTIVE, mode
+        assert len(report.candidates) == 1, mode
+        installation = report.candidates[0].installation
+        assert installation.name == "toggle", mode
+        assert installation.frontmatter_name is None, mode
+
+    accidental_reports = {
+        "live": resolve_skill("True", "codex", home, home, index=index, registry=registry),
+        "shared_lookup": resolve_skill(
+            "True",
+            "codex",
+            home,
+            home,
+            index=index,
+            registry=registry,
+            candidate_lookup=lookup,
+        ),
+        "frozen": resolve_skill(
+            "True",
+            "codex",
+            home,
+            home,
+            index=frozen,
+            registry=registry,
+            disabled_overrides=frozenset(),
+        ),
+    }
+    for mode, report in accidental_reports.items():
+        assert report.found is False, mode
+        assert report.candidates == (), mode

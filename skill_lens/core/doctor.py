@@ -20,6 +20,7 @@ from skill_lens.core import paths
 from skill_lens.core.config import is_loadable_for_agent
 from skill_lens.core.discovery import DiscoveredEntry, DiscoveryIndex, discover
 from skill_lens.core.health import classify_entry_health
+from skill_lens.core.lookup import entrypoint_alias
 from skill_lens.core.oscompat import is_link, unreadable_cause
 from skill_lens.core.system import (
     ERR_MISSING_FILE,
@@ -413,7 +414,9 @@ def _traversal_findings(index: DiscoveryIndex) -> list[DoctorFinding]:
 
     Observed live: a recursive plugin/profile root descended into
     ``node_modules`` and surfaced third-party skills nobody installed on
-    purpose. One finding per agent that saw such an entrypoint.
+    purpose. One finding per affected agent/root pair, shown against the
+    risky entrypoint path that root actually used -- a clean path merged
+    onto the same entry never hides or borrows the warning.
 
     Scope note: discovery only descends into directories named ``skills``
     (spec section 5 forbids unbounded crawls), so a ``SKILL.md`` inside
@@ -424,9 +427,9 @@ def _traversal_findings(index: DiscoveryIndex) -> list[DoctorFinding]:
     findings: list[DoctorFinding] = []
     seen: set[tuple[str, str]] = set()
     for entry in index.entries:
-        if _TRAVERSAL_MARKER not in Path(entry.entrypoint_path).parts:
-            continue
         for hit in entry.hits:
+            if _TRAVERSAL_MARKER not in Path(hit.entrypoint_path).parts:
+                continue
             key = (hit.agent_id, hit.root_id)
             if key in seen:
                 continue
@@ -437,12 +440,13 @@ def _traversal_findings(index: DiscoveryIndex) -> list[DoctorFinding]:
                     severity=Severity.WARNING,
                     message=(
                         f"{hit.agent_id}'s root '{hit.root_id}' recursed through a "
-                        f"'{_TRAVERSAL_MARKER}' tree and found '{entry.name}' -- "
+                        f"'{_TRAVERSAL_MARKER}' tree and found "
+                        f"'{entrypoint_alias(hit.entrypoint_path, hit.is_file)}' -- "
                         "third-party skill files may load unintentionally."
                     ),
                     rule_id="doctor_traversal_hazard",
                     evidence=Evidence.EMPIRICAL,
-                    path=paths.display(entry.entrypoint_path),
+                    path=paths.display(hit.entrypoint_path),
                     detail=_TRAVERSAL_MARKER,
                 )
             )

@@ -15,12 +15,24 @@ from pathlib import Path
 
 import skill_lens.core.doctor as doctor_module
 from skill_lens.core.cancellation import CaptureCancelled
+from skill_lens.core.discovery import (
+    DiscoveredEntry,
+    DiscoveryIndex,
+    RootHit,
+    _merge_entries,
+)
 from skill_lens.core.doctor import CODEX_CONTEXT_BUDGET_CHARS, build_doctor_report
 from skill_lens.core.system import ERR_NOT_JSON, live_discovery, read_json_guarded
 from skill_lens.models import dumps
 from skill_lens.models.doctor import DoctorFinding, DoctorReport
-from skill_lens.models.enums import Evidence, Severity
-from skill_lens.models.parsing import ERR_DANGLING_SYMLINK, ERR_SYMLINK_CYCLE
+from skill_lens.models.enums import Evidence, ParseStatus, Scope, Severity
+from skill_lens.models.parsing import (
+    ERR_DANGLING_SYMLINK,
+    ERR_SYMLINK_CYCLE,
+    CanonicalResult,
+    CanonicalStatus,
+    ParseResult,
+)
 from tests.fixtures.builders import make_skill, symlink, write_text
 from tests.fixtures.oshelpers import deny_read, restore_read
 from tests.fixtures.scenarios import build_scenario, teardown_scenario
@@ -242,6 +254,378 @@ def test_no_traversal_warning_without_node_modules(mock_home: Path) -> None:
     make_skill(home / ".dsh" / "profiles" / "me" / "skills" / "own", "own", "Mine.")
     report = build_doctor_report(home, home)
     assert "traversal_hazard" not in _codes(report)
+
+
+_CLEAN_CLAUDE = ".claude/skills/shared"
+_RISKY_DSH = ".dsh/profiles/node_modules/pkg/skills/shared"
+_SHARED_TARGET = ".agents/skills/shared"
+_CLEAN_CLAUDE_MIXED = ".claude/skills/personal"
+_RISKY_DSH_MIXED = ".dsh/profiles/node_modules/pkg/skills/bundled"
+
+
+def _traversal_entry(
+    home: Path,
+    *,
+    agent_id: str,
+    root_id: str,
+    relative_path: str,
+    target: str = _SHARED_TARGET,
+    name: str = "shared",
+    is_file: bool = False,
+) -> DiscoveredEntry:
+    """One synthetic single-hit entry whose canonical target is shared."""
+    entrypoint = home / relative_path
+    hit = RootHit(
+        agent_id=agent_id,
+        root_id=root_id,
+        rank=100,
+        rule_id=f"{agent_id}_{root_id}",
+        evidence="documented",
+        scope=Scope.USER,
+        entrypoint_path=str(entrypoint),
+        is_file=is_file,
+    )
+    return DiscoveredEntry(
+        entrypoint_path=str(entrypoint),
+        name=name,
+        is_file=is_file,
+        is_symlink=False,
+        canonical=CanonicalResult(
+            status=CanonicalStatus.OK,
+            entrypoint_path=str(entrypoint),
+            resolved_path=str(home / target),
+            is_symlink=False,
+        ),
+        parse=ParseResult(status=ParseStatus.VALID, directory_name=name, body="Body.\n"),
+        content_hash=None,
+        hits=(hit,),
+        entrypoint_paths=(str(entrypoint),),
+    )
+
+
+def _traversal_report(home: Path, entries: list[DiscoveredEntry]) -> DoctorReport:
+    index = DiscoveryIndex(home=str(home), cwd=str(home), entries=entries)
+    return build_doctor_report(home, home, index=index)
+
+
+def _traversal_findings(report: DoctorReport) -> list[DoctorFinding]:
+    return [finding for finding in report.findings if finding.code == "traversal_hazard"]
+
+
+def test_traversal_clean_first_still_warns_about_risky_root(mock_home: Path) -> None:
+    """A clean first path must not hide the risky root that shares the target."""
+    home = mock_home.resolve()
+    clean = _traversal_entry(
+        home, agent_id="claude", root_id="claude_personal", relative_path=_CLEAN_CLAUDE
+    )
+    risky = _traversal_entry(home, agent_id="dsh", root_id="dsh_profiles", relative_path=_RISKY_DSH)
+    merged = _merge_entries([clean, risky])
+
+    assert len(merged) == 1
+    assert merged[0].entrypoint_path == str(home / _CLEAN_CLAUDE)
+    assert {hit.entrypoint_path for hit in merged[0].hits} == {
+        str(home / _CLEAN_CLAUDE),
+        str(home / _RISKY_DSH),
+    }
+
+    findings = _traversal_findings(_traversal_report(home, merged))
+
+    assert len(findings) == 1
+    finding = findings[0]
+    assert finding.severity is Severity.WARNING
+    assert finding.rule_id == "doctor_traversal_hazard"
+    assert finding.detail == "node_modules"
+    assert "dsh's root 'dsh_profiles'" in finding.message
+    assert "claude" not in finding.message
+    assert finding.path == "~/.dsh/profiles/node_modules/pkg/skills/shared"
+
+
+def test_traversal_risky_first_does_not_warn_about_clean_root(mock_home: Path) -> None:
+    """A risky first path must not put a clean root's name on the warning."""
+    home = mock_home.resolve()
+    clean = _traversal_entry(
+        home, agent_id="claude", root_id="claude_personal", relative_path=_CLEAN_CLAUDE
+    )
+    risky = _traversal_entry(home, agent_id="dsh", root_id="dsh_profiles", relative_path=_RISKY_DSH)
+    merged = _merge_entries([risky, clean])
+
+    assert len(merged) == 1
+    assert merged[0].entrypoint_path == str(home / _RISKY_DSH)
+    assert {hit.entrypoint_path for hit in merged[0].hits} == {
+        str(home / _CLEAN_CLAUDE),
+        str(home / _RISKY_DSH),
+    }
+
+    findings = _traversal_findings(_traversal_report(home, merged))
+
+    assert len(findings) == 1
+    finding = findings[0]
+    assert finding.severity is Severity.WARNING
+    assert finding.rule_id == "doctor_traversal_hazard"
+    assert finding.detail == "node_modules"
+    assert "dsh's root 'dsh_profiles'" in finding.message
+    assert "claude" not in finding.message
+    assert finding.path == "~/.dsh/profiles/node_modules/pkg/skills/shared"
+
+
+def test_traversal_same_agent_root_warns_once_with_first_risky_path(mock_home: Path) -> None:
+    """A clean hit must not consume the warning keyed by agent and root."""
+    home = mock_home.resolve()
+    clean_path = ".dsh/profiles/me/skills/shared"
+    first_risky = ".dsh/profiles/node_modules/pkg/skills/shared"
+    second_risky = ".dsh/profiles/node_modules/other/skills/shared"
+    entries = [
+        _traversal_entry(home, agent_id="dsh", root_id="dsh_profiles", relative_path=clean_path),
+        _traversal_entry(home, agent_id="dsh", root_id="dsh_profiles", relative_path=first_risky),
+        _traversal_entry(home, agent_id="dsh", root_id="dsh_profiles", relative_path=second_risky),
+    ]
+    merged = _merge_entries(entries)
+
+    assert len(merged) == 1
+    assert [hit.entrypoint_path for hit in merged[0].hits] == [
+        str(home / clean_path),
+        str(home / first_risky),
+        str(home / second_risky),
+    ]
+
+    findings = _traversal_findings(_traversal_report(home, merged))
+
+    assert len(findings) == 1
+    finding = findings[0]
+    assert finding.severity is Severity.WARNING
+    assert finding.rule_id == "doctor_traversal_hazard"
+    assert finding.detail == "node_modules"
+    assert "dsh's root 'dsh_profiles'" in finding.message
+    assert finding.path == "~/.dsh/profiles/node_modules/pkg/skills/shared"
+
+
+def test_traversal_two_affected_roots_get_one_warning_each(mock_home: Path) -> None:
+    """Two affected roots for one agent keep separate warnings and paths."""
+    home = mock_home.resolve()
+    profiles_path = ".dsh/profiles/node_modules/pkg/skills/alpha"
+    user_path = ".dsh/skills/node_modules/pkg/skills/beta"
+    merged = _merge_entries(
+        [
+            _traversal_entry(
+                home,
+                agent_id="dsh",
+                root_id="dsh_profiles",
+                relative_path=profiles_path,
+                target=".agents/skills/alpha",
+                name="alpha",
+            ),
+            _traversal_entry(
+                home,
+                agent_id="dsh",
+                root_id="dsh_user",
+                relative_path=user_path,
+                target=".agents/skills/beta",
+                name="beta",
+            ),
+        ]
+    )
+
+    assert len(merged) == 2
+    findings = _traversal_findings(_traversal_report(home, merged))
+
+    assert len(findings) == 2
+    by_path = {finding.path: finding for finding in findings}
+    assert set(by_path) == {
+        "~/.dsh/profiles/node_modules/pkg/skills/alpha",
+        "~/.dsh/skills/node_modules/pkg/skills/beta",
+    }
+    profiles_finding = by_path["~/.dsh/profiles/node_modules/pkg/skills/alpha"]
+    user_finding = by_path["~/.dsh/skills/node_modules/pkg/skills/beta"]
+    assert "dsh's root 'dsh_profiles'" in profiles_finding.message
+    assert "dsh's root 'dsh_user'" in user_finding.message
+    assert all(f.severity is Severity.WARNING for f in findings)
+    assert all(f.rule_id == "doctor_traversal_hazard" for f in findings)
+    assert all(f.detail == "node_modules" for f in findings)
+
+
+def test_traversal_lookalike_directory_is_not_a_hazard(mock_home: Path) -> None:
+    """Only an exact ``node_modules`` path component counts."""
+    home = mock_home.resolve()
+    lookalike = _traversal_entry(
+        home,
+        agent_id="dsh",
+        root_id="dsh_profiles",
+        relative_path=".dsh/profiles/node_modules_backup/pkg/skills/shared",
+    )
+    merged = _merge_entries([lookalike])
+
+    assert len(merged) == 1
+    assert _traversal_findings(_traversal_report(home, merged)) == []
+
+
+def _assert_mixed_alias_warning(
+    findings: list[DoctorFinding],
+    *,
+    expected_alias: str,
+    expected_path: str,
+    forbidden_aliases: tuple[str, ...],
+) -> None:
+    assert len(findings) == 1
+    finding = findings[0]
+    assert finding.severity is Severity.WARNING
+    assert finding.rule_id == "doctor_traversal_hazard"
+    assert finding.detail == "node_modules"
+    assert "dsh's root 'dsh_profiles'" in finding.message
+    assert f"found '{expected_alias}'" in finding.message
+    assert "claude" not in finding.message
+    for alias in forbidden_aliases:
+        assert f"'{alias}'" not in finding.message
+    assert finding.path == expected_path
+
+
+def test_traversal_mixed_alias_clean_first_uses_risky_hit_alias(mock_home: Path) -> None:
+    """A merged entry named for Claude's clean folder must warn with DSH's alias."""
+    home = mock_home.resolve()
+    clean = _traversal_entry(
+        home,
+        agent_id="claude",
+        root_id="claude_personal",
+        relative_path=_CLEAN_CLAUDE_MIXED,
+        name="personal",
+    )
+    risky = _traversal_entry(
+        home,
+        agent_id="dsh",
+        root_id="dsh_profiles",
+        relative_path=_RISKY_DSH_MIXED,
+        name="bundled",
+    )
+    merged = _merge_entries([clean, risky])
+
+    assert len(merged) == 1
+    assert merged[0].name == "personal"
+    _assert_mixed_alias_warning(
+        _traversal_findings(_traversal_report(home, merged)),
+        expected_alias="bundled",
+        expected_path="~/.dsh/profiles/node_modules/pkg/skills/bundled",
+        forbidden_aliases=("personal",),
+    )
+
+
+def test_traversal_mixed_alias_risky_first_uses_risky_hit_alias(mock_home: Path) -> None:
+    """Reversing merged order keeps DSH's own alias on the warning."""
+    home = mock_home.resolve()
+    clean = _traversal_entry(
+        home,
+        agent_id="claude",
+        root_id="claude_personal",
+        relative_path=_CLEAN_CLAUDE_MIXED,
+        name="personal",
+    )
+    risky = _traversal_entry(
+        home,
+        agent_id="dsh",
+        root_id="dsh_profiles",
+        relative_path=_RISKY_DSH_MIXED,
+        name="bundled",
+    )
+    merged = _merge_entries([risky, clean])
+
+    assert len(merged) == 1
+    assert merged[0].name == "bundled"
+    _assert_mixed_alias_warning(
+        _traversal_findings(_traversal_report(home, merged)),
+        expected_alias="bundled",
+        expected_path="~/.dsh/profiles/node_modules/pkg/skills/bundled",
+        forbidden_aliases=("personal",),
+    )
+
+
+def test_traversal_mixed_file_alias_clean_first_uses_risky_stem(mock_home: Path) -> None:
+    """A standalone file hit is named by its stem, not by Claude's merged name."""
+    home = mock_home.resolve()
+    clean = _traversal_entry(
+        home,
+        agent_id="claude",
+        root_id="claude_personal",
+        relative_path=".claude/skills/personal.md",
+        name="personal",
+        is_file=True,
+    )
+    risky = _traversal_entry(
+        home,
+        agent_id="dsh",
+        root_id="dsh_profiles",
+        relative_path=".dsh/profiles/node_modules/pkg/skills/bundled.md",
+        name="bundled",
+        is_file=True,
+    )
+    merged = _merge_entries([clean, risky])
+
+    assert len(merged) == 1
+    assert merged[0].name == "personal"
+    _assert_mixed_alias_warning(
+        _traversal_findings(_traversal_report(home, merged)),
+        expected_alias="bundled",
+        expected_path="~/.dsh/profiles/node_modules/pkg/skills/bundled.md",
+        forbidden_aliases=("personal", "bundled.md"),
+    )
+
+
+def test_traversal_mixed_file_alias_risky_first_uses_risky_stem(mock_home: Path) -> None:
+    """Reversing merged order keeps the risky file hit's stem on the warning."""
+    home = mock_home.resolve()
+    clean = _traversal_entry(
+        home,
+        agent_id="claude",
+        root_id="claude_personal",
+        relative_path=".claude/skills/personal.md",
+        name="personal",
+        is_file=True,
+    )
+    risky = _traversal_entry(
+        home,
+        agent_id="dsh",
+        root_id="dsh_profiles",
+        relative_path=".dsh/profiles/node_modules/pkg/skills/bundled.md",
+        name="bundled",
+        is_file=True,
+    )
+    merged = _merge_entries([risky, clean])
+
+    assert len(merged) == 1
+    assert merged[0].name == "bundled"
+    _assert_mixed_alias_warning(
+        _traversal_findings(_traversal_report(home, merged)),
+        expected_alias="bundled",
+        expected_path="~/.dsh/profiles/node_modules/pkg/skills/bundled.md",
+        forbidden_aliases=("personal", "bundled.md"),
+    )
+
+
+def test_traversal_md_named_directory_alias_keeps_directory_name(mock_home: Path) -> None:
+    """A directory named ``.md`` keeps its full directory name, not a file stem."""
+    home = mock_home.resolve()
+    clean = _traversal_entry(
+        home,
+        agent_id="claude",
+        root_id="claude_personal",
+        relative_path=".claude/skills/personal.md",
+        name="personal.md",
+        is_file=False,
+    )
+    risky = _traversal_entry(
+        home,
+        agent_id="dsh",
+        root_id="dsh_profiles",
+        relative_path=".dsh/profiles/node_modules/pkg/skills/bundled.md",
+        name="bundled.md",
+        is_file=False,
+    )
+    merged = _merge_entries([clean, risky])
+
+    assert len(merged) == 1
+    _assert_mixed_alias_warning(
+        _traversal_findings(_traversal_report(home, merged)),
+        expected_alias="bundled.md",
+        expected_path="~/.dsh/profiles/node_modules/pkg/skills/bundled.md",
+        forbidden_aliases=("personal.md", "bundled"),
+    )
 
 
 # --- Symlink farm and lockfile ----------------------------------------------
