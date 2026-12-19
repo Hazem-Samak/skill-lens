@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import codecs
 import os
-from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -72,16 +71,14 @@ class _QualificationRejected(Exception):
     """A bounded frontmatter probe proved the document does not qualify."""
 
 
-class _FrontmatterCaptureStream:
-    """Stream frontmatter text to a YAML parser without retaining the file body.
+class _FrontmatterFenceScanner:
+    """Locate the closing frontmatter fence with bounded memory.
 
-    Matches :func:`parser.split_frontmatter`: all leading BOMs are stripped,
-    every ``str.splitlines`` boundary ends a line, and a closing fence counts
-    only after its complete line (including at EOF) is exactly ``---`` around
-    surrounding whitespace. An unfinished line ending in three dashes is never a
-    closing fence. Bytes after the fence are decoded only to validate UTF-8,
-    and long incidental lines are passed through in bounded chunks rather than
-    kept.
+    Matches :func:`parser.split_frontmatter` line splitting and fence stripping:
+    all leading BOMs are skipped, every ``str.splitlines`` boundary ends a line,
+    and a closing fence counts only after its complete line (including at EOF)
+    is exactly ``---`` around surrounding whitespace. It reads the rest of the
+    file only to validate UTF-8, never retaining the header or body.
     """
 
     def __init__(self, handle: Any, cancelled: Callable[[], bool] | None = None) -> None:
@@ -89,74 +86,178 @@ class _FrontmatterCaptureStream:
         self._cancelled = cancelled
         self._decoder = codecs.getincrementaldecoder("utf-8")()
         self._first_raw = True
-        self._eof = False
-        self._closed = False
-        self._body_checked = False
         self._pending_cr = False
         self._stage = "bom"
         self._first_dashes = 0
         self._first_only_ws = True
+        self._line_index = 0
         self._line_mode = "lead"
-        self._dash_buffer = ""
-        self._leading_runs: list[tuple[str, int]] = []
-        self._trailing_runs: list[tuple[str, int]] = []
-        self._leading_streamed = False
-        self._trailing_collapsed = False
-        self._out: deque[str | tuple[str, int]] = deque()
+        self._fence_line_index: int | None = None
+
+    def scan(self) -> int:
+        while True:
+            check_cancelled(self._cancelled)
+            chunk = self._handle.read(4096 if self._first_raw else 64 * 1024)
+            if not chunk:
+                if self._pending_cr:
+                    self._pending_cr = False
+                    if self._stage != "closed":
+                        self._feed("\n")
+                try:
+                    tail = self._decoder.decode(b"", final=True)
+                except UnicodeDecodeError as err:
+                    raise _QualificationRejected from err
+                if tail and self._stage != "closed":
+                    self._feed(self._translate(tail))
+                if self._stage != "closed":
+                    self._finish_eof()
+                if self._fence_line_index is None:
+                    raise _QualificationRejected
+                return self._fence_line_index
+            self._first_raw = False
+            try:
+                text = self._decoder.decode(chunk)
+            except UnicodeDecodeError as err:
+                raise _QualificationRejected from err
+            if self._stage == "closed":
+                continue
+            if text:
+                self._feed(self._translate(text))
+
+    def _translate(self, text: str) -> str:
+        prefix = ""
+        if self._pending_cr:
+            prefix = "\n"
+            self._pending_cr = False
+            if text.startswith("\n"):
+                text = text[1:]
+        if text.endswith("\r"):
+            text = text[:-1]
+            self._pending_cr = True
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        return prefix + text.translate(_LINE_BREAK_TRANSLATION)
+
+    def _feed(self, text: str) -> None:
+        index = 0
+        length = len(text)
+        while index < length and self._stage != "closed":
+            if self._stage == "bom":
+                while index < length and text[index] == "\ufeff":
+                    index += 1
+                if index >= length:
+                    return
+                self._stage = "first"
+            elif self._stage == "first":
+                char = text[index]
+                if char == "\n":
+                    if self._first_dashes != 3 or not self._first_only_ws:
+                        raise _QualificationRejected
+                    self._stage = "header"
+                    self._line_index = 1
+                    self._line_mode = "lead"
+                    index += 1
+                else:
+                    if self._first_dashes < 3:
+                        if char != "-":
+                            raise _QualificationRejected
+                        self._first_dashes += 1
+                    elif not char.isspace():
+                        raise _QualificationRejected
+                    index += 1
+            else:
+                index = self._feed_header(text, index)
+
+    def _feed_header(self, text: str, index: int) -> int:
+        length = len(text)
+        while index < length:
+            mode = self._line_mode
+            if mode == "content":
+                newline = text.find("\n", index)
+                if newline == -1:
+                    return length
+                self._line_index += 1
+                self._line_mode = "lead"
+                index = newline + 1
+                continue
+            char = text[index]
+            if char == "\n":
+                if mode in ("d3", "after3"):
+                    self._fence_line_index = self._line_index
+                    self._stage = "closed"
+                    return index + 1
+                self._line_index += 1
+                self._line_mode = "lead"
+                index += 1
+                continue
+            if char == "-" and mode == "lead":
+                self._line_mode = "d1"
+            elif char == "-" and mode == "d1":
+                self._line_mode = "d2"
+            elif char == "-" and mode == "d2":
+                self._line_mode = "d3"
+            elif char.isspace() and mode == "lead":
+                pass
+            elif char.isspace() and mode == "d3":
+                self._line_mode = "after3"
+            elif char.isspace() and mode == "after3":
+                pass
+            else:
+                self._line_mode = "content"
+            index += 1
+        return index
+
+    def _finish_eof(self) -> None:
+        if self._stage != "header":
+            raise _QualificationRejected
+        if self._line_mode in ("d3", "after3"):
+            self._fence_line_index = self._line_index
+            self._stage = "closed"
+            return
+        raise _QualificationRejected
+
+
+class _HeaderReplayStream:
+    """Replay the exact header lines before the closing fence to YAML.
+
+    The scanner has already validated the whole file's UTF-8 and located the
+    fence line. This stream reproduces ``"\n".join(lines[1:index])`` from
+    :func:`parser.split_frontmatter`, preserving all header whitespace exactly.
+    """
+
+    def __init__(
+        self,
+        handle: Any,
+        fence_line_index: int,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> None:
+        self._handle = handle
+        self._cancelled = cancelled
+        self._decoder = codecs.getincrementaldecoder("utf-8")()
+        self._first_raw = True
+        self._pending_cr = False
+        self._fence_line_index = fence_line_index
+        self._stage = "bom"
+        self._line_index = 1
+        self._out: list[str] = []
+        self._done = fence_line_index <= 1
 
     def read(self, size: int | None = -1) -> str:
         check_cancelled(self._cancelled)
-        remaining = None if size is None or size < 0 else size
-        if remaining == 0:
-            return ""
-        parts: list[str] = []
-        while True:
-            while self._out and (remaining is None or remaining > 0):
-                item = self._out.popleft()
-                if isinstance(item, str):
-                    if remaining is None or len(item) <= remaining:
-                        parts.append(item)
-                        if remaining is not None:
-                            remaining -= len(item)
-                    else:
-                        parts.append(item[:remaining])
-                        self._out.appendleft(item[remaining:])
-                        remaining = 0
-                else:
-                    char, count = item
-                    take = count if remaining is None else min(count, remaining)
-                    parts.append(char * take)
-                    if remaining is not None:
-                        remaining -= take
-                    if take < count:
-                        self._out.appendleft((char, count - take))
-            if remaining is not None:
-                if remaining == 0:
-                    break
-            elif parts:
-                break
-            if self._closed:
-                if not self._body_checked:
-                    self._drain_body()
-                break
-            if self._eof:
-                break
+        while not self._out and not self._done:
             self._pull_chunk()
-        return "".join(parts)
-
-    def finish(self) -> None:
-        if not self._closed:
-            raise _QualificationRejected
-        if not self._body_checked:
-            self._drain_body()
+        if not self._out:
+            return ""
+        data = "".join(self._out)
+        self._out.clear()
+        if size is None or size < 0 or len(data) <= size:
+            return data
+        self._out.append(data[size:])
+        return data[:size]
 
     def _pull_chunk(self) -> None:
         check_cancelled(self._cancelled)
         chunk = self._handle.read(4096 if self._first_raw else 64 * 1024)
         if not chunk:
-            if self._eof:
-                return
-            self._eof = True
             if self._pending_cr:
                 self._pending_cr = False
                 self._feed("\n")
@@ -166,7 +267,7 @@ class _FrontmatterCaptureStream:
                 raise _QualificationRejected from err
             if tail:
                 self._feed(self._translate(tail))
-            self._finish_eof()
+            self._done = True
             return
         self._first_raw = False
         try:
@@ -190,225 +291,40 @@ class _FrontmatterCaptureStream:
         return prefix + text.translate(_LINE_BREAK_TRANSLATION)
 
     def _feed(self, text: str) -> None:
+        if self._done:
+            return
         index = 0
         length = len(text)
-        while index < length and not self._closed:
-            if self._stage == "bom":
-                while index < length and text[index] == "\ufeff":
-                    index += 1
-                if index >= length:
-                    return
-                self._stage = "first"
-            elif self._stage == "first":
-                char = text[index]
-                if char == "\n":
-                    if self._first_dashes != 3 or not self._first_only_ws:
-                        raise _QualificationRejected
-                    self._stage = "header"
-                    index += 1
-                else:
-                    if self._first_dashes < 3:
-                        if char != "-":
-                            raise _QualificationRejected
-                        self._first_dashes += 1
-                    elif not char.isspace():
-                        raise _QualificationRejected
-                    index += 1
-            elif self._stage == "header":
-                index = self._feed_header(text, index)
-            else:
-                return
-
-    def _emit_text(self, chunk: str) -> None:
-        if chunk:
-            self._out.append(chunk)
-
-    def _buffer_leading_whitespace(self, chunk: str) -> None:
-        if self._leading_streamed:
-            self._emit_text(chunk)
-            return
-        first = chunk[0]
-        if chunk.count(first) == len(chunk):
-            if len(self._leading_runs) >= _WHITESPACE_RUN_LIMIT:
-                # Pathological alternating whitespace: stream it now instead
-                # of growing a run table or delaying the line indefinitely.
-                self._emit_runs(self._leading_runs)
-                self._emit_text(chunk)
-                self._leading_streamed = True
-                return
-            self._append_run(self._leading_runs, first, len(chunk))
-            return
-        index = 0
-        length = len(chunk)
-        while index < length:
-            char = chunk[index]
-            end = index + 1
-            while end < length and chunk[end] == char:
-                end += 1
-            if len(self._leading_runs) >= _WHITESPACE_RUN_LIMIT:
-                self._emit_runs(self._leading_runs)
-                self._emit_text(chunk[index:])
-                self._leading_streamed = True
-                return
-            self._append_run(self._leading_runs, char, end - index)
-            index = end
-
-    def _buffer_whitespace(self, runs: list[tuple[str, int]], chunk: str) -> None:
-        """Keep whitespace as compact runs instead of one list item per char."""
-        if not chunk or self._trailing_collapsed:
-            return
-        first = chunk[0]
-        if chunk.count(first) == len(chunk):
-            if len(runs) >= _WHITESPACE_RUN_LIMIT:
-                self._collapse_trailing_runs(runs)
-                return
-            self._append_run(runs, first, len(chunk))
-            return
-        index = 0
-        length = len(chunk)
-        while index < length:
-            char = chunk[index]
-            end = index + 1
-            while end < length and chunk[end] == char:
-                end += 1
-            if len(runs) >= _WHITESPACE_RUN_LIMIT:
-                # Trailing fence whitespace is either discarded with the fence
-                # or a separator before more content; one space preserves both.
-                self._collapse_trailing_runs(runs)
-                return
-            self._append_run(runs, char, end - index)
-            index = end
-
-    def _collapse_trailing_runs(self, runs: list[tuple[str, int]]) -> None:
-        runs.clear()
-        runs.append((" ", 1))
-        self._trailing_collapsed = True
-
-    @staticmethod
-    def _append_run(runs: list[tuple[str, int]], char: str, count: int) -> None:
-        if runs and runs[-1][0] == char:
-            _, previous = runs[-1]
-            runs[-1] = (char, previous + count)
-        else:
-            runs.append((char, count))
-
-    def _emit_runs(self, runs: list[tuple[str, int]]) -> None:
-        if runs:
-            self._out.extend(runs)
-            runs.clear()
-
-    def _promote_to_content(self) -> None:
-        self._emit_runs(self._leading_runs)
-        if self._dash_buffer:
-            self._emit_text(self._dash_buffer)
-            self._dash_buffer = ""
-        self._emit_runs(self._trailing_runs)
-        self._leading_streamed = False
-        self._trailing_collapsed = False
-        self._line_mode = "content"
-
-    def _feed_header(self, text: str, index: int) -> int:
-        length = len(text)
-        while index < length:
-            if self._line_mode == "content":
-                newline = text.find("\n", index)
-                if newline == -1:
-                    self._emit_text(text[index:])
-                    return length
-                self._emit_text(text[index:newline])
-                self._finish_line()
-                return newline + 1
-            char = text[index]
-            if char == "\n":
-                self._finish_line()
-                return index + 1
-            mode = self._line_mode
-            if char.isspace():
-                end = index + 1
-                while end < length and text[end] != "\n" and text[end].isspace():
-                    end += 1
-                chunk = text[index:end]
-                if mode == "lead":
-                    self._buffer_leading_whitespace(chunk)
-                elif mode in ("d3", "after3"):
-                    self._buffer_whitespace(self._trailing_runs, chunk)
-                    if mode == "d3":
-                        self._line_mode = "after3"
-                else:
-                    self._promote_to_content()
-                    self._emit_text(chunk)
-                index = end
-                continue
-            if char == "-" and mode == "lead":
-                self._dash_buffer = "-"
-                self._line_mode = "d1"
+        if self._stage == "bom":
+            while index < length and text[index] == "\ufeff":
                 index += 1
-                continue
-            if char == "-" and mode == "d1":
-                self._dash_buffer = "--"
-                self._line_mode = "d2"
-                index += 1
-                continue
-            if char == "-" and mode == "d2":
-                self._dash_buffer = "---"
-                self._line_mode = "d3"
-                index += 1
-                continue
-            self._promote_to_content()
-            self._emit_text(char)
-            index += 1
-        return index
-
-    def _finish_line(self, *, at_eof: bool = False) -> None:
-        mode = self._line_mode
-        if mode in ("d3", "after3"):
-            self._leading_runs.clear()
-            self._dash_buffer = ""
-            self._trailing_runs.clear()
-            self._leading_streamed = False
-            self._trailing_collapsed = False
-            self._closed = True
-            self._stage = "closed"
-            return
-        if mode == "lead":
-            # A whitespace-only line is blank to YAML. Drop the spaces so a
-            # multi-megabyte indentation run is never scanned token by token.
-            self._leading_runs.clear()
-            self._leading_streamed = False
-        else:
-            self._emit_runs(self._leading_runs)
-            if self._dash_buffer:
-                self._emit_text(self._dash_buffer)
-                self._dash_buffer = ""
-            self._emit_runs(self._trailing_runs)
-            self._leading_streamed = False
-            self._trailing_collapsed = False
-        if not at_eof:
-            self._emit_text("\n")
-        self._line_mode = "lead"
-
-    def _finish_eof(self) -> None:
-        if self._closed:
-            return
-        if self._stage != "header":
-            raise _QualificationRejected
-        self._finish_line(at_eof=True)
-        if not self._closed:
-            raise _QualificationRejected
-
-    def _drain_body(self) -> None:
-        check_cancelled(self._cancelled)
-        try:
-            while True:
-                check_cancelled(self._cancelled)
-                chunk = self._handle.read(64 * 1024)
-                if not chunk:
-                    break
-                self._decoder.decode(chunk)
-            self._decoder.decode(b"", final=True)
-        except UnicodeDecodeError as err:
-            raise _QualificationRejected from err
-        self._body_checked = True
+            if index >= length:
+                return
+            self._stage = "first"
+        if self._stage == "first":
+            newline = text.find("\n", index)
+            if newline == -1:
+                return
+            self._stage = "lines"
+            self._line_index = 1
+            index = newline + 1
+        while index < length and not self._done:
+            newline = text.find("\n", index)
+            if newline == -1:
+                chunk = text[index:]
+                if chunk:
+                    self._out.append(chunk)
+                return
+            chunk = text[index:newline]
+            if chunk:
+                self._out.append(chunk)
+            if self._line_index < self._fence_line_index - 1:
+                self._out.append("\n")
+            self._line_index += 1
+            if self._line_index >= self._fence_line_index:
+                self._done = True
+                return
+            index = newline + 1
 
 
 def _complete_lines_text(text: str) -> str:
@@ -852,20 +768,20 @@ def _qualified_standalone_prefix_capture(
     """Capture-mode standalone qualification without bulk-reading the body.
 
     Incidental Markdown is rejected as soon as its opening bytes cannot be a
-    frontmatter fence. Otherwise the header is streamed until a complete closing
-    fence or EOF decides eligibility, matching live discovery even for long,
-    invalid or unclosed headers without retaining unbounded text. A valid
-    description is admitted only after the remaining bytes decode as UTF-8.
+    frontmatter fence. Otherwise a bounded pass locates the exact closing fence
+    and validates the whole file's UTF-8, then a replay streams the exact header
+    text to the shared YAML rules. This matches live discovery even for long,
+    invalid or unclosed headers without retaining unbounded text.
     """
     del max_bytes
     check_cancelled(cancelled)
     try:
         with path.open("rb") as handle:
-            stream = _FrontmatterCaptureStream(handle, cancelled)
-            if not frontmatter_has_description(stream):
-                return False
-            stream.finish()
-            return True
+            scanner = _FrontmatterFenceScanner(handle, cancelled)
+            fence_line_index = scanner.scan()
+            handle.seek(0)
+            stream = _HeaderReplayStream(handle, fence_line_index, cancelled)
+            return frontmatter_has_description(stream)
     except (OSError, _QualificationRejected):
         return False
 

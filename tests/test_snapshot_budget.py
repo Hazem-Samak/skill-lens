@@ -665,7 +665,9 @@ def test_loose_markdown_qualification_is_bounded_and_counts_valid_file(
     assert exc_info.value.total_bytes == payload
     assert exc_info.value.limit_bytes == payload - 1
     assert bytes_read["incidental"] <= 4096
-    assert bytes_read["qualified"] <= payload
+    # Capture scans the file once and replays the header in one bounded chunk;
+    # the body itself is never read twice.
+    assert bytes_read["qualified"] <= payload + 4096
 
 
 def test_loose_markdown_malformed_utf8_beyond_header_is_not_admitted(mock_home: Path) -> None:
@@ -938,6 +940,8 @@ def test_loose_markdown_bom_and_linebreaks_match_live_qualification(
         ("a: &x ok\nb: &x nope\ndescription: *x\n", False),
         ("description: true\n", False),
         ("description: 42\n", True),
+        ("description: ok\n\t\nname: abc\n", False),
+        ("description: |\n    \n  text\n", False),
     ],
     ids=[
         "merge-key",
@@ -948,6 +952,8 @@ def test_loose_markdown_bom_and_linebreaks_match_live_qualification(
         "duplicate-anchor",
         "boolean-description",
         "numeric-description",
+        "tab-only-line",
+        "indented-block-scalar-line",
     ],
 )
 def test_loose_markdown_yaml_semantics_match_live_qualification(
@@ -976,6 +982,44 @@ def test_loose_markdown_yaml_semantics_match_live_qualification(
     else:
         assert captured == []
         assert snapshot.files == {}
+        tiny = capture_session(
+            generation=1,
+            home=home,
+            cwd=home,
+            max_snapshot_bytes=1,
+        )
+        assert tiny.index.entries == ()
+        assert tiny.files == {}
+
+
+def test_loose_markdown_mixed_whitespace_before_closing_fence_matches_live(
+    mock_home: Path,
+) -> None:
+    from skill_lens.core.discovery import discover
+
+    home = mock_home.resolve()
+    document = home / ".pi" / "agent" / "skills" / "README.md"
+    document.parent.mkdir(parents=True)
+    document.write_bytes(b"---\ndescription: Hello\n" + b" \t" * 515 + b"---\n")
+    live = discover(home=home, cwd=home)
+    assert any(entry.name == "README" for entry in live.entries)
+    snapshot = capture_session(
+        generation=1,
+        home=home,
+        cwd=home,
+        max_snapshot_bytes=document.stat().st_size,
+    )
+    entry = next(entry for entry in snapshot.index.entries if entry.name == "README")
+    assert entry.parse is not None
+    assert entry.parse.description == "Hello"
+    with pytest.raises(SnapshotTooLarge) as exc_info:
+        capture_session(
+            generation=1,
+            home=home,
+            cwd=home,
+            max_snapshot_bytes=1,
+        )
+    assert exc_info.value.total_bytes == document.stat().st_size
 
 
 def test_loose_markdown_merge_key_qualifies_before_tiny_limit_refusal(
