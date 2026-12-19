@@ -1143,7 +1143,7 @@ def _list_recursive_entries(
                         child.suffix.lower() == ".md" or child.name == "SKILL.md"
                     ):
                         if _is_declared_or_qualified_standalone_md(
-                            target,
+                            link_target,
                             max_prefix_bytes=max_prefix_bytes,
                             cancelled=cancelled,
                             strict_qualification=strict_qualification,
