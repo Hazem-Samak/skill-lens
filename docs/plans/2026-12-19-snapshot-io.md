@@ -6,7 +6,7 @@ Authorization: The repository owner requested a reviewed plan, implementation, r
 
 Roster: Change Reviewer plans and reviews, Bob the Coder implements, using their configured OpenBot sessions as requested.
 
-Reference: pending
+Reference: 01cd26ab551993120688046ac473391141b68750
 
 Risk and review: High. Verify byte limits, permission errors and cancellation separately from capture consistency, timing and cross-platform behavior.
 
