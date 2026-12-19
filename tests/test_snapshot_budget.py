@@ -784,7 +784,7 @@ def test_loose_markdown_header_spanning_chunks_is_admitted(mock_home: Path) -> N
     assert entry.parse.status.value == "valid"
 
 
-def test_loose_markdown_cutoff_header_is_kept_for_sizing(
+def test_loose_markdown_unclosed_long_header_is_omitted(
     mock_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from skill_lens.core.discovery import MAX_STANDALONE_QUALIFICATION_BYTES
@@ -795,16 +795,133 @@ def test_loose_markdown_cutoff_header_is_kept_for_sizing(
     with document.open("wb") as handle:
         handle.write(b"---\nname: cutoff\ndescription: Never closes\n")
         handle.truncate(MAX_STANDALONE_QUALIFICATION_BYTES + 4096)
-    payload = document.stat().st_size
     _forbid_payload_work(monkeypatch)
-    with pytest.raises(SnapshotTooLarge) as exc_info:
-        capture_session(
-            generation=1,
-            home=home,
-            cwd=home,
-            max_snapshot_bytes=payload - 1,
-        )
-    assert exc_info.value.total_bytes == payload
+    snapshot = capture_session(
+        generation=1,
+        home=home,
+        cwd=home,
+        max_snapshot_bytes=1024,
+    )
+    assert snapshot.index.entries == ()
+    assert snapshot.files == {}
+
+
+def test_loose_markdown_unfinished_trailing_fence_is_not_admitted(mock_home: Path) -> None:
+    from skill_lens.core.discovery import discover
+
+    home = mock_home.resolve()
+    document = home / ".pi" / "agent" / "skills" / "README.md"
+    document.parent.mkdir(parents=True)
+    document.write_bytes(b"---\ndescription: ok\n#" + b"x" * 1_100_000 + b"\n---wrong\n")
+    live = discover(home=home, cwd=home)
+    assert all("README.md" not in entry.entrypoint_path for entry in live.entries)
+    snapshot = capture_session(
+        generation=1,
+        home=home,
+        cwd=home,
+        max_snapshot_bytes=1024,
+    )
+    assert snapshot.index.entries == ()
+    assert snapshot.files == {}
+
+
+def test_loose_markdown_unfinished_line_at_chunk_boundary_is_not_admitted(mock_home: Path) -> None:
+    from skill_lens.core.discovery import discover
+
+    home = mock_home.resolve()
+    document = home / ".pi" / "agent" / "skills" / "README.md"
+    document.parent.mkdir(parents=True)
+    prefix = b"---\ndescription: ok\n#"
+    padding = b"x" * (65540 - len(prefix) - 1 - 3)
+    content = prefix + padding + b"\n---wrong\n"
+    assert content[:65540].endswith(b"---")
+    assert content[65540:].startswith(b"wrong")
+    document.write_bytes(content)
+    live = discover(home=home, cwd=home)
+    assert all("README.md" not in entry.entrypoint_path for entry in live.entries)
+    snapshot = capture_session(
+        generation=1,
+        home=home,
+        cwd=home,
+        max_snapshot_bytes=1024,
+    )
+    assert snapshot.index.entries == ()
+    assert snapshot.files == {}
+
+
+def test_loose_markdown_long_invalid_header_is_omitted(mock_home: Path) -> None:
+    from skill_lens.core.discovery import discover
+
+    home = mock_home.resolve()
+    document = home / ".pi" / "agent" / "skills" / "README.md"
+    document.parent.mkdir(parents=True)
+    document.write_bytes(b"---\nname: invalid\n#" + b"x" * 1_100_000 + b"\n---\n")
+    live = discover(home=home, cwd=home)
+    assert all("README.md" not in entry.entrypoint_path for entry in live.entries)
+    snapshot = capture_session(
+        generation=1,
+        home=home,
+        cwd=home,
+        max_snapshot_bytes=1024,
+    )
+    assert snapshot.index.entries == ()
+    assert snapshot.files == {}
+
+
+def test_loose_markdown_valid_header_over_qualification_bound_is_admitted(mock_home: Path) -> None:
+    from skill_lens.core.discovery import MAX_STANDALONE_QUALIFICATION_BYTES, discover
+
+    home = mock_home.resolve()
+    document = home / ".pi" / "agent" / "skills" / "README.md"
+    document.parent.mkdir(parents=True)
+    padding = "x" * (MAX_STANDALONE_QUALIFICATION_BYTES + 4096)
+    content = (
+        f"---\nname: long-header\ndescription: Long but valid.\n# {padding}\n---\n# Body\n"
+    ).encode()
+    document.write_bytes(content)
+    live = discover(home=home, cwd=home)
+    assert any(entry.name == "README" for entry in live.entries)
+    snapshot = capture_session(
+        generation=1,
+        home=home,
+        cwd=home,
+        max_snapshot_bytes=len(content),
+    )
+    entry = next(entry for entry in snapshot.index.entries if entry.name == "README")
+    assert entry.parse is not None
+    assert entry.parse.description == "Long but valid."
+    assert entry.parse.frontmatter_name == "long-header"
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "\ufeff\ufeff---\ndescription: ok\n---\n",
+        "---\u2028description: ok\u2028---\u2028",
+        "---\ndescription: ok\n---",
+    ],
+    ids=["double-bom", "unicode-linebreaks", "closing-at-eof"],
+)
+def test_loose_markdown_bom_and_linebreaks_match_live_qualification(
+    mock_home: Path, content: str
+) -> None:
+    from skill_lens.core.discovery import discover
+
+    home = mock_home.resolve()
+    document = home / ".pi" / "agent" / "skills" / "README.md"
+    document.parent.mkdir(parents=True)
+    document.write_bytes(content.encode())
+    live = discover(home=home, cwd=home)
+    assert any(entry.name == "README" for entry in live.entries)
+    snapshot = capture_session(
+        generation=1,
+        home=home,
+        cwd=home,
+        max_snapshot_bytes=1_000_000,
+    )
+    entry = next(entry for entry in snapshot.index.entries if entry.name == "README")
+    assert entry.parse is not None
+    assert entry.parse.description == "ok"
 
 
 def test_loose_markdown_malformed_small_header_is_omitted(mock_home: Path) -> None:
@@ -815,6 +932,37 @@ def test_loose_markdown_malformed_small_header_is_omitted(mock_home: Path) -> No
     snapshot = capture_session(generation=1, home=home, cwd=home, max_snapshot_bytes=1_000_000)
     assert snapshot.index.entries == ()
     assert snapshot.files == {}
+
+
+def test_loose_markdown_unclosed_header_at_eof_without_newline_is_omitted(mock_home: Path) -> None:
+    home = mock_home.resolve()
+    document = home / ".pi" / "agent" / "skills" / "unclosed.md"
+    document.parent.mkdir(parents=True)
+    document.write_text("---\ndescription: ok", encoding="utf-8")
+    snapshot = capture_session(generation=1, home=home, cwd=home, max_snapshot_bytes=1024)
+    assert snapshot.index.entries == ()
+    assert snapshot.files == {}
+
+
+def test_cancellation_during_long_loose_markdown_probe_aborts(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from skill_lens.core.cancellation import CaptureCancelled
+
+    home = mock_home.resolve()
+    document = home / ".pi" / "agent" / "skills" / "README.md"
+    document.parent.mkdir(parents=True)
+    document.write_bytes(b"---\ndescription: ok\n#" + b"x" * 200_000 + b"\n---\n# Body\n")
+    reads = _count_path_reads(monkeypatch, {document})
+    with pytest.raises(CaptureCancelled):
+        capture_session(
+            generation=1,
+            home=home,
+            cwd=home,
+            max_snapshot_bytes=1_000_000,
+            cancelled=lambda: reads.get(document, 0) >= 4096,
+        )
+    assert 4096 <= reads.get(document, 0) < document.stat().st_size
 
 
 def test_loose_markdown_bom_crlf_header_qualifies_in_capture(mock_home: Path) -> None:
@@ -887,3 +1035,130 @@ def test_file_removed_during_capture_is_rejected_at_validation(
     with pytest.raises(SnapshotChanged):
         capture_session(generation=1, home=home, cwd=home, max_snapshot_bytes=1_000_000)
     assert removed
+
+
+def test_growth_after_sizing_bounds_first_pass_parse_and_hash_reads(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = mock_home.resolve()
+    skill = home / ".claude" / "skills" / "toggle"
+    skill.mkdir(parents=True)
+    document = skill / "SKILL.md"
+    document.write_text("---\nname: toggle\n---\n", encoding="utf-8")
+    grown = False
+    real_stat_size = snapshot_module._stat_size
+
+    def stat_then_grow(path: Path) -> int:
+        nonlocal grown
+        size = real_stat_size(path)
+        if path == document and not grown:
+            grown = True
+            document.write_bytes(b"x" * 1_000_024)
+        return size
+
+    monkeypatch.setattr(snapshot_module, "_stat_size", stat_then_grow)
+    reads = _count_path_reads(monkeypatch, {document})
+    with pytest.raises(SnapshotTooLarge) as exc_info:
+        capture_session(
+            generation=1,
+            home=home,
+            cwd=home,
+            max_snapshot_bytes=128,
+        )
+    assert grown
+    assert exc_info.value.limit_bytes == 128
+    assert reads.get(document, 0) <= 129
+
+
+@pytest.mark.parametrize("late_size", [1_000_024, 4096])
+def test_new_skill_during_doctor_is_rejected_before_payload_reads(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch, late_size: int
+) -> None:
+    from skill_lens.core.snapshot import SnapshotChanged
+
+    home = mock_home.resolve()
+    skill = home / ".claude" / "skills" / "toggle"
+    make_skill(skill, "toggle", "Toggle skill.")
+    late = home / ".claude" / "skills" / "late"
+    late_document = late / "SKILL.md"
+    added = False
+    original_doctor = snapshot_module.run_doctor
+
+    def add_after_doctor(*args: Any, **kwargs: Any) -> Any:
+        nonlocal added
+        report = original_doctor(*args, **kwargs)
+        if not added:
+            added = True
+            late.mkdir(parents=True)
+            late_document.write_bytes(b"x" * late_size)
+        return report
+
+    monkeypatch.setattr(snapshot_module, "run_doctor", add_after_doctor)
+    reads = _count_path_reads(monkeypatch, {late_document})
+    with pytest.raises(SnapshotChanged):
+        capture_session(
+            generation=1,
+            home=home,
+            cwd=home,
+            max_snapshot_bytes=1_000_000,
+        )
+    assert added
+    assert reads.get(late_document, 0) == 0
+
+
+def test_validation_fallback_parse_and_hash_are_bounded(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from skill_lens.core.discovery import SkillPayloadTooLarge, discover
+
+    home = mock_home.resolve()
+    skill = home / ".claude" / "skills" / "toggle"
+    make_skill(skill, "toggle", "Toggle skill.")
+    document = skill / "SKILL.md"
+    assert document.stat().st_size > 64
+    reads = _count_path_reads(monkeypatch, {document})
+    with pytest.raises(SkillPayloadTooLarge) as exc_info:
+        discover(
+            home=home,
+            cwd=home,
+            capture_validate=lambda *_args: None,
+            capture_limit=64,
+        )
+    assert exc_info.value.limit_bytes == 64
+    assert reads.get(document, 0) <= 65
+
+
+def _count_path_reads(
+    monkeypatch: pytest.MonkeyPatch, paths_to_count: set[Path]
+) -> dict[Path, int]:
+    original_open = Path.open
+    reads: dict[Path, int] = {}
+
+    class CountingHandle:
+        def __init__(self, handle: Any, path: Path) -> None:
+            self._handle = handle
+            self._path = path
+
+        def __enter__(self) -> Any:
+            self._handle.__enter__()
+            return self
+
+        def __exit__(self, *args: Any) -> Any:
+            return self._handle.__exit__(*args)
+
+        def read(self, *args: Any) -> bytes:
+            chunk: bytes = self._handle.read(*args)
+            reads[self._path] = reads.get(self._path, 0) + len(chunk)
+            return chunk
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._handle, name)
+
+    def guarded_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+        handle = original_open(self, *args, **kwargs)
+        if self in paths_to_count:
+            return CountingHandle(handle, self)
+        return handle
+
+    monkeypatch.setattr(Path, "open", guarded_open)
+    return reads

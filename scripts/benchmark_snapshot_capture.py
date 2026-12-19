@@ -12,11 +12,16 @@ Run against a base checkout and this branch checkout:
     PYTHONPATH=/path/to/branch python scripts/benchmark_snapshot_capture.py --runs 5
 
 Cases:
-  startup   capture_session on the fixture with the normal snapshot limit
-  refresh   a second capture_session with the next generation (same work
-            because Skill Lens keeps no cross-generation cache)
-  refusal   capture_session with a limit genuinely below the fixture payload;
-            must refuse before any parse, hash or payload byte read
+  startup      capture_session on the fixture with the normal snapshot limit
+  refresh      a second capture_session with the next generation (same work
+               because Skill Lens keeps no cross-generation cache)
+  exact_limit  capture_session with the limit equal to the fixture payload,
+               exercising bounded parsing and hashing at the inclusive ceiling
+  refusal      capture_session with a limit genuinely below the fixture payload;
+               must refuse before any parse, hash or payload byte read
+
+Counts distinguish bounded and unbounded parse/hash entry points so moving a
+call behind a bounded helper cannot hide payload work.
 """
 
 from __future__ import annotations
@@ -50,9 +55,13 @@ def _instrument(home: Path) -> tuple[dict[str, int], Any]:
 
     counts: dict[str, int] = {
         "parse_skill": 0,
+        "parse_skill_bounded": 0,
+        "parse_skill_unbounded": 0,
         "parse_skill_bytes": 0,
         "hash_path": 0,
         "hash_path_bounded": 0,
+        "hash_file": 0,
+        "hash_file_bounded": 0,
         "iter_files_discovery": 0,
         "iter_files_snapshot": 0,
         "list_entries": 0,
@@ -86,9 +95,24 @@ def _instrument(home: Path) -> tuple[dict[str, int], Any]:
 
         setattr(module, name, counted)
 
-    wrap(discovery_module, "parse_skill", "parse_skill")
+    original_parse_skill = discovery_module.parse_skill
+    originals.append((discovery_module, "parse_skill", original_parse_skill))
+
+    def counted_parse_skill(*args: Any, **kwargs: Any) -> Any:
+        counts["parse_skill"] += 1
+        key = (
+            "parse_skill_bounded"
+            if kwargs.get("max_document_bytes") is not None
+            else "parse_skill_unbounded"
+        )
+        counts[key] += 1
+        return original_parse_skill(*args, **kwargs)
+
+    discovery_module.parse_skill = counted_parse_skill
     wrap(discovery_module, "hash_path", "hash_path")
     wrap(discovery_module, "hash_path_bounded", "hash_path_bounded")
+    wrap(hasher_module, "hash_file", "hash_file")
+    wrap(hasher_module, "_hash_file_bounded", "hash_file_bounded")
     wrap(discovery_module, "_list_entries", "list_entries")
     wrap(discovery_module, "_list_recursive_entries", "list_recursive_entries")
     wrap(discovery_module, "find_walk_boundary", "find_walk_boundary")
@@ -236,6 +260,7 @@ def main() -> int:
 
             success_elapsed: list[float] = []
             refresh_elapsed: list[float] = []
+            exact_elapsed: list[float] = []
             refusal_elapsed: list[float] = []
             success_counts: dict[str, int] | None = None
             refusal_counts: dict[str, int] | None = None
@@ -278,6 +303,27 @@ def main() -> int:
                     raise AssertionError("unexpected refresh inventory")
                 if dict(counts) != success_counts:
                     raise AssertionError(f"refresh counts drift: {counts}")
+
+                generation += 1
+                for key in counts:
+                    counts[key] = 0
+                start = time.perf_counter()
+                exact = capture_session(
+                    generation=generation,
+                    home=home,
+                    cwd=home,
+                    max_snapshot_bytes=payload,
+                )
+                exact_elapsed.append(time.perf_counter() - start)
+                if len(exact.index.entries) != expected_skills:
+                    raise AssertionError("unexpected exact-limit inventory")
+                if dict(counts) != success_counts:
+                    raise AssertionError(f"exact-limit counts drift: {counts}")
+                if early_refusal_contract and any(
+                    (success_counts or {}).get(key, 0)
+                    for key in ("parse_skill_unbounded", "hash_path", "hash_file")
+                ):
+                    raise AssertionError(f"success used unbounded payload work: {success_counts}")
 
                 generation += 1
                 for key in counts:
@@ -343,6 +389,12 @@ def main() -> int:
                         "elapsed_seconds": refresh_elapsed,
                         "median_seconds": statistics.median(refresh_elapsed),
                         "counts_per_run": success_counts,
+                    },
+                    "exact_limit": {
+                        "elapsed_seconds": exact_elapsed,
+                        "median_seconds": statistics.median(exact_elapsed),
+                        "counts_per_run": success_counts,
+                        "limit_bytes": payload,
                     },
                     "refusal": {
                         "elapsed_seconds": refusal_elapsed,

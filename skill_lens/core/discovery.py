@@ -16,6 +16,9 @@ import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Any
+
+import yaml
 
 from skill_lens.core import paths
 from skill_lens.core.cancellation import check_cancelled
@@ -58,6 +61,338 @@ MAX_PI_WALK_DEPTH = 16
 MAX_STANDALONE_QUALIFICATION_BYTES = 1024 * 1024
 
 _MIB = 1024 * 1024
+
+_LINE_BREAK_CHARS = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
+_LINE_BREAK_TRANSLATION = str.maketrans(
+    {ord(char): "\n" for char in "\n\v\f\x1c\x1d\x1e\x85\u2028\u2029"}
+)
+_YAML_STR_TAG = "tag:yaml.org,2002:str"
+_YAML_NUMERIC_TAGS = frozenset({"tag:yaml.org,2002:int", "tag:yaml.org,2002:float"})
+
+
+class _QualificationRejected(Exception):
+    """A bounded frontmatter probe proved the document does not qualify."""
+
+
+class _FrontmatterCaptureStream:
+    """Stream frontmatter text to a YAML parser without retaining the file body.
+
+    Matches :func:`parser.split_frontmatter`: all leading BOMs are stripped,
+    every ``str.splitlines`` boundary ends a line, and a closing fence counts
+    only after its complete line (including at EOF) is exactly ``---`` around
+    surrounding whitespace. An unfinished line ending in three dashes is never a
+    closing fence. Bytes after the fence are decoded only to validate UTF-8,
+    and long incidental lines are passed through in chunks rather than kept.
+    """
+
+    def __init__(self, handle: Any, cancelled: Callable[[], bool] | None = None) -> None:
+        self._handle = handle
+        self._cancelled = cancelled
+        self._decoder = codecs.getincrementaldecoder("utf-8")()
+        self._first_raw = True
+        self._eof = False
+        self._closed = False
+        self._body_checked = False
+        self._pending_cr = False
+        self._stage = "bom"
+        self._first_dashes = 0
+        self._first_only_ws = True
+        self._line_mode = "lead"
+        self._candidate: list[str] = []
+        self._out: list[str] = []
+
+    def read(self, size: int | None = -1) -> str:
+        check_cancelled(self._cancelled)
+        while not self._out and not self._closed and not self._eof:
+            self._pull_chunk()
+        if not self._out:
+            if self._closed and not self._body_checked:
+                self._drain_body()
+            return ""
+        data = "".join(self._out)
+        self._out.clear()
+        if size is None or size < 0 or len(data) <= size:
+            return data
+        self._out.append(data[size:])
+        return data[:size]
+
+    def finish(self) -> None:
+        if not self._closed:
+            raise _QualificationRejected
+        if not self._body_checked:
+            self._drain_body()
+
+    def _pull_chunk(self) -> None:
+        check_cancelled(self._cancelled)
+        chunk = self._handle.read(4096 if self._first_raw else 64 * 1024)
+        if not chunk:
+            if self._eof:
+                return
+            self._eof = True
+            if self._pending_cr:
+                self._pending_cr = False
+                self._feed("\n")
+            try:
+                tail = self._decoder.decode(b"", final=True)
+            except UnicodeDecodeError as err:
+                raise _QualificationRejected from err
+            if tail:
+                self._feed(self._translate(tail))
+            self._finish_eof()
+            return
+        self._first_raw = False
+        try:
+            text = self._decoder.decode(chunk)
+        except UnicodeDecodeError as err:
+            raise _QualificationRejected from err
+        if text:
+            self._feed(self._translate(text))
+
+    def _translate(self, text: str) -> str:
+        prefix = ""
+        if self._pending_cr:
+            prefix = "\n"
+            self._pending_cr = False
+            if text.startswith("\n"):
+                text = text[1:]
+        if text.endswith("\r"):
+            text = text[:-1]
+            self._pending_cr = True
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        return prefix + text.translate(_LINE_BREAK_TRANSLATION)
+
+    def _feed(self, text: str) -> None:
+        index = 0
+        length = len(text)
+        while index < length and not self._closed:
+            if self._stage == "bom":
+                while index < length and text[index] == "\ufeff":
+                    index += 1
+                if index >= length:
+                    return
+                self._stage = "first"
+            elif self._stage == "first":
+                char = text[index]
+                if char == "\n":
+                    if self._first_dashes != 3 or not self._first_only_ws:
+                        raise _QualificationRejected
+                    self._stage = "header"
+                    index += 1
+                else:
+                    if self._first_dashes < 3:
+                        if char != "-":
+                            raise _QualificationRejected
+                        self._first_dashes += 1
+                    elif not char.isspace():
+                        raise _QualificationRejected
+                    index += 1
+            elif self._stage == "header":
+                if self._line_mode == "content":
+                    newline = text.find("\n", index)
+                    if newline == -1:
+                        self._out.append(text[index:])
+                        return
+                    self._out.append(text[index:newline])
+                    self._finish_line()
+                    index = newline + 1
+                    continue
+                char = text[index]
+                if char == "\n":
+                    self._finish_line()
+                else:
+                    self._consume_line_char(char)
+                index += 1
+            else:
+                return
+
+    def _consume_line_char(self, char: str) -> None:
+        mode = self._line_mode
+        if mode == "lead" and char.isspace():
+            self._candidate.append(char)
+            return
+        if mode == "lead" and char == "-":
+            self._candidate.append(char)
+            self._line_mode = "d1"
+            return
+        if mode == "d1" and char == "-":
+            self._candidate.append(char)
+            self._line_mode = "d2"
+            return
+        if mode == "d2" and char == "-":
+            self._candidate.append(char)
+            self._line_mode = "d3"
+            return
+        if mode == "d3" and char.isspace():
+            self._candidate.append(char)
+            self._line_mode = "after3"
+            return
+        if mode == "after3" and char.isspace():
+            self._candidate.append(char)
+            return
+        self._out.append("".join(self._candidate))
+        self._candidate.clear()
+        self._out.append(char)
+        self._line_mode = "content"
+
+    def _finish_line(self, *, at_eof: bool = False) -> None:
+        mode = self._line_mode
+        if mode in ("d3", "after3"):
+            self._candidate.clear()
+            self._closed = True
+            self._stage = "closed"
+            return
+        self._out.append("".join(self._candidate))
+        self._candidate.clear()
+        if not at_eof:
+            self._out.append("\n")
+        self._line_mode = "lead"
+
+    def _finish_eof(self) -> None:
+        if self._closed:
+            return
+        if self._stage != "header":
+            raise _QualificationRejected
+        if self._line_mode == "lead" and not self._candidate:
+            raise _QualificationRejected
+        self._finish_line(at_eof=True)
+        if not self._closed:
+            raise _QualificationRejected
+
+    def _drain_body(self) -> None:
+        check_cancelled(self._cancelled)
+        try:
+            while True:
+                check_cancelled(self._cancelled)
+                chunk = self._handle.read(64 * 1024)
+                if not chunk:
+                    break
+                self._decoder.decode(chunk)
+            self._decoder.decode(b"", final=True)
+        except UnicodeDecodeError as err:
+            raise _QualificationRejected from err
+        self._body_checked = True
+
+
+def _yaml_scalar_tag(resolver: Any, event: Any) -> str:
+    if event.tag is not None:
+        return str(event.tag)
+    return str(resolver.resolve(yaml.nodes.ScalarNode, event.value, event.implicit))
+
+
+def _yaml_scalar_description_allowed(resolver: Any, event: Any) -> bool:
+    tag = _yaml_scalar_tag(resolver, event)
+    if tag == _YAML_STR_TAG:
+        return bool(str(event.value).strip())
+    return tag in _YAML_NUMERIC_TAGS
+
+
+def _frontmatter_stream_has_description(
+    stream: _FrontmatterCaptureStream,
+    cancelled: Callable[[], bool] | None,
+) -> bool:
+    """Qualify streamed frontmatter with the same description rules as parsing."""
+    resolver = yaml.resolver.Resolver()
+    anchors: dict[str, bool] = {}
+    stack: list[str] = []
+    documents = 0
+    expect_key = True
+    pending_is_desc = False
+    complex_key_pending = False
+    description_ok = False
+    saw_root = False
+    try:
+        events = yaml.parse(stream, Loader=yaml.SafeLoader)
+        for event in events:
+            check_cancelled(cancelled)
+            if isinstance(event, (yaml.StreamStartEvent, yaml.StreamEndEvent)):
+                continue
+            if isinstance(event, yaml.DocumentStartEvent):
+                documents += 1
+                if documents > 1:
+                    return False
+                stack.clear()
+                expect_key = True
+                pending_is_desc = False
+                complex_key_pending = False
+                saw_root = False
+                continue
+            if isinstance(event, yaml.DocumentEndEvent):
+                continue
+            if isinstance(event, yaml.ScalarEvent):
+                scalar_ok = _yaml_scalar_description_allowed(resolver, event)
+                if isinstance(event.anchor, str):
+                    anchors[event.anchor] = scalar_ok
+                if len(stack) != 1:
+                    continue
+                if expect_key:
+                    pending_is_desc = (
+                        _yaml_scalar_tag(resolver, event) == _YAML_STR_TAG
+                        and event.value == "description"
+                    )
+                    expect_key = False
+                else:
+                    if pending_is_desc:
+                        description_ok = scalar_ok
+                    pending_is_desc = False
+                    expect_key = True
+                continue
+            if isinstance(event, yaml.AliasEvent):
+                if len(stack) == 1:
+                    if expect_key:
+                        pending_is_desc = False
+                        expect_key = False
+                    else:
+                        if pending_is_desc:
+                            description_ok = anchors.get(str(event.anchor), False)
+                        pending_is_desc = False
+                        expect_key = True
+                continue
+            if isinstance(event, (yaml.MappingStartEvent, yaml.SequenceStartEvent)):
+                if not saw_root:
+                    if not isinstance(event, yaml.MappingStartEvent):
+                        return False
+                    saw_root = True
+                    stack.append("root")
+                    continue
+                if not stack:
+                    return False
+                if len(stack) == 1:
+                    if expect_key:
+                        complex_key_pending = True
+                    elif pending_is_desc:
+                        description_ok = False
+                stack.append("nested")
+                continue
+            if isinstance(event, (yaml.MappingEndEvent, yaml.SequenceEndEvent)):
+                if not stack:
+                    continue
+                popped = stack.pop()
+                if popped == "root":
+                    continue
+                if len(stack) == 1:
+                    if complex_key_pending:
+                        expect_key = False
+                        pending_is_desc = False
+                        complex_key_pending = False
+                    else:
+                        expect_key = True
+                        pending_is_desc = False
+                continue
+    except (yaml.YAMLError, _QualificationRejected):
+        return False
+    try:
+        stream.finish()
+    except _QualificationRejected:
+        return False
+    return saw_root and bool(stack == []) and description_ok
+
+
+def _complete_lines_text(text: str) -> str:
+    """Keep only complete lines from a bounded prefix (including EOF lines later)."""
+    if not text or text[-1] in _LINE_BREAK_CHARS:
+        return text
+    last_break = max(text.rfind(char) for char in _LINE_BREAK_CHARS)
+    return text[: last_break + 1] if last_break >= 0 else ""
 
 
 class SearchRefused(Exception):
@@ -492,75 +827,19 @@ def _qualified_standalone_prefix_capture(
 ) -> bool:
     """Capture-mode standalone qualification without bulk-reading the body.
 
-    Incidental Markdown is rejected as soon as its opening bytes are not a
-    frontmatter fence. A header spanning chunks is streamed until the closing
-    fence gives a decision; a valid description is then admitted only after the
-    remaining bytes decode as UTF-8 (checked without retaining them). An open
-    header beyond the probe bound is inconclusive and kept as a candidate for
-    full sizing rather than dropped or reported as a search refusal.
+    Incidental Markdown is rejected as soon as its opening bytes cannot be a
+    frontmatter fence. Otherwise the header is streamed until a complete closing
+    fence or EOF decides eligibility, matching live discovery even for long,
+    invalid or unclosed headers without retaining unbounded text. A valid
+    description is admitted only after the remaining bytes decode as UTF-8.
     """
+    del max_bytes
     check_cancelled(cancelled)
     try:
         with path.open("rb") as handle:
-            prefix = handle.read(3)
-            if prefix == b"\xef\xbb\xbf":
-                prefix = handle.read(3)
-            else:
-                prefix += handle.read(1)
-            if prefix[:3] != b"---" or len(prefix) < 3:
-                return False
-            decoder = codecs.getincrementaldecoder("utf-8")()
-            try:
-                text = decoder.decode(prefix)
-            except UnicodeDecodeError:
-                return False
-            bytes_read = len(prefix)
-            while True:
-                check_cancelled(cancelled)
-                normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-                lines = normalized.split("\n")
-                if ("\n" in normalized or "\r" in normalized) and lines[0].strip() != "---":
-                    return False
-                if lines and lines[0].strip() == "---":
-                    header_lines = lines[1:]
-                    closing: int | None = None
-                    for idx, line in enumerate(header_lines):
-                        if line.strip() == "---":
-                            closing = idx
-                            break
-                    if closing is not None:
-                        header_text = "\n".join(header_lines[:closing])
-                        if not frontmatter_has_description(header_text):
-                            return False
-                        while True:
-                            check_cancelled(cancelled)
-                            chunk = handle.read(64 * 1024)
-                            if not chunk:
-                                try:
-                                    decoder.decode(b"", final=True)
-                                except UnicodeDecodeError:
-                                    return False
-                                return True
-                            bytes_read += len(chunk)
-                            try:
-                                decoder.decode(chunk)
-                            except UnicodeDecodeError:
-                                return False
-                if bytes_read > max_bytes:
-                    return True
-                chunk = handle.read(64 * 1024)
-                if not chunk:
-                    try:
-                        decoder.decode(b"", final=True)
-                    except UnicodeDecodeError:
-                        return False
-                    return False
-                bytes_read += len(chunk)
-                try:
-                    text += decoder.decode(chunk)
-                except UnicodeDecodeError:
-                    return False
-    except OSError:
+            stream = _FrontmatterCaptureStream(handle, cancelled)
+            return _frontmatter_stream_has_description(stream, cancelled)
+    except (OSError, _QualificationRejected):
         return False
 
 
@@ -589,16 +868,15 @@ def _qualified_standalone_prefix(
     if read is None:
         return False
     text, truncated = read
-    complete_text = text
-    if truncated:
-        # A cutoff partway through a line can make the first part look like a
-        # closing YAML fence. Only complete lines can qualify the document.
-        complete_text = text[: text.rfind("\n") + 1]
+    # A cutoff partway through a line can make the first part look like a
+    # closing YAML fence. Only complete lines can qualify the document.
+    complete_text = _complete_lines_text(text) if truncated else text
     frontmatter_text, _body = split_frontmatter(complete_text)
     if frontmatter_text is not None:
         return frontmatter_has_description(frontmatter_text)
     stripped = text.lstrip("\ufeff")
-    first_line = stripped.split("\n", 1)[0]
+    stripped_lines = stripped.splitlines()
+    first_line = stripped_lines[0] if stripped_lines else ""
     if (
         truncated
         and stripped.startswith(FRONTMATTER_DELIM)
@@ -1012,6 +1290,7 @@ class _BuiltPayload:
     content_hash: str | None
     traversal_complete: bool
     traversal_error: str | None
+    payload_bytes: int = 0
 
 
 def _measure_pending_payload(
@@ -1125,6 +1404,11 @@ def discover(
     index = DiscoveryIndex(home=str(home), cwd=str(cwd))
     budgeted = max_payload_bytes is not None and max_payload_bytes > 0
     capture_mode = capture_prepare is not None or capture_validate is not None
+    capture_budget = (
+        _PayloadBudget(capture_limit)
+        if capture_mode and capture_limit is not None and capture_limit > 0
+        else None
+    )
     strict_qualification = not capture_mode
     qualification_bytes: int | None = None
     if budgeted and max_payload_bytes is not None:
@@ -1292,6 +1576,8 @@ def discover(
                             validated = capture_validate(entrypoint, is_file, canonical)
                             if validated is not None:
                                 check_cancelled(cancelled)
+                                if capture_budget is not None:
+                                    capture_budget.add(validated.payload_bytes)
                                 built_payloads[resolved] = validated
                                 index.entries.append(
                                     _entry_from_payload(
@@ -1304,6 +1590,7 @@ def discover(
                             is_file,
                             hit,
                             canonical=canonical,
+                            budget=capture_budget,
                             cancelled=cancelled,
                         )
                         if resolved is not None:
@@ -1375,6 +1662,7 @@ def discover(
                 item.is_file,
                 item.hit,
                 canonical=item.canonical,
+                budget=capture_budget,
                 cancelled=cancelled,
                 prelisted_paths=relative_paths,
             )
@@ -1456,6 +1744,7 @@ def _build_entry(
                     entrypoint,
                     max_bytes=budget.remaining,
                     cancelled=cancelled,
+                    relative_paths=prelisted_paths,
                 )
         except PayloadLimitExceeded as err:
             consumed = budget.consumed if budget is not None else 0

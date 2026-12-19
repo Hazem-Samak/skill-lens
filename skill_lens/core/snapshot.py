@@ -25,6 +25,7 @@ from skill_lens.core.diff import build_diff_report
 from skill_lens.core.discovery import (
     DiscoveredEntry,
     DiscoveryIndex,
+    SkillPayloadTooLarge,
     _BuiltPayload,
     _PendingEntry,
     canonical_key,
@@ -470,13 +471,18 @@ def capture_session(
         return listings
 
     check_cancelled(cancelled)
-    index_1 = live_discovery(
-        cwd=cwd,
-        registry=registry_dict,
-        cancelled=cancelled,
-        capture_prepare=prepare_capture,
-        capture_limit=limit,
-    )
+    try:
+        index_1 = live_discovery(
+            cwd=cwd,
+            registry=registry_dict,
+            cancelled=cancelled,
+            capture_prepare=prepare_capture,
+            capture_limit=limit,
+        )
+    except SkillPayloadTooLarge as err:
+        if limit is None:
+            raise
+        raise SnapshotTooLarge(total_bytes=err.total_bytes, limit_bytes=limit) from err
     norm_home = Path(index_1.home)
     norm_cwd = Path(index_1.cwd)
 
@@ -672,7 +678,7 @@ def capture_session(
             return None
         expected = expected_by_canonical.get(canonical.resolved_path)
         if expected is None:
-            return None
+            raise SnapshotChanged("Files changed while scanning. Press r to retry.")
         if (
             expected.entrypoint_path != str(entrypoint)
             or expected.is_file != is_file
@@ -680,10 +686,10 @@ def capture_session(
             or not expected.traversal_complete
             or expected.content_hash is None
         ):
-            return None
+            raise SnapshotChanged("Files changed while scanning. Press r to retry.")
         captured = captured_files.get(canonical_key(expected))
         if captured is None:
-            return None
+            raise SnapshotChanged("Files changed while scanning. Press r to retry.")
         root = Path(canonical.resolved_path)
 
         def guard_growth(path: Path, expected_len: int) -> None:
@@ -733,16 +739,20 @@ def capture_session(
             content_hash=expected.content_hash,
             traversal_complete=True,
             traversal_error=None,
+            payload_bytes=sum(len(cf.data) for cf in captured),
         )
 
     check_cancelled(cancelled)
-    index_2 = live_discovery(
-        cwd=cwd,
-        registry=registry_dict,
-        cancelled=cancelled,
-        capture_validate=validate_capture,
-        capture_limit=limit,
-    )
+    try:
+        index_2 = live_discovery(
+            cwd=cwd,
+            registry=registry_dict,
+            cancelled=cancelled,
+            capture_validate=validate_capture,
+            capture_limit=limit,
+        )
+    except SkillPayloadTooLarge as err:
+        raise SnapshotChanged("Files changed while scanning. Press r to retry.") from err
     check_cancelled(cancelled)
 
     if index_1.home != index_2.home or index_1.cwd != index_2.cwd:

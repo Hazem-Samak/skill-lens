@@ -277,7 +277,11 @@ def _hash_file_bounded(
 
 
 def hash_path_bounded(
-    path: Path, *, max_bytes: int, cancelled: Callable[[], bool] | None = None
+    path: Path,
+    *,
+    max_bytes: int,
+    cancelled: Callable[[], bool] | None = None,
+    relative_paths: Sequence[Path] | None = None,
 ) -> tuple[str, int]:
     """Fingerprint a file or directory, refusing to read past ``max_bytes``.
 
@@ -285,6 +289,8 @@ def hash_path_bounded(
     :func:`hash_path`; the count is the payload size, counted once per file even
     when its text hash needed a decode attempt. Support files are streamed, so a
     file that grew after a pre-flight measurement cannot be read without bound.
+    A caller that already holds a fresh ordered listing may pass it through
+    ``relative_paths`` instead of walking the directory again.
     """
     check_cancelled(cancelled)
     if max_bytes < 0:
@@ -292,7 +298,10 @@ def hash_path_bounded(
     if path.is_dir():
         hasher = hashlib.sha256()
         total = 0
-        for relative in iter_files(path, cancelled=cancelled):
+        paths = (
+            relative_paths if relative_paths is not None else iter_files(path, cancelled=cancelled)
+        )
+        for relative in paths:
             check_cancelled(cancelled)
             remaining = max_bytes - total
             try:
