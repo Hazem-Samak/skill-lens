@@ -1067,8 +1067,9 @@ class CompareScreen(Screen[None]):
 
         summary.update(_literal(self._summary_text(report)))
         if not report.entries:
-            placeholder.update(_literal(COMPARE_EMPTY_TEXT))
-            placeholder.display = True
+            if not report.notes:
+                placeholder.update(_literal(COMPARE_EMPTY_TEXT))
+                placeholder.display = True
         else:
             widths = self._column_widths_for_result(report, snapshot)
             if widths is None:

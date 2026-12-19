@@ -62,7 +62,7 @@ streams are interactive. Use `skill-lens --plain` for command help.
 | `skill-lens why <skill> --agent <id>` | Which copy an agent uses and the evidence behind that choice. |
 | `skill-lens diff <skill>` | A unified diff between differing copies. |
 | `skill-lens agents` | Known agents and the evidence for their precedence rules. |
-| `skill-lens compare --agent A --agent B` | Skills two agents share and where their inventories differ. |
+| `skill-lens compare --agent A --agent B` | Skills two agents effectively share and where their winners or availability differ. |
 | `skill-lens doctor [--suggest]` | Broken links, metadata problems, budget warnings, and supported next steps. |
 | `skill-lens report` | A shareable inventory and diagnostics report, with an optional agent comparison. |
 

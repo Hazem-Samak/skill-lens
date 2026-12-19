@@ -11,13 +11,22 @@ different content are called out as divergences, exactly the state where
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
+from skill_lens.core.config import (
+    ResolvedAgentControls,
+    resolve_agent_controls,
+)
 from skill_lens.core.discovery import DiscoveredEntry, DiscoveryIndex, discover
+from skill_lens.core.lookup import build_candidate_lookup
+from skill_lens.core.resolver import lookup_names_for_entry, resolve_skill
 from skill_lens.core.snapshot_models import FrozenDiscoveryIndex
 from skill_lens.core.system import live_discovery
 from skill_lens.models.compare import CompareEntry, CompareReport
-from skill_lens.models.enums import CompareRelation
+from skill_lens.models.enums import CompareRelation, HeadlineState
+from skill_lens.models.resolution import CandidateResolution, ResolutionReport
 from skill_lens.registry.loader import AgentDefinition, load_registry
 
 
@@ -39,6 +48,120 @@ def validate_compare_agents(
     return definition_a, definition_b
 
 
+@dataclass(frozen=True, slots=True)
+class _SideResult:
+    """The effective result of one agent for one diff-friendly query name."""
+
+    active: CandidateResolution | None = None
+    entry: DiscoveredEntry | None = None
+    conflict: HeadlineState | None = None
+    excluded: tuple[HeadlineState, ...] = ()
+
+
+def _require(agent_id: str, agents: dict[str, AgentDefinition]) -> AgentDefinition:
+    """Fetch one definition or raise the CLI-friendly ``KeyError``."""
+    definition = agents.get(agent_id)
+    if definition is None:
+        known = ", ".join(sorted(agents))
+        raise KeyError(f"unknown agent '{agent_id}'. Known agents: {known}")
+    return definition
+
+
+def _source_entry(
+    discovery: DiscoveryIndex | FrozenDiscoveryIndex,
+    candidate: CandidateResolution,
+) -> DiscoveredEntry | None:
+    """Match the resolving installation to its exact discovery entry."""
+    installation = candidate.installation
+    for entry in discovery.entries:
+        key = entry.canonical_path or entry.entrypoint_path
+        if key != installation.canonical_path:
+            continue
+        paths = {
+            entry.entrypoint_path,
+            *entry.entrypoint_paths,
+            *(hit.entrypoint_path for hit in entry.hits),
+        }
+        if installation.entrypoint_path in paths:
+            return entry
+    return None
+
+
+def _side_result(
+    report: ResolutionReport,
+    discovery: DiscoveryIndex | FrozenDiscoveryIndex,
+) -> _SideResult:
+    if not report.found:
+        return _SideResult()
+    conflicts = [
+        candidate.state
+        for candidate in report.candidates
+        if candidate.state in (HeadlineState.AMBIGUOUS, HeadlineState.COEXISTS)
+    ]
+    if report.headline in (HeadlineState.AMBIGUOUS, HeadlineState.COEXISTS) or conflicts:
+        state = (
+            report.headline
+            if report.headline in (HeadlineState.AMBIGUOUS, HeadlineState.COEXISTS)
+            else conflicts[0]
+        )
+        return _SideResult(conflict=state)
+    active = [
+        candidate for candidate in report.candidates if candidate.state is HeadlineState.ACTIVE
+    ]
+    if len(active) == 1:
+        return _SideResult(active=active[0], entry=_source_entry(discovery, active[0]))
+    if len(active) > 1:
+        return _SideResult(conflict=HeadlineState.AMBIGUOUS)
+    excluded: list[HeadlineState] = []
+    for candidate in report.candidates:
+        if (
+            candidate.state in (HeadlineState.DISABLED, HeadlineState.INVALID)
+            and candidate.state not in excluded
+        ):
+            excluded.append(candidate.state)
+    return _SideResult(excluded=tuple(excluded))
+
+
+def _verified_content(entry: DiscoveredEntry | None) -> bool:
+    return entry is not None and entry.traversal_complete and entry.content_hash is not None
+
+
+def _conflict_note(
+    agent_id: str,
+    agent_name: str,
+    name: str,
+    state: HeadlineState,
+) -> str:
+    return (
+        f"{agent_name} ({agent_id}) has skill '{name}' in state '{state.value}'; "
+        f"excluded from comparison counts. Run "
+        f"'skill-lens why {name} --agent {agent_id}' to inspect it."
+    )
+
+
+def _exclusion_note(
+    agent_id: str,
+    agent_name: str,
+    name: str,
+    states: tuple[HeadlineState, ...],
+) -> str:
+    shown = ", ".join(state.value for state in states)
+    return (
+        f"Excluded from comparison for {agent_name} ({agent_id}): skill '{name}' is {shown}. "
+        f"Run 'skill-lens why {name} --agent {agent_id}' to inspect it."
+    )
+
+
+def _controls_error_note(
+    agent_id: str,
+    agent_name: str,
+    controls: ResolvedAgentControls | None,
+) -> str | None:
+    if controls is None or not controls.errors:
+        return None
+    return f"Configuration errors for {agent_name} ({agent_id}): {'; '.join(controls.errors)}"
+
+
 def build_compare_report(
     agent_a: str,
     agent_b: str,
@@ -46,6 +169,10 @@ def build_compare_report(
     cwd: Path,
     index: DiscoveryIndex | FrozenDiscoveryIndex | None = None,
     registry: dict[str, AgentDefinition] | None = None,
+    *,
+    controls: Mapping[str, ResolvedAgentControls] | None = None,
+    disabled_overrides: Mapping[str, frozenset[str]] | None = None,
+    display_paths: Mapping[str, str] | None = None,
 ) -> CompareReport:
     """Compare the skills two agents can reach, name by name.
 
@@ -61,83 +188,195 @@ def build_compare_report(
     definition_a, definition_b = validate_compare_agents(agent_a, agent_b, agents)
 
     discovery = index if index is not None else discover(home, cwd, agents)
+    frozen = isinstance(discovery, FrozenDiscoveryIndex)
+    candidate_lookup = (
+        discovery.candidate_lookup
+        if isinstance(discovery, FrozenDiscoveryIndex)
+        else build_candidate_lookup(discovery.entries)
+    )
+    effective_home = Path(discovery.home)
+    effective_cwd = Path(discovery.cwd)
 
-    by_agent: dict[str, dict[str, list[DiscoveredEntry]]] = {agent_a: {}, agent_b: {}}
+    def side_controls(
+        agent_id: str,
+        definition: AgentDefinition,
+    ) -> tuple[ResolvedAgentControls | None, frozenset[str] | None]:
+        if controls is not None or disabled_overrides is not None:
+            captured = controls.get(agent_id) if controls is not None else None
+            if captured is not None:
+                return captured, None
+            overrides = (
+                disabled_overrides.get(agent_id, frozenset())
+                if disabled_overrides is not None
+                else frozenset()
+            )
+            return None, overrides
+        if frozen:
+            return None, frozenset()
+        return resolve_agent_controls(definition, effective_home, effective_cwd), None
+
+    controls_a, overrides_a = side_controls(agent_a, definition_a)
+    controls_b, overrides_b = side_controls(agent_b, definition_b)
+
+    names_by_agent: dict[str, set[str]] = {agent_a: set(), agent_b: set()}
     for entry in discovery.entries:
-        for agent_id in (agent_a, agent_b):
-            if any(hit.agent_id == agent_id for hit in entry.hits):
-                by_agent[agent_id].setdefault(entry.name, []).append(entry)
+        for agent_id, definition in ((agent_a, definition_a), (agent_b, definition_b)):
+            names = lookup_names_for_entry(entry, definition)
+            if names:
+                names_by_agent[agent_id].update(names)
 
-    entries = [
-        _classify(
-            name,
-            by_agent[agent_a].get(name, []),
-            by_agent[agent_b].get(name, []),
-            agent_a,
-            agent_b,
-        )
-        for name in sorted(set(by_agent[agent_a]) | set(by_agent[agent_b]))
-    ]
-    notes: list[str] = []
+    entries: list[CompareEntry] = []
     verified_diverged: list[str] = []
     unverifiable_shared: dict[str, list[str]] = {}
     unverifiable_diff: dict[str, list[str]] = {}
+    conflict_notes: list[str] = []
+    exclusion_notes: list[str] = []
 
-    for c_entry in entries:
-        if c_entry.relation is not CompareRelation.DIVERGED:
+    all_names = sorted(names_by_agent[agent_a] | names_by_agent[agent_b])
+    for name in all_names:
+        report_a = resolve_skill(
+            name,
+            agent_a,
+            effective_cwd,
+            effective_home,
+            index=discovery,
+            registry=agents,
+            controls=controls_a,
+            disabled_overrides=overrides_a if controls_a is None else None,
+            display_paths=display_paths,
+            candidate_lookup=candidate_lookup,
+        )
+        report_b = resolve_skill(
+            name,
+            agent_b,
+            effective_cwd,
+            effective_home,
+            index=discovery,
+            registry=agents,
+            controls=controls_b,
+            disabled_overrides=overrides_b if controls_b is None else None,
+            display_paths=display_paths,
+            candidate_lookup=candidate_lookup,
+        )
+        side_a = _side_result(report_a, discovery)
+        side_b = _side_result(report_b, discovery)
+
+        if side_a.conflict is not None or side_b.conflict is not None:
+            if side_a.conflict is not None:
+                conflict_notes.append(
+                    _conflict_note(agent_a, definition_a.name, name, side_a.conflict)
+                )
+            if side_b.conflict is not None:
+                conflict_notes.append(
+                    _conflict_note(agent_b, definition_b.name, name, side_b.conflict)
+                )
             continue
-        list_a = by_agent[agent_a].get(c_entry.name, [])
-        list_b = by_agent[agent_b].get(c_entry.name, [])
-        if not list_a or not list_b:
-            continue
 
-        if c_entry.canonical_a and c_entry.canonical_a == c_entry.canonical_b:
-            target_a = next(
-                (e for e in list_a if e.canonical_path == c_entry.canonical_a),
-                list_a[0],
+        if side_a.active is None and side_a.excluded:
+            exclusion_notes.append(
+                _exclusion_note(agent_a, definition_a.name, name, side_a.excluded)
             )
-            target_b = next(
-                (e for e in list_b if e.canonical_path == c_entry.canonical_b),
-                list_b[0],
+        if side_b.active is None and side_b.excluded:
+            exclusion_notes.append(
+                _exclusion_note(agent_b, definition_b.name, name, side_b.excluded)
             )
-            reason = target_a.traversal_error or target_b.traversal_error or "denied"
-            unverifiable_shared.setdefault(reason, []).append(c_entry.name)
-            continue
 
-        item_a = list_a[0]
-        item_b = list_b[0]
-        if (
-            item_a.traversal_complete
-            and item_b.traversal_complete
-            and item_a.content_hash is not None
-            and item_b.content_hash is not None
-        ):
-            verified_diverged.append(c_entry.name)
-        else:
-            reason = (
-                (not item_a.traversal_complete and item_a.traversal_error)
-                or (not item_b.traversal_complete and item_b.traversal_error)
-                or "denied"
+        if side_a.active is not None and side_b.active is not None:
+            installation_a = side_a.active.installation
+            installation_b = side_b.active.installation
+            verified_a = _verified_content(side_a.entry)
+            verified_b = _verified_content(side_b.entry)
+            if verified_a and verified_b:
+                assert side_a.entry is not None and side_b.entry is not None
+                if side_a.entry.content_hash == side_b.entry.content_hash:
+                    relation = CompareRelation.SHARED
+                else:
+                    relation = CompareRelation.DIVERGED
+                    verified_diverged.append(name)
+            else:
+                relation = CompareRelation.DIVERGED
+                if installation_a.canonical_path == installation_b.canonical_path:
+                    reason = (
+                        (side_a.entry.traversal_error if side_a.entry else None)
+                        or (side_b.entry.traversal_error if side_b.entry else None)
+                        or "denied"
+                    )
+                    unverifiable_shared.setdefault(reason, []).append(name)
+                else:
+                    reason = (
+                        (
+                            side_a.entry.traversal_error
+                            if side_a.entry is not None and not side_a.entry.traversal_complete
+                            else None
+                        )
+                        or (
+                            side_b.entry.traversal_error
+                            if side_b.entry is not None and not side_b.entry.traversal_complete
+                            else None
+                        )
+                        or "denied"
+                    )
+                    unverifiable_diff.setdefault(reason, []).append(name)
+            entries.append(
+                CompareEntry(
+                    name=name,
+                    relation=relation,
+                    path_a=installation_a.entrypoint_path,
+                    path_b=installation_b.entrypoint_path,
+                    canonical_a=installation_a.canonical_path,
+                    canonical_b=installation_b.canonical_path,
+                )
             )
-            unverifiable_diff.setdefault(reason, []).append(c_entry.name)
+        elif side_a.active is not None:
+            installation_a = side_a.active.installation
+            entries.append(
+                CompareEntry(
+                    name=name,
+                    relation=CompareRelation.ONLY_A,
+                    path_a=installation_a.entrypoint_path,
+                    path_b=None,
+                    canonical_a=installation_a.canonical_path,
+                    canonical_b=None,
+                )
+            )
+        elif side_b.active is not None:
+            installation_b = side_b.active.installation
+            entries.append(
+                CompareEntry(
+                    name=name,
+                    relation=CompareRelation.ONLY_B,
+                    path_a=None,
+                    path_b=installation_b.entrypoint_path,
+                    canonical_a=None,
+                    canonical_b=installation_b.canonical_path,
+                )
+            )
 
+    notes: list[str] = []
     if verified_diverged:
         joined = ", ".join(f"'{name}'" for name in verified_diverged)
         notes.append(
             f"names where {agent_a} and {agent_b} read different copies: {joined}. "
             "Run 'skill-lens diff <name>' to see the text differences."
         )
-
-    for reason, names in sorted(unverifiable_shared.items()):
-        joined = ", ".join(f"'{name}'" for name in names)
+    for reason, reason_names in sorted(unverifiable_shared.items()):
+        joined = ", ".join(f"'{name}'" for name in reason_names)
         notes.append(
             f"names where {agent_a} and {agent_b} share a canonical copy "
             f"but content is unreadable or unverifiable ({reason}): {joined}."
         )
-
-    for reason, names in sorted(unverifiable_diff.items()):
-        joined = ", ".join(f"'{name}'" for name in names)
+    for reason, reason_names in sorted(unverifiable_diff.items()):
+        joined = ", ".join(f"'{name}'" for name in reason_names)
         notes.append(f"names where content is unreadable or unverifiable ({reason}): {joined}.")
+    notes.extend(conflict_notes)
+    notes.extend(exclusion_notes)
+    for agent_id, definition, used_controls in (
+        (agent_a, definition_a, controls_a),
+        (agent_b, definition_b, controls_b),
+    ):
+        error_note = _controls_error_note(agent_id, definition.name, used_controls)
+        if error_note is not None:
+            notes.append(error_note)
 
     return CompareReport(
         agent_a=agent_a,
@@ -151,105 +390,6 @@ def build_compare_report(
     )
 
 
-def _require(agent_id: str, agents: dict[str, AgentDefinition]) -> AgentDefinition:
-    """Fetch one definition or raise the CLI-friendly ``KeyError``."""
-    definition = agents.get(agent_id)
-    if definition is None:
-        known = ", ".join(sorted(agents))
-        raise KeyError(f"unknown agent '{agent_id}'. Known agents: {known}")
-    return definition
-
-
-def _entrypoint_for(agent_id: str, entry: DiscoveredEntry) -> str | None:
-    """The path *this* agent sees for this entry (its own hit, not the first)."""
-    for hit in entry.hits:
-        if hit.agent_id == agent_id:
-            return hit.entrypoint_path
-    return None
-
-
-def _classify(
-    name: str,
-    entries_a: list[DiscoveredEntry],
-    entries_b: list[DiscoveredEntry],
-    agent_a: str,
-    agent_b: str,
-) -> CompareEntry:
-    """One name, two agents: shared copy, divergent copies, or only one side.
-
-    An agent that reaches a name through *several* canonical copies (its own
-    ambiguous duplicates) is compared on the first entry discovery produced;
-    ``why`` and ``diff`` are the tools for that mess, ``compare`` only needs
-    to be honest that both sides exist.
-    """
-    if entries_a and entries_b:
-        canonicals_b = {entry.canonical_path for entry in entries_b if entry.canonical_path}
-        shared = next((entry for entry in entries_a if entry.canonical_path in canonicals_b), None)
-        # Incomplete discovery clears content_hash (content_hash is None); in
-        # merged indexes, if any reaching entrypoint has incomplete traversal, the
-        # canonical entry has traversal_complete=False and content_hash=None.
-        # The canonical SHARED branch checks both traversal_complete and
-        # content_hash to guarantee incomplete or unverified copies never certify SHARED.
-        if shared is not None and shared.traversal_complete and shared.content_hash is not None:
-            mirror = next(e for e in entries_b if e.canonical_path == shared.canonical_path)
-            return CompareEntry(
-                name=name,
-                relation=CompareRelation.SHARED,
-                path_a=_entrypoint_for(agent_a, shared),
-                path_b=_entrypoint_for(agent_b, mirror),
-                canonical_a=shared.canonical_path,
-                canonical_b=mirror.canonical_path,
-            )
-        # Separate canonical files. They still describe the same capability
-        # when the bytes match -- hashing a copy is what discovery already
-        # does for `diff`, so reuse it here instead of sending the user to
-        # `diff` for copies that would then report "no differences".
-        hash_a = entries_a[0].content_hash
-        hash_b = entries_b[0].content_hash
-        if (
-            hash_a is not None
-            and hash_a == hash_b
-            and entries_a[0].traversal_complete
-            and entries_b[0].traversal_complete
-        ):
-            return CompareEntry(
-                name=name,
-                relation=CompareRelation.SHARED,
-                path_a=_entrypoint_for(agent_a, entries_a[0]),
-                path_b=_entrypoint_for(agent_b, entries_b[0]),
-                canonical_a=entries_a[0].canonical_path,
-                canonical_b=entries_b[0].canonical_path,
-            )
-        if shared is not None:
-            mirror = next(e for e in entries_b if e.canonical_path == shared.canonical_path)
-            return CompareEntry(
-                name=name,
-                relation=CompareRelation.DIVERGED,
-                path_a=_entrypoint_for(agent_a, shared),
-                path_b=_entrypoint_for(agent_b, mirror),
-                canonical_a=shared.canonical_path,
-                canonical_b=mirror.canonical_path,
-            )
-        return CompareEntry(
-            name=name,
-            relation=CompareRelation.DIVERGED,
-            path_a=_entrypoint_for(agent_a, entries_a[0]),
-            path_b=_entrypoint_for(agent_b, entries_b[0]),
-            canonical_a=entries_a[0].canonical_path,
-            canonical_b=entries_b[0].canonical_path,
-        )
-    only_a = bool(entries_a)
-    side = entries_a if only_a else entries_b
-    return CompareEntry(
-        name=name,
-        relation=CompareRelation.ONLY_A if only_a else CompareRelation.ONLY_B,
-        path_a=_entrypoint_for(agent_a, side[0]) if only_a else None,
-        path_b=_entrypoint_for(agent_b, side[0]) if not only_a else None,
-        canonical_a=side[0].canonical_path if only_a else None,
-        canonical_b=side[0].canonical_path if not only_a else None,
-    )
-
-
 def run_compare(
     agent_a: str,
     agent_b: str,
@@ -257,6 +397,9 @@ def run_compare(
     *,
     index: DiscoveryIndex | FrozenDiscoveryIndex | None = None,
     registry: dict[str, AgentDefinition] | None = None,
+    controls: Mapping[str, ResolvedAgentControls] | None = None,
+    disabled_overrides: Mapping[str, frozenset[str]] | None = None,
+    display_paths: Mapping[str, str] | None = None,
 ) -> CompareReport:
     """Compare two agents against the live machine (used by the CLI).
 
@@ -276,4 +419,7 @@ def run_compare(
         Path(chosen_index.cwd),
         index=chosen_index,
         registry=agents,
+        controls=controls,
+        disabled_overrides=disabled_overrides,
+        display_paths=display_paths,
     )

@@ -623,18 +623,36 @@ def _ancestor_chain(cwd: Path, boundary: Path | None) -> list[Path]:
     return list(reversed(chain))
 
 
+def _sandbox_clamped_ancestors(agent: AgentDefinition, cwd: Path) -> list[Path]:
+    """Minimal #31 clamp: never let an explicit sandbox walk past its ceiling."""
+    if agent.id == "opencode":
+        boundary = paths.get_sandbox()
+    else:
+        boundary = find_walk_boundary(cwd, agent.walk_boundary)
+    sandbox = paths.get_sandbox()
+    if sandbox is not None:
+        try:
+            sandbox_resolved = sandbox.resolve()
+        except (OSError, RuntimeError):
+            sandbox_resolved = sandbox
+        try:
+            cwd_resolved = cwd.resolve()
+        except (OSError, RuntimeError):
+            cwd_resolved = cwd
+        if cwd_resolved == sandbox_resolved or sandbox_resolved in cwd_resolved.parents:
+            boundary = sandbox_resolved
+        else:
+            boundary = cwd_resolved
+    return _ancestor_chain(cwd, boundary)
+
+
 def collect_agent_config_paths(
     agent: AgentDefinition,
     home: Path,
     cwd: Path,
 ) -> list[Path]:
     """Collect all config file paths relevant to an agent in deterministic evaluation order."""
-    if agent.id == "opencode":
-        boundary = paths.get_sandbox()
-        ancestors = _ancestor_chain(cwd, boundary)
-    else:
-        boundary = find_walk_boundary(cwd, agent.walk_boundary)
-        ancestors = _ancestor_chain(cwd, boundary)
+    ancestors = _sandbox_clamped_ancestors(agent, cwd)
     paths_list: list[Path] = []
 
     if agent.id == "claude":
@@ -743,12 +761,7 @@ def resolve_agent_controls(
         except OSError:
             return None, "unreadable"
 
-    if agent.id == "opencode":
-        boundary = paths.get_sandbox()
-        ancestors = _ancestor_chain(cwd, boundary)
-    else:
-        boundary = find_walk_boundary(cwd, agent.walk_boundary)
-        ancestors = _ancestor_chain(cwd, boundary)
+    ancestors = _sandbox_clamped_ancestors(agent, cwd)
 
     # 1. Claude
     if agent.id == "claude":

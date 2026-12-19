@@ -1396,3 +1396,48 @@ def test_compare_first_visit_uses_frozen_files_and_registry_only(
     assert skill_file.read_bytes() == skill_bytes
     assert S_IMODE(skill_file.stat().st_mode) == skill_mode
     assert read_link(link) == target_before
+
+
+def test_compare_notes_only_does_not_claim_empty_and_renders_literal(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A notes-only comparison omits the empty message and never parses markup."""
+    from skill_lens.models.compare import CompareReport
+
+    def notes_only(snapshot: Any, agent_a: str, agent_b: str) -> CompareReport:
+        return CompareReport(
+            agent_a=agent_a,
+            agent_b=agent_b,
+            agent_a_name="Claude Code",
+            agent_b_name="OpenAI Codex",
+            home=str(mock_home),
+            cwd=str(mock_home),
+            entries=(),
+            notes=("Literal [red]note[/red] </script>",),
+        )
+
+    monkeypatch.setattr(app_module, "snapshot_compare", notes_only)
+
+    async def _run() -> None:
+        app = SkillLensApp(home=mock_home, cwd=mock_home)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await _wait_ready(pilot, app)
+            await pilot.press("c")
+            await pilot.pause()
+            screen = app.screen
+            assert isinstance(screen, CompareScreen)
+            await _select_pair_by_keys(pilot, screen, "claude", "codex")
+            screen = await _wait_compare(pilot, app)
+            statics = "\n".join(
+                str(item.content)
+                for item in screen.query_one("#compare-result", Vertical).query(Static)
+            )
+            assert "Literal [red]note[/red] </script>" in statics
+            assert "Neither agent has any skills installed." not in statics
+            await pilot.press("J")
+            await pilot.pause()
+            view = screen.query_one("#compare-json", JsonView)
+            assert "Literal [red]note[/red] </script>" in view.document
+            assert '"entries": []' in view.document
+
+    asyncio.run(_run())

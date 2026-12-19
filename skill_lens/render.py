@@ -485,24 +485,25 @@ def render_compare(report: CompareReport, console: Console | None = None) -> Non
     )
     console.print()
 
-    if not report.entries:
+    if not report.entries and not report.notes:
         console.print(f"[dim]{COMPARE_EMPTY_TEXT}[/dim]")
         return
 
-    table = Table(show_header=True, header_style="bold")
-    table.add_column("Skill Name")
-    table.add_column("Relation")
-    table.add_column("Path A", overflow="fold")
-    table.add_column("Path B", overflow="fold")
-    for entry in report.entries:
-        label, style = RELATION_LABEL[entry.relation]
-        table.add_row(
-            Text(_safe(entry.name)),
-            Text(label, style=style),
-            Text(_safe(_short(entry.path_a))) if entry.path_a else Text("-"),
-            Text(_safe(_short(entry.path_b))) if entry.path_b else Text("-"),
-        )
-    console.print(table)
+    if report.entries:
+        table = Table(show_header=True, header_style="bold")
+        table.add_column("Skill Name")
+        table.add_column("Relation")
+        table.add_column("Path A", overflow="fold")
+        table.add_column("Path B", overflow="fold")
+        for entry in report.entries:
+            label, style = RELATION_LABEL[entry.relation]
+            table.add_row(
+                Text(_safe(entry.name)),
+                Text(label, style=style),
+                Text(_safe(_short(entry.path_a))) if entry.path_a else Text("-"),
+                Text(_safe(_short(entry.path_b))) if entry.path_b else Text("-"),
+            )
+        console.print(table)
 
     for note in report.notes:
         console.print(f"[yellow]Note:[/yellow] {escape(_safe(note))}", emoji=False)

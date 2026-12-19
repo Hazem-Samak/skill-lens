@@ -1,0 +1,448 @@
+"""Compare uses each agent's effective resolution, controls and captured state (#31)."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+from rich.console import Console
+from typer.testing import CliRunner
+
+import skill_lens.core.compare as compare_module
+from skill_lens.cli import app
+from skill_lens.core import paths
+from skill_lens.core.compare import build_compare_report
+from skill_lens.core.discovery import discover
+from skill_lens.core.report import run_report
+from skill_lens.core.resolver import resolve_skill
+from skill_lens.core.snapshot import capture_session, snapshot_compare
+from skill_lens.core.snapshot_models import FrozenDiscoveryIndex
+from skill_lens.models import dumps
+from skill_lens.models.compare import CompareReport
+from skill_lens.models.enums import CompareRelation, HeadlineState
+from skill_lens.registry.loader import load_registry
+from skill_lens.render import render_compare
+from tests.fixtures.builders import make_skill, symlink, write_text
+from tests.fixtures.oshelpers import deny_read, restore_read
+
+
+def _entry(report: CompareReport, name: str) -> Any:
+    return next(entry for entry in report.entries if entry.name == name)
+
+
+def test_compare_uses_effective_winners_disabled_and_cli(mock_home: Path) -> None:
+    home = mock_home.resolve()
+    paths.set_sandbox(home)
+    project = home / "project"
+    (project / ".git").mkdir(parents=True)
+    personal = home / ".claude" / "skills" / "shared"
+    project_copy = project / ".claude" / "skills" / "shared"
+    codex_link = home / ".codex" / "skills" / "shared"
+    make_skill(personal, "shared", "Personal.", body="personal body\n")
+    make_skill(project_copy, "shared", "Project.", body="project body\n")
+    symlink(project_copy, codex_link)
+    registry = load_registry()
+    why_claude = resolve_skill("shared", "claude", project, home, registry=registry)
+    assert why_claude.headline is HeadlineState.ACTIVE
+    active_claude = next(c for c in why_claude.candidates if c.state is HeadlineState.ACTIVE)
+    assert active_claude.installation.entrypoint_path == str(personal)
+    why_codex = resolve_skill("shared", "codex", project, home, registry=registry)
+    assert why_codex.headline is HeadlineState.ACTIVE
+    active_codex = next(c for c in why_codex.candidates if c.state is HeadlineState.ACTIVE)
+    assert active_codex.installation.entrypoint_path == str(codex_link)
+
+    report = build_compare_report("claude", "codex", home, project, registry=registry)
+    entry = _entry(report, "shared")
+    assert entry.relation is CompareRelation.DIVERGED
+    assert entry.path_a == str(personal)
+    assert entry.canonical_a == str(personal.resolve())
+    assert entry.path_b == str(codex_link)
+    assert entry.canonical_b == str(project_copy.resolve())
+    assert report.counts_by_relation()["diverged"] == 1
+    assert any("skill-lens diff" in note for note in report.notes)
+
+    reversed_report = build_compare_report("codex", "claude", home, project, registry=registry)
+    reverse = _entry(reversed_report, "shared")
+    assert reverse.relation is CompareRelation.DIVERGED
+    assert reverse.path_a == entry.path_b
+    assert reverse.path_b == entry.path_a
+    assert reverse.canonical_a == entry.canonical_b
+    assert reverse.canonical_b == entry.canonical_a
+
+    runner = CliRunner()
+    cli_result = runner.invoke(
+        app,
+        [
+            "compare",
+            "--agent",
+            "claude",
+            "--agent",
+            "codex",
+            "--sandbox",
+            str(home),
+            "--cwd",
+            str(project),
+            "--json",
+        ],
+    )
+    assert cli_result.exit_code == 0
+    payload = json.loads(cli_result.stdout)
+    assert payload == report.to_dict()
+
+    settings = home / ".claude" / "settings.json"
+    write_text(settings, '{"skillOverrides":{"shared":"off"}}')
+    disabled_why = resolve_skill("shared", "claude", project, home, registry=registry)
+    assert disabled_why.headline is HeadlineState.DISABLED
+    disabled_report = build_compare_report("claude", "codex", home, project, registry=registry)
+    disabled = _entry(disabled_report, "shared")
+    assert disabled.relation is CompareRelation.ONLY_B
+    assert disabled.path_a is None and disabled.canonical_a is None
+    assert disabled.path_b == str(codex_link)
+    assert disabled.canonical_b == str(project_copy.resolve())
+    assert any(
+        "DISABLED" in note and "claude" in note and "why" in note for note in disabled_report.notes
+    )
+    assert disabled_report.counts_by_relation()["only_b"] == 1
+
+
+def test_compare_disabled_alternative_both_disabled_invalid_and_coexist(
+    mock_home: Path,
+) -> None:
+    home = mock_home.resolve()
+    paths.set_sandbox(home)
+    registry = load_registry()
+    # Disabled contender must not mask another active Codex copy.
+    claude_copy = home / ".claude" / "skills" / "alt"
+    codex_disabled = home / ".codex" / "skills" / "alt"
+    codex_enabled = home / ".agents" / "skills" / "alt"
+    text = "---\nname: alt\ndescription: Same.\n---\nsame body\n"
+    for directory in (claude_copy, codex_disabled, codex_enabled):
+        directory.mkdir(parents=True)
+        (directory / "SKILL.md").write_text(text, encoding="utf-8")
+    config = home / ".codex" / "config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        f'[[skills.config]]\npath = "{(codex_disabled / "SKILL.md").resolve()}"\nenabled = false\n',
+        encoding="utf-8",
+    )
+    report = build_compare_report("claude", "codex", home, home, registry=registry)
+    alt = _entry(report, "alt")
+    assert alt.relation is CompareRelation.SHARED
+    assert alt.path_b == str(codex_enabled)
+    assert alt.canonical_b == str(codex_enabled.resolve())
+
+    # Both sides disabled -> omitted row with explanatory notes.
+    write_text(home / ".claude" / "settings.json", '{"skillOverrides":{"alt":"off"}}')
+    config.write_text(
+        "".join(
+            f'[[skills.config]]\npath = "{(directory / "SKILL.md").resolve()}"\nenabled = false\n'
+            for directory in (codex_disabled, codex_enabled)
+        ),
+        encoding="utf-8",
+    )
+    both = build_compare_report("claude", "codex", home, home, registry=registry)
+    assert not any(entry.name == "alt" for entry in both.entries)
+    notes = "\n".join(both.notes)
+    assert "claude" in notes and "codex" in notes and "disabled" in notes.lower()
+    assert "why" in notes
+
+    # Invalid copy is excluded on its side; one active side remains only_b.
+    write_text(home / ".claude" / "settings.json", '{"skillOverrides":{}}')
+    config.unlink()
+    invalid = home / ".claude" / "skills" / "invalid-copy"
+    invalid.mkdir(parents=True)
+    (invalid / "SKILL.md").write_text("---\nname: [bad\n---\n", encoding="utf-8")
+    valid = home / ".codex" / "skills" / "invalid-copy"
+    make_skill(valid, "invalid-copy", "Valid.")
+    invalid_report = build_compare_report("claude", "codex", home, home, registry=registry)
+    row = _entry(invalid_report, "invalid-copy")
+    assert row.relation is CompareRelation.ONLY_B
+    assert row.path_a is None and row.canonical_a is None
+    assert row.path_b and row.path_b.endswith(".codex/skills/invalid-copy")
+    assert any("invalid" in note.lower() and "claude" in note for note in invalid_report.notes)
+
+    # Codex merge policy coexists even though one candidate says ACTIVE.
+    coex_a = home / ".codex" / "skills" / "coexist"
+    coex_b = home / ".agents" / "skills" / "coexist"
+    make_skill(coex_a, "coexist", "Coexist A.", body="a\n")
+    make_skill(coex_b, "coexist", "Coexist B.", body="b\n")
+    claude_coex = home / ".claude" / "skills" / "coexist"
+    make_skill(claude_coex, "coexist", "Claude.", body="c\n")
+    why = resolve_skill("coexist", "codex", home, home, registry=registry)
+    assert why.headline is HeadlineState.COEXISTS
+    assert {cand.state for cand in why.candidates} >= {
+        HeadlineState.ACTIVE,
+        HeadlineState.COEXISTS,
+    }
+    coexist_report = build_compare_report("claude", "codex", home, home, registry=registry)
+    assert not any(entry.name == "coexist" for entry in coexist_report.entries)
+    coexist_notes = "\n".join(coexist_report.notes)
+    assert "codex" in coexist_notes and "coexist" in coexist_notes and "COEXISTS" in coexist_notes
+    assert "why" in coexist_notes
+
+
+def test_compare_ambiguous_omitted_and_notes_only_rendering(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = mock_home.resolve()
+    paths.set_sandbox(home)
+    for root, desc in (
+        (".config/opencode/skills/dup", "Native dup."),
+        (".agents/skills/dup", "Shared dup."),
+    ):
+        make_skill(home / root, "dup", desc)
+    base = resolve_skill("dup", "opencode", home, home)
+    ambiguous = replace(
+        base,
+        headline=HeadlineState.AMBIGUOUS,
+        candidates=tuple(
+            replace(candidate, state=HeadlineState.AMBIGUOUS) for candidate in base.candidates
+        ),
+    )
+    original = compare_module.resolve_skill
+
+    def patched(name: str, agent_id: str, *args: Any, **kwargs: Any) -> Any:
+        if agent_id == "opencode" and name == "dup":
+            return ambiguous
+        return original(name, agent_id, *args, **kwargs)
+
+    monkeypatch.setattr(compare_module, "resolve_skill", patched)
+    report = build_compare_report("opencode", "pi", home, home)
+    assert all(entry.name != "dup" for entry in report.entries)
+    assert report.counts_by_relation() == {
+        "shared": 0,
+        "diverged": 0,
+        "only_a": 0,
+        "only_b": 0,
+    }
+    assert any(
+        "opencode" in note and "dup" in note and "ambiguous" in note.lower() and "why" in note
+        for note in report.notes
+    )
+    console = Console(record=True, width=100, no_color=True, force_terminal=False)
+    render_compare(report, console)
+    rendered = console.export_text()
+    assert "Neither agent has any skills installed." not in rendered
+    assert "Note:" in rendered and "ambiguous" in rendered.lower()
+    # True empty comparison still prints the legacy empty message.
+    empty_home = home / "empty"
+    empty_home.mkdir()
+    paths.set_sandbox(empty_home)
+    empty = build_compare_report("claude", "codex", empty_home, empty_home)
+    assert empty.entries == () and empty.notes == ()
+    empty_console = Console(record=True, width=100, no_color=True, force_terminal=False)
+    render_compare(empty, empty_console)
+    assert "Neither agent has any skills installed." in empty_console.export_text()
+    # Markup-like untrusted names and notes stay literal in notes-only output.
+    malicious = CompareReport(
+        agent_a="claude",
+        agent_b="codex",
+        agent_a_name="Claude",
+        agent_b_name="Codex",
+        home=str(home),
+        cwd=str(home),
+        entries=(),
+        notes=("bad [bold red]name[/] </script>",),
+    )
+    malicious_console = Console(record=True, width=100, no_color=True, force_terminal=False)
+    render_compare(malicious, malicious_console)
+    malicious_text = malicious_console.export_text()
+    assert "bad [bold red]name[/] </script>" in malicious_text
+    assert "Neither agent has any skills installed." not in malicious_text
+
+
+def test_compare_aliases_pi_standalone_and_unverifiable_same_path(mock_home: Path) -> None:
+    home = mock_home.resolve()
+    paths.set_sandbox(home)
+    # Hybrid Claude alias and declared names both appear; Codex frontmatter-only
+    # identity gets no synthetic folder-name row.
+    claude_skill = home / ".claude" / "skills" / "folder-alias"
+    make_skill(claude_skill, "declared-name", "Claude hybrid.")
+    codex_only = home / ".codex" / "skills" / "codex-folder"
+    make_skill(codex_only, "codex-declared", "Codex only.")
+    report = build_compare_report("claude", "codex", home, home)
+    names = {entry.name for entry in report.entries}
+    assert "folder-alias" in names and "declared-name" in names
+    assert "codex-declared" in names
+    assert "codex-folder" not in names
+
+    # Pi standalone declared name is the compare row; stem remains diff/scan name.
+    pi_file = home / ".pi" / "agent" / "skills" / "standalone.md"
+    write_text(
+        pi_file,
+        "---\nname: standalone_skill\ndescription: Standalone.\n---\nbody\n",
+    )
+    pi_report = build_compare_report("pi", "claude", home, home)
+    assert "standalone_skill" in {entry.name for entry in pi_report.entries}
+    assert "standalone" not in {entry.name for entry in pi_report.entries}
+
+    # Incomplete traversal at one shared canonical copy is conservative diverged.
+    shared = home / ".claude" / "skills" / "unverifiable"
+    make_skill(shared, "unverifiable", "Unverifiable.", body="body\n")
+    assets = shared / "assets"
+    assets.mkdir()
+    (assets / "data.txt").write_text("data\n", encoding="utf-8")
+    symlink(shared, home / ".codex" / "skills" / "unverifiable")
+    deny_read(assets)
+    try:
+        index = discover(home, home, load_registry())
+        incomplete = build_compare_report(
+            "claude", "codex", home, home, index=index, registry=load_registry()
+        )
+    finally:
+        restore_read(assets, 0o755)
+    entry = _entry(incomplete, "unverifiable")
+    assert entry.relation is CompareRelation.DIVERGED
+    assert entry.canonical_a == entry.canonical_b == str(shared.resolve())
+    assert any(
+        "share a canonical copy" in note and "unreadable or unverifiable" in note
+        for note in incomplete.notes
+    )
+    assert not any("skill-lens diff" in note for note in incomplete.notes)
+
+
+def test_compare_controls_calls_sandbox_frozen_legacy_and_malformed(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = mock_home.resolve()
+    paths.set_sandbox(home)
+    project = home / "project"
+    (project / ".git").mkdir(parents=True)
+    skill = project / ".claude" / "skills" / "one"
+    make_skill(skill, "one", "One.")
+    make_skill(home / ".codex" / "skills" / "one", "one", "Codex one.")
+    registry = load_registry()
+
+    calls: list[tuple[str, str]] = []
+    original_resolve = compare_module.resolve_skill
+
+    def tracking_resolve(name: str, agent_id: str, *args: Any, **kwargs: Any) -> Any:
+        calls.append((name, agent_id))
+        return original_resolve(name, agent_id, *args, **kwargs)
+
+    control_calls = 0
+    original_controls = compare_module.resolve_agent_controls
+
+    def tracking_controls(agent: Any, home_arg: Path, cwd_arg: Path) -> Any:
+        nonlocal control_calls
+        control_calls += 1
+        return original_controls(agent, home_arg, cwd_arg)
+
+    monkeypatch.setattr(compare_module, "resolve_skill", tracking_resolve)
+    monkeypatch.setattr(compare_module, "resolve_agent_controls", tracking_controls)
+    build_compare_report("claude", "codex", home, project, registry=registry)
+    assert control_calls == 2
+    assert len(calls) == len(set(calls))
+    assert all(calls.count(pair) == 1 for pair in calls)
+
+    # Parent settings above an explicit sandbox are never read.
+    root = (home / "sandbox").resolve()
+    inner_project = root / "repo"
+    (inner_project / ".git").mkdir(parents=True)
+    nested = inner_project / "sub"
+    nested.mkdir()
+    make_skill(nested / ".claude" / "skills" / "scoped", "scoped", "Scoped.")
+    make_skill(root / ".codex" / "skills" / "scoped", "scoped", "Scoped B.", body="b\n")
+    parent_config = home / ".claude" / "settings.json"
+    parent_config.parent.mkdir(parents=True, exist_ok=True)
+    parent_config.write_text('{"skillOverrides":{"scoped":"off"}}', encoding="utf-8")
+    paths.set_sandbox(root)
+    reads: list[Path] = []
+    original_read = Path.read_bytes
+
+    def guarded_read(self: Path) -> bytes:
+        if not str(self).startswith(str(root) + "/") and self != root:
+            raise AssertionError(f"read outside sandbox: {self}")
+        reads.append(self)
+        return original_read(self)
+
+    monkeypatch.setattr(Path, "read_bytes", guarded_read)
+    try:
+        inside = build_compare_report("claude", "codex", root, nested, registry=registry)
+        scoped = _entry(inside, "scoped")
+        assert scoped.relation is not CompareRelation.ONLY_B
+        assert parent_config not in reads
+        # In-project control inside the allowed tree still applies.
+        project_cfg = inner_project / ".claude" / "settings.json"
+        project_cfg.parent.mkdir(parents=True)
+        project_cfg.write_text('{"skillOverrides":{"scoped":"off"}}', encoding="utf-8")
+        disabled_inside = build_compare_report("claude", "codex", root, nested, registry=registry)
+        assert _entry(disabled_inside, "scoped").relation is CompareRelation.ONLY_B
+        assert project_cfg in reads
+    finally:
+        paths.set_sandbox(home)
+        monkeypatch.setattr(Path, "read_bytes", original_read)
+
+    # Malformed controls surface once per agent without leaking file contents.
+    secret = "SYNTHETIC_SECRET_CONFIG_31"
+    settings = home / ".claude" / "settings.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(f'{{"secret":"{secret}"', encoding="utf-8")
+    malformed = build_compare_report("claude", "codex", home, project, registry=registry)
+    control_notes = [note for note in malformed.notes if "Configuration errors" in note]
+    assert len(control_notes) == 1
+    assert "Malformed user settings" in control_notes[0]
+    assert secret not in dumps(malformed.to_dict())
+    settings.unlink()
+
+    # Captured controls, legacy fallback, bare frozen neutral and offline frozen.
+    write_text(settings, '{"skillOverrides":{"scoped":"off","one":"off"}}')
+    # Give the captured snapshot a matching scoped project copy for parity.
+    paths.set_sandbox(home)
+    snapshot = capture_session(generation=1, home=home, cwd=project, registry=registry)
+    captured = snapshot_compare(snapshot, "claude", "codex")
+    assert _entry(captured, "one").relation is CompareRelation.ONLY_B
+    legacy = replace(snapshot, resolved_controls={})
+    legacy_report = snapshot_compare(legacy, "claude", "codex")
+    assert legacy_report.to_dict() == captured.to_dict()
+
+    frozen = FrozenDiscoveryIndex(
+        home=snapshot.index.home,
+        cwd=snapshot.index.cwd,
+        entries=snapshot.index.entries,
+        unreadable_roots=snapshot.index.unreadable_roots,
+    )
+    forbidden = AssertionError("frozen compare must not read disk")
+
+    def blocked_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+        raise forbidden
+
+    def blocked_read(self: Path) -> bytes:
+        raise forbidden
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(Path, "open", blocked_open)
+        mp.setattr(Path, "read_bytes", blocked_read)
+        mp.setattr(
+            compare_module,
+            "resolve_agent_controls",
+            lambda *a, **k: (_ for _ in ()).throw(forbidden),
+        )
+        frozen_captured = build_compare_report(
+            "claude",
+            "codex",
+            home,
+            project,
+            index=frozen,
+            registry=registry,
+            controls=snapshot.resolved_controls,
+            disabled_overrides=snapshot.disabled_overrides,
+            display_paths=snapshot.display_paths,
+        )
+        assert frozen_captured.to_dict() == captured.to_dict()
+        bare = build_compare_report(
+            "claude", "codex", home, project, index=frozen, registry=registry
+        )
+        assert _entry(bare, "one").relation is not CompareRelation.ONLY_B
+        assert _entry(bare, "one").path_a is not None
+
+    # One live discovery pass serves the combined report and compare resolution.
+    combined = run_report(cwd=project, compare_agents=("claude", "codex"))
+    assert combined.compare is not None
+    assert (
+        combined.compare.to_dict()
+        == build_compare_report("claude", "codex", home, project, registry=registry).to_dict()
+    )
