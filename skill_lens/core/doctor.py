@@ -14,14 +14,20 @@ here is observed on disk and tagged ``empirical``.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 
 from skill_lens.core import paths
-from skill_lens.core.config import is_loadable_for_agent
+from skill_lens.core.config import (
+    ResolvedAgentControls,
+    is_loadable_for_agent,
+    resolve_agent_controls,
+)
 from skill_lens.core.discovery import DiscoveredEntry, DiscoveryIndex, discover
 from skill_lens.core.health import classify_entry_health
 from skill_lens.core.lookup import entrypoint_alias
 from skill_lens.core.oscompat import is_link, unreadable_cause
+from skill_lens.core.snapshot_models import FrozenDiscoveryIndex
 from skill_lens.core.system import (
     ERR_MISSING_FILE,
     ERR_NOT_JSON,
@@ -54,11 +60,30 @@ _BUDGET_AGENT = "codex"
 _TRAVERSAL_MARKER = "node_modules"
 
 
+def _codex_controls_for(
+    discovery: DiscoveryIndex | FrozenDiscoveryIndex,
+    registry: dict[str, AgentDefinition] | None,
+    resolved_controls: Mapping[str, ResolvedAgentControls] | None,
+) -> ResolvedAgentControls | None:
+    """Resolve Codex controls once for live reports, or reuse pre-resolved ones."""
+    if resolved_controls is not None:
+        return resolved_controls.get(_BUDGET_AGENT)
+    if isinstance(discovery, FrozenDiscoveryIndex):
+        return None
+    definitions = registry if registry is not None else load_registry()
+    codex = definitions.get(_BUDGET_AGENT)
+    if codex is None:
+        return None
+    return resolve_agent_controls(codex, Path(discovery.home), Path(discovery.cwd))
+
+
 def build_doctor_report(
     home: Path,
     cwd: Path,
-    index: DiscoveryIndex | None = None,
+    index: DiscoveryIndex | FrozenDiscoveryIndex | None = None,
     registry: dict[str, AgentDefinition] | None = None,
+    *,
+    resolved_controls: Mapping[str, ResolvedAgentControls] | None = None,
 ) -> DoctorReport:
     """Run every hygiene check over one discovery pass.
 
@@ -67,6 +92,7 @@ def build_doctor_report(
     (errors, then warnings, then info) so output is stable across runs.
     """
     discovery = index if index is not None else discover(home, cwd, registry)
+    codex_controls = _codex_controls_for(discovery, registry, resolved_controls)
 
     findings: list[DoctorFinding] = []
     findings.extend(_symlink_findings(discovery))
@@ -75,7 +101,7 @@ def build_doctor_report(
     else:
         findings.extend(_frontmatter_findings(discovery))
     findings.extend(_unreadable_findings(discovery))
-    findings.extend(_codex_budget_findings(discovery))
+    findings.extend(_codex_budget_findings(discovery, codex_controls=codex_controls))
     findings.extend(_traversal_findings(discovery))
     findings.extend(_farm_findings(discovery))
     findings.extend(_lockfile_findings(home))
@@ -95,7 +121,7 @@ def _entrypoint(entry: DiscoveredEntry) -> str:
     return paths.display(entry.entrypoint_path)
 
 
-def _symlink_findings(index: DiscoveryIndex) -> list[DoctorFinding]:
+def _symlink_findings(index: DiscoveryIndex | FrozenDiscoveryIndex) -> list[DoctorFinding]:
     """Broken links, cycles, and refusals: an entrypoint that reaches nothing (❌).
 
     Discovery already tagged every symlink it could not resolve -- this only
@@ -194,7 +220,7 @@ def _reached_by(entry: DiscoveredEntry) -> str:
 
 
 def _frontmatter_findings(
-    index: DiscoveryIndex,
+    index: DiscoveryIndex | FrozenDiscoveryIndex,
     registry: dict[str, AgentDefinition] | None = None,
 ) -> list[DoctorFinding]:
     """Skills whose document will be rejected by any parser (❌).
@@ -322,7 +348,7 @@ def _frontmatter_findings(
     return findings
 
 
-def _unreadable_findings(index: DiscoveryIndex) -> list[DoctorFinding]:
+def _unreadable_findings(index: DiscoveryIndex | FrozenDiscoveryIndex) -> list[DoctorFinding]:
     """Roots macOS TCC (or mode bits) refuse to list (⚠️).
 
     This is the one finding a user cannot fix with their skills: the folder
@@ -367,25 +393,40 @@ def _unreadable_findings(index: DiscoveryIndex) -> list[DoctorFinding]:
     return findings
 
 
-def _codex_budget_findings(index: DiscoveryIndex) -> list[DoctorFinding]:
+def _codex_budget_findings(
+    index: DiscoveryIndex | FrozenDiscoveryIndex,
+    *,
+    codex_controls: ResolvedAgentControls | None = None,
+) -> list[DoctorFinding]:
     """The Codex context-budget check (⚠️, documented).
 
     Sums the description length of every *valid* skill description Codex
     reaches (any scope: personal, shared farm, project, system). Invalid
     skills are skipped by Codex itself, so they consume no budget and are
-    honestly excluded -- the finding says what was counted.
+    honestly excluded -- the finding says what was counted. Disabled Codex
+    paths are skipped, while distinct enabled copies with the same name are
+    each counted once even when reached through several aliases.
     """
     budget = CODEX_CONTEXT_BUDGET_CHARS
     total = 0
     counted = 0
     for entry in index.entries:
-        if not any(hit.agent_id == _BUDGET_AGENT for hit in entry.hits):
+        codex_hits = [hit for hit in entry.hits if hit.agent_id == _BUDGET_AGENT]
+        if not codex_hits:
             continue
         if entry.parse is None or entry.parse.status is not ParseStatus.VALID:
             continue
-        if entry.parse.description:
-            total += len(entry.parse.description)
-            counted += 1
+        if not entry.parse.description:
+            continue
+        if codex_controls is not None:
+            canonical = entry.canonical_path
+            if all(
+                codex_controls.is_codex_path_disabled(hit.entrypoint_path, canonical)
+                for hit in codex_hits
+            ):
+                continue
+        total += len(entry.parse.description)
+        counted += 1
     if total <= budget:
         return []
     over = total - budget
@@ -409,7 +450,7 @@ def _codex_budget_findings(index: DiscoveryIndex) -> list[DoctorFinding]:
     ]
 
 
-def _traversal_findings(index: DiscoveryIndex) -> list[DoctorFinding]:
+def _traversal_findings(index: DiscoveryIndex | FrozenDiscoveryIndex) -> list[DoctorFinding]:
     """Recursive roots that walk through dependency trees (⚠️).
 
     Observed live: a recursive plugin/profile root descended into
@@ -453,7 +494,7 @@ def _traversal_findings(index: DiscoveryIndex) -> list[DoctorFinding]:
     return findings
 
 
-def _farm_findings(index: DiscoveryIndex) -> list[DoctorFinding]:
+def _farm_findings(index: DiscoveryIndex | FrozenDiscoveryIndex) -> list[DoctorFinding]:
     """Symlink farm health (info).
 
     The ecosystem pattern is one shared library (``~/.agents/skills``) linked
@@ -632,11 +673,16 @@ def _registry_evidence_findings(
 def run_doctor(
     cwd: Path | None = None,
     *,
-    index: DiscoveryIndex | None = None,
+    index: DiscoveryIndex | FrozenDiscoveryIndex | None = None,
     registry: dict[str, AgentDefinition] | None = None,
+    resolved_controls: Mapping[str, ResolvedAgentControls] | None = None,
 ) -> DoctorReport:
     """One-call entry point used by the CLI: live discovery, then report."""
     discovery = index if index is not None else live_discovery(cwd, registry)
     return build_doctor_report(
-        Path(discovery.home), Path(discovery.cwd), discovery, registry=registry
+        Path(discovery.home),
+        Path(discovery.cwd),
+        discovery,
+        registry=registry,
+        resolved_controls=resolved_controls,
     )

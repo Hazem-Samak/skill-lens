@@ -34,7 +34,7 @@ from skill_lens.models.parsing import (
     ParseResult,
 )
 from tests.fixtures.builders import make_skill, symlink, write_text
-from tests.fixtures.oshelpers import deny_read, restore_read
+from tests.fixtures.oshelpers import deny_read, restore_read, toml_text
 from tests.fixtures.scenarios import build_scenario, teardown_scenario
 
 
@@ -218,6 +218,18 @@ def test_budget_silent_when_under_the_limit(mock_home: Path) -> None:
     assert CODEX_CONTEXT_BUDGET_CHARS == 8_000
 
 
+def _write_codex_config(home: Path, entries: dict[str, bool]) -> None:
+    config = home / ".codex" / "config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        "".join(
+            f'[[skills.config]]\npath = "{toml_text(path)}"\nenabled = {str(enabled).lower()}\n'
+            for path, enabled in entries.items()
+        ),
+        encoding="utf-8",
+    )
+
+
 def test_budget_ignores_invalid_and_non_codex_skills(mock_home: Path, monkeypatch) -> None:
     """Invalid skills are skipped by Codex itself, so they cost no budget."""
     home = mock_home.resolve()
@@ -230,6 +242,176 @@ def test_budget_ignores_invalid_and_non_codex_skills(mock_home: Path, monkeypatc
     report = build_doctor_report(home, home)
     finding = _finding(report, "codex_context_budget")
     assert "1 Codex-reachable" in finding.message
+
+
+def test_budget_counts_distinct_enabled_same_name_copies(mock_home: Path) -> None:
+    home = mock_home.resolve()
+    make_skill(home / ".codex" / "skills" / "big", "big", "x" * 4_001)
+    make_skill(home / ".agents" / "skills" / "big", "big", "x" * 4_001)
+    report = build_doctor_report(home, home)
+    finding = _finding(report, "codex_context_budget")
+    assert "2 Codex-reachable" in finding.message
+    assert "8,002" in finding.message
+    assert finding.detail.endswith("; counted=8002")
+
+
+def test_budget_skips_disabled_codex_paths_and_reenables(mock_home: Path, monkeypatch) -> None:
+    home = mock_home.resolve()
+    first = home / ".codex" / "skills" / "big"
+    second = home / ".agents" / "skills" / "big"
+    make_skill(first, "big", "x" * 4_100)
+    make_skill(second, "big", "x" * 4_100)
+    monkeypatch.setattr(doctor_module, "CODEX_CONTEXT_BUDGET_CHARS", 4_000)
+    first_doc = str((first / "SKILL.md").resolve())
+    second_doc = str((second / "SKILL.md").resolve())
+    controls_registry = __import__(
+        "skill_lens.registry.loader", fromlist=["load_registry"]
+    ).load_registry()
+    from skill_lens.core.config import resolve_agent_controls
+
+    _write_codex_config(home, {str(first): False, second_doc: False})
+    controls = resolve_agent_controls(controls_registry["codex"], home, home)
+    assert controls.is_codex_path_disabled(str(first), str(first.resolve()))
+    assert controls.is_codex_path_disabled(str(second), str(second.resolve()))
+    assert "codex_context_budget" not in _codes(build_doctor_report(home, home))
+
+    _write_codex_config(home, {str(first): False})
+    controls = resolve_agent_controls(controls_registry["codex"], home, home)
+    assert controls.is_codex_path_disabled(str(first), str(first.resolve()))
+    assert not controls.is_codex_path_disabled(str(second), str(second.resolve()))
+    finding = _finding(build_doctor_report(home, home), "codex_context_budget")
+    assert "1 Codex-reachable" in finding.message
+    assert "4,100" in finding.message
+    assert finding.detail.endswith("; counted=4100")
+
+    _write_codex_config(home, {first_doc: True, second_doc: True})
+    finding = _finding(build_doctor_report(home, home), "codex_context_budget")
+    assert "2 Codex-reachable" in finding.message
+    assert "8,200" in finding.message
+    assert finding.detail.endswith("; counted=8200")
+
+
+def test_budget_threshold_is_exclusive_at_eight_thousand(mock_home: Path) -> None:
+    home = mock_home.resolve()
+    first = home / ".agents" / "skills" / "a"
+    second = home / ".agents" / "skills" / "b"
+    make_skill(first, "a", "x" * 4_000)
+    make_skill(second, "b", "x" * 4_000)
+    assert "codex_context_budget" not in _codes(build_doctor_report(home, home))
+    make_skill(second, "b", "x" * 4_001)
+    finding = _finding(build_doctor_report(home, home), "codex_context_budget")
+    assert "8,001" in finding.message
+    assert "1 over the ~8,000" in finding.message
+    assert finding.detail.endswith("; counted=8001")
+
+
+def test_budget_aliases_use_matcher_and_count_canonical_copy_once(
+    mock_home: Path, monkeypatch
+) -> None:
+    from skill_lens.core.config import resolve_agent_controls
+    from skill_lens.core.discovery import canonical_key, discover
+    from skill_lens.registry.loader import load_registry
+
+    home = mock_home.resolve()
+    monkeypatch.setattr(doctor_module, "CODEX_CONTEXT_BUDGET_CHARS", 4_000)
+    canonical = home / ".agents" / "skills" / "shared"
+    make_skill(canonical, "shared", "x" * 5_000)
+    alias_one = home / ".codex" / "skills" / "shared-one"
+    alias_two = home / ".codex" / "skills" / "shared-two"
+    claude_alias = home / ".claude" / "skills" / "shared"
+    alias_one.parent.mkdir(parents=True, exist_ok=True)
+    claude_alias.parent.mkdir(parents=True, exist_ok=True)
+    symlink(canonical, alias_one)
+    symlink(canonical, alias_two)
+    symlink(canonical, claude_alias)
+    registry = load_registry()
+    index = discover(home, home, registry)
+    entry = next(e for e in index.entries if canonical_key(e) == str(canonical.resolve()))
+    codex_hits = [hit for hit in entry.hits if hit.agent_id == "codex"]
+    assert len(codex_hits) >= 2
+    assert any(hit.agent_id == "claude" for hit in entry.hits)
+    finding = _finding(build_doctor_report(home, home), "codex_context_budget")
+    assert "1 Codex-reachable" in finding.message
+    assert "5,000" in finding.message
+
+    _write_codex_config(home, {str(alias_one / "SKILL.md"): True})
+    controls = resolve_agent_controls(registry["codex"], home, home)
+    assert all(
+        not controls.is_codex_path_disabled(hit.entrypoint_path, entry.canonical_path)
+        for hit in codex_hits
+    )
+    finding = _finding(build_doctor_report(home, home), "codex_context_budget")
+    assert "1 Codex-reachable" in finding.message
+    assert "5,000" in finding.message
+
+    _write_codex_config(home, {str(canonical): False})
+    controls = resolve_agent_controls(registry["codex"], home, home)
+    assert all(
+        controls.is_codex_path_disabled(hit.entrypoint_path, entry.canonical_path)
+        for hit in codex_hits
+    )
+    assert "codex_context_budget" not in _codes(build_doctor_report(home, home))
+
+
+def test_budget_ignores_unrelated_agent_and_registry_without_codex(
+    mock_home: Path, monkeypatch
+) -> None:
+    from unittest.mock import patch
+
+    home = mock_home.resolve()
+    make_skill(home / ".codex" / "skills" / "big", "big", "x" * 8_001)
+    make_skill(home / ".claude" / "skills" / "huge", "huge", "y" * 9_000)
+    write_text(
+        home / ".codex" / "skills" / "bad" / "SKILL.md",
+        "---\nname: [unclosed\n---\n",
+    )
+    finding = _finding(build_doctor_report(home, home), "codex_context_budget")
+    assert "1 Codex-reachable" in finding.message
+    assert "8,001" in finding.message
+    from skill_lens.registry.loader import load_registry
+
+    no_codex = {k: v for k, v in load_registry().items() if k != "codex"}
+    with patch.object(
+        doctor_module,
+        "load_registry",
+        side_effect=AssertionError("supplied registry must not load the default"),
+    ):
+        without = build_doctor_report(home, home, registry=no_codex)
+    assert "codex_context_budget" not in _codes(without)
+
+
+def test_budget_supplied_empty_controls_stay_neutral_without_live_reads(
+    mock_home: Path, monkeypatch
+) -> None:
+    from unittest.mock import patch
+
+    from skill_lens.core.discovery import discover
+    from skill_lens.core.snapshot_models import FrozenDiscoveryIndex
+    from skill_lens.registry.loader import load_registry
+
+    home = mock_home.resolve()
+    target = home / ".codex" / "skills" / "big"
+    make_skill(target, "big", "x" * 8_001)
+    _write_codex_config(home, {str(target): False})
+    registry = load_registry()
+    index = discover(home, home, registry)
+    with patch.object(
+        doctor_module,
+        "resolve_agent_controls",
+        side_effect=AssertionError("pre-resolved controls must bypass live resolution"),
+    ):
+        supplied_empty = build_doctor_report(
+            home, home, index=index, registry=registry, resolved_controls={}
+        )
+        frozen = FrozenDiscoveryIndex(
+            home=index.home,
+            cwd=index.cwd,
+            entries=tuple(index.entries),
+            unreadable_roots=tuple(index.unreadable_roots),
+        )
+        legacy = build_doctor_report(home, home, index=frozen, registry=registry)
+    assert _finding(supplied_empty, "codex_context_budget").detail.endswith("; counted=8001")
+    assert _finding(legacy, "codex_context_budget").detail.endswith("; counted=8001")
 
 
 # --- Traversal hazard --------------------------------------------------------

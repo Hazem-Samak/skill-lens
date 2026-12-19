@@ -61,6 +61,7 @@ from tests.fixtures.oshelpers import (
     posix_text,
     read_link,
     restore_read,
+    toml_text,
 )
 
 # ---------------------------------------------------------------------------
@@ -2112,3 +2113,92 @@ def test_config_inputs_exact_outcomes_and_empty_inventory(
         assert isinstance(empty_snap.disabled_overrides, MappingProxyType)
     finally:
         paths.set_sandbox(home)
+
+
+def _write_codex_config(home: Path, entries: dict[str, bool]) -> None:
+    config = home / ".codex" / "config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        "".join(
+            f'[[skills.config]]\npath = "{toml_text(path)}"\nenabled = {str(enabled).lower()}\n'
+            for path, enabled in entries.items()
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_codex_budget_uses_captured_controls_and_stays_stable(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import skill_lens.core.doctor as doctor_module
+
+    home = paths.home()
+    first = home / ".codex" / "skills" / "big"
+    second = home / ".agents" / "skills" / "big"
+    make_skill(first, "big", "x" * 4_500)
+    make_skill(second, "big", "x" * 4_500)
+    _write_codex_config(home, {str(first / "SKILL.md"): False, str(second / "SKILL.md"): False})
+    original_resolve = doctor_module.resolve_agent_controls
+    monkeypatch.setattr(
+        doctor_module,
+        "resolve_agent_controls",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("captured controls must not resolve from live disk")
+        ),
+    )
+    snapshot = capture_session(generation=1, home=home, cwd=home)
+    assert all(f.code != "codex_context_budget" for f in snapshot.doctor.findings)
+    captured = snapshot.resolved_controls["codex"]
+    assert captured.is_codex_path_disabled(str(first), str((first / "SKILL.md").resolve()))
+    assert captured.is_codex_path_disabled(str(second), str((second / "SKILL.md").resolve()))
+
+    monkeypatch.setattr(doctor_module, "resolve_agent_controls", original_resolve)
+    _write_codex_config(home, {str(first / "SKILL.md"): True, str(second / "SKILL.md"): True})
+    live = run_doctor(cwd=home)
+    finding = next(f for f in live.findings if f.code == "codex_context_budget")
+    assert finding.detail.endswith("; counted=9000")
+    assert all(f.code != "codex_context_budget" for f in snapshot.doctor.findings)
+    assert snapshot.resolved_controls["codex"].is_codex_path_disabled(
+        str(first), str((first / "SKILL.md").resolve())
+    )
+    refreshed = capture_session(generation=2, home=home, cwd=home)
+    assert any(f.code == "codex_context_budget" for f in refreshed.doctor.findings)
+
+
+def test_codex_config_change_during_capture_invalidates(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import skill_lens.core.snapshot as snapshot_module
+
+    home = paths.home()
+    skill = home / ".codex" / "skills" / "big"
+    make_skill(skill, "big", "x" * 5_000)
+    _write_codex_config(home, {str(skill / "SKILL.md"): False})
+    original_doctor = snapshot_module.run_doctor
+    calls = 0
+
+    def mutating_doctor(*args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        report = original_doctor(*args, **kwargs)
+        calls += 1
+        if calls == 1:
+            _write_codex_config(home, {str(skill / "SKILL.md"): True})
+        return report
+
+    monkeypatch.setattr(snapshot_module, "run_doctor", mutating_doctor)
+    with pytest.raises(SnapshotChanged):
+        capture_session(generation=1, home=home, cwd=home)
+    assert calls >= 1
+
+
+def test_codex_budget_live_report_and_capture_agree(mock_home: Path) -> None:
+    from skill_lens.core.report import build_report
+
+    home = paths.home()
+    make_skill(home / ".codex" / "skills" / "big", "big", "x" * 4_500)
+    make_skill(home / ".agents" / "skills" / "big", "big", "x" * 4_500)
+    live = run_doctor(cwd=home)
+    combined = build_report(home, home)
+    captured = capture_session(generation=1, home=home, cwd=home)
+    assert live.to_dict() == combined.doctor.to_dict() == captured.doctor.to_dict()
+    assert any(f.code == "codex_context_budget" for f in captured.doctor.findings)
