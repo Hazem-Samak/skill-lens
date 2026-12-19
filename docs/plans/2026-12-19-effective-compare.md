@@ -3,7 +3,7 @@
 Status: Agreed
 Authorization: Owner requested a reviewed plan, implementation and PR for [#31](https://github.com/Hazem-Samak/skill-lens/issues/31).
 Roster: OpenAI GPT-6.3 Astra High coordinates and reviews (two fresh Astra High contexts, same family); Token Harbor DeepSeek V4.1 Flash 1214 Max implements and self-checks. Native OpenCode dispatch; settings requested, provider confirmation recorded separately if available.
-Reference: da1152a58914b4f31d4847b3d78d6b0778c25f91
+Reference: pending
 Risk and review: High (resolution, config, public output and captured state). Review identity and outcome semantics separately from compatibility, consumer safety and tests.
 Expected child tasks: five assignments, including two plan and two final review assignments shared across issues, before corrections.
 
@@ -108,3 +108,25 @@ winner differs from the project copy linked into Codex, and Claude disables
 - Both fresh targeted reviews passed. Include their test suggestions:
   exercise markers above and inside the sandbox, and check malformed and
   unreadable settings produce one warning per affected agent without contents.
+
+## Review correction: comparison output and sandbox boundaries
+
+This amendment retains the contract frozen at
+`da1152a58914b4f31d4847b3d78d6b0778c25f91`. The owner requested fixes for
+review blockers. Both implementation reviewers identified the following
+gaps; coordinator reproductions confirmed them. These corrections apply
+only to the comparison data and the explicit sandbox ceiling above.
+
+- Use the discovery location for live controls, including direct and
+  embedded builders called with a relative working directory. When an
+  outside alias points into a sandbox subfolder, walk the actual in-sandbox
+  ancestors for collection and evaluation. Test conflicting outside settings
+  and forbid reads of them. Preserve frozen isolation and unsandboxed policy.
+- Keep absolute home paths out of comparison warnings. Use a concise
+  path-free warning or home-relative path without filesystem reads.
+- The literal rendering requirement in step 4 includes the comparison rows
+  and notes in `skill_lens/presentation/report.py` and `skill_lens/tui/compare.py`.
+  Allow narrow display sanitation there for control characters in declared
+  names and diagnostics. Preserve exact JSON names, Markdown escaping,
+  normal formatting, and other report sections. Test actual escaped YAML
+  control characters through the report and TUI display boundaries.
