@@ -3,7 +3,7 @@
 Status: Agreed
 Authorization: The owner requested a separate branch, reviewed plan, implementation and reviewed PR for each open bug, including [#31](https://github.com/Hazem-Samak/skill-lens/issues/31). Leave the PR open for the owner's decision.
 Roster: Change Reviewer coordinates and reviews. Bob the Coder implements in the user-selected OpenBot sessions.
-Reference: pending first plan commit
+Reference: 23478e97121e075e2e21ae13dacc25d92f48d7f7
 Risk and review: High. A misleading shared result conceals different active instructions. Review identity, controls, selected paths, output compatibility and isolation separately.
 Expected child tasks: One implementation assignment followed by independent verification and PR review.
 
