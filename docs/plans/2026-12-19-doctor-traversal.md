@@ -3,7 +3,7 @@
 Status: Agreed
 Authorization: The user requested a reviewed plan on a linked branch for [#29](https://github.com/Hazem-Samak/skill-lens/issues/29). Implementation is separate.
 Roster: Change Reviewer, current OpenBot session settings. The user chose sole review for this plan. Select implementation and final review roles separately.
-Reference: pending
+Reference: 90e127744b3d3ed0c226c4852ae69a42d1e5570b
 Risk and review: Normal. This corrects warning attribution, without changing how paths resolve or which directories are searched.
 Expected child tasks: Zero for planning. One implementer and one final reviewer expected later.
 
