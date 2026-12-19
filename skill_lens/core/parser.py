@@ -158,9 +158,14 @@ def _parse_skill_text(raw: str, *, source_path: str) -> ParseResult:
         )
 
     frontmatter = {str(key): value for key, value in loaded.items()}
+    # Parsed name is optional: unquoted YAML booleans are not names. Leaving
+    # it unset lets each agent's identity rule fall back to the alias of the
+    # shortcut, directory or file that reached this skill; quoted text stays.
     name_value = loaded.get("name")
     frontmatter_name = (
-        str(name_value).strip() if isinstance(name_value, (str, int, float)) else None
+        str(name_value).strip()
+        if isinstance(name_value, (str, int, float)) and not isinstance(name_value, bool)
+        else None
     )
     if not frontmatter_name:
         frontmatter_name = None
