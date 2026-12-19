@@ -413,7 +413,9 @@ def _traversal_findings(index: DiscoveryIndex) -> list[DoctorFinding]:
 
     Observed live: a recursive plugin/profile root descended into
     ``node_modules`` and surfaced third-party skills nobody installed on
-    purpose. One finding per agent that saw such an entrypoint.
+    purpose. One finding per affected agent/root pair, shown against the
+    risky entrypoint path that root actually used -- a clean path merged
+    onto the same entry never hides or borrows the warning.
 
     Scope note: discovery only descends into directories named ``skills``
     (spec section 5 forbids unbounded crawls), so a ``SKILL.md`` inside
@@ -424,9 +426,9 @@ def _traversal_findings(index: DiscoveryIndex) -> list[DoctorFinding]:
     findings: list[DoctorFinding] = []
     seen: set[tuple[str, str]] = set()
     for entry in index.entries:
-        if _TRAVERSAL_MARKER not in Path(entry.entrypoint_path).parts:
-            continue
         for hit in entry.hits:
+            if _TRAVERSAL_MARKER not in Path(hit.entrypoint_path).parts:
+                continue
             key = (hit.agent_id, hit.root_id)
             if key in seen:
                 continue
@@ -442,7 +444,7 @@ def _traversal_findings(index: DiscoveryIndex) -> list[DoctorFinding]:
                     ),
                     rule_id="doctor_traversal_hazard",
                     evidence=Evidence.EMPIRICAL,
-                    path=paths.display(entry.entrypoint_path),
+                    path=paths.display(hit.entrypoint_path),
                     detail=_TRAVERSAL_MARKER,
                 )
             )
