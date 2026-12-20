@@ -26,7 +26,7 @@ from skill_lens.models.enums import CompareRelation, HeadlineState
 from skill_lens.registry.loader import load_registry
 from skill_lens.render import render_compare
 from tests.fixtures.builders import make_skill, symlink, write_text
-from tests.fixtures.oshelpers import deny_read, restore_read
+from tests.fixtures.oshelpers import deny_read, restore_read, toml_text
 
 
 def _entry(report: CompareReport, name: str) -> Any:
@@ -125,7 +125,8 @@ def test_compare_disabled_alternative_both_disabled_invalid_and_coexist(
     config = home / ".codex" / "config.toml"
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text(
-        f'[[skills.config]]\npath = "{(codex_disabled / "SKILL.md").resolve()}"\nenabled = false\n',
+        f'[[skills.config]]\npath = "{toml_text((codex_disabled / "SKILL.md").resolve())}"\n'
+        "enabled = false\n",
         encoding="utf-8",
     )
     report = build_compare_report("claude", "codex", home, home, registry=registry)
@@ -138,7 +139,8 @@ def test_compare_disabled_alternative_both_disabled_invalid_and_coexist(
     write_text(home / ".claude" / "settings.json", '{"skillOverrides":{"alt":"off"}}')
     config.write_text(
         "".join(
-            f'[[skills.config]]\npath = "{(directory / "SKILL.md").resolve()}"\nenabled = false\n'
+            f'[[skills.config]]\npath = "{toml_text((directory / "SKILL.md").resolve())}"\n'
+            "enabled = false\n"
             for directory in (codex_disabled, codex_enabled)
         ),
         encoding="utf-8",
@@ -161,7 +163,7 @@ def test_compare_disabled_alternative_both_disabled_invalid_and_coexist(
     row = _entry(invalid_report, "invalid-copy")
     assert row.relation is CompareRelation.ONLY_B
     assert row.path_a is None and row.canonical_a is None
-    assert row.path_b and row.path_b.endswith(".codex/skills/invalid-copy")
+    assert row.path_b is not None and Path(row.path_b) == valid
     assert any("invalid" in note.lower() and "claude" in note for note in invalid_report.notes)
 
     # Codex merge policy coexists even though one candidate says ACTIVE.
@@ -569,7 +571,8 @@ def test_compare_declared_name_coexists_then_diverged_then_shared(mock_home: Pat
 
     write_text(
         config,
-        f'[[skills.config]]\npath = "{(first / "SKILL.md").resolve()}"\nenabled = false\n',
+        f'[[skills.config]]\npath = "{toml_text((first / "SKILL.md").resolve())}"\n'
+        "enabled = false\n",
     )
     live, captured = reports()
     for report in (live, captured):
@@ -581,7 +584,8 @@ def test_compare_declared_name_coexists_then_diverged_then_shared(mock_home: Pat
 
     write_text(
         config,
-        f'[[skills.config]]\npath = "{(second / "SKILL.md").resolve()}"\nenabled = false\n',
+        f'[[skills.config]]\npath = "{toml_text((second / "SKILL.md").resolve())}"\n'
+        "enabled = false\n",
     )
     live, captured = reports()
     for report in (live, captured):
@@ -618,7 +622,8 @@ def test_report_forwards_captured_controls_to_compare_after_config_cleared(
     config = home / ".codex" / "config.toml"
     write_text(
         config,
-        f'[[skills.config]]\npath = "{(disabled / "SKILL.md").resolve()}"\nenabled = false\n',
+        f'[[skills.config]]\npath = "{toml_text((disabled / "SKILL.md").resolve())}"\n'
+        "enabled = false\n",
     )
     snapshot = capture_session(generation=1, home=home, cwd=home, registry=registry)
     captured_controls = snapshot.resolved_controls
@@ -670,7 +675,8 @@ def test_report_partial_live_controls_fall_back_for_missing_agent(mock_home: Pat
     config = home / ".codex" / "config.toml"
     write_text(
         config,
-        f'[[skills.config]]\npath = "{(first / "SKILL.md").resolve()}"\nenabled = false\n',
+        f'[[skills.config]]\npath = "{toml_text((first / "SKILL.md").resolve())}"\n'
+        "enabled = false\n",
     )
     snapshot = capture_session(generation=1, home=home, cwd=home, registry=registry)
     partial = {"claude": snapshot.resolved_controls["claude"]}
