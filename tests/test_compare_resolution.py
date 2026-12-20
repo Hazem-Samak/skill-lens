@@ -354,7 +354,7 @@ def test_compare_controls_calls_sandbox_frozen_legacy_and_malformed(
     original_read = Path.read_bytes
 
     def guarded_read(self: Path) -> bytes:
-        if not str(self).startswith(str(root) + "/") and self != root:
+        if not self.is_relative_to(root):
             raise AssertionError(f"read outside sandbox: {self}")
         reads.append(self)
         return original_read(self)
@@ -446,3 +446,147 @@ def test_compare_controls_calls_sandbox_frozen_legacy_and_malformed(
         combined.compare.to_dict()
         == build_compare_report("claude", "codex", home, project, registry=registry).to_dict()
     )
+
+
+def test_compare_respects_nearest_git_boundary_over_parent_claude_config(
+    mock_home: Path,
+) -> None:
+    home = mock_home.resolve()
+    paths.set_sandbox(home)
+    registry = load_registry()
+    project = home / "a" / "b"
+    (project / ".git").mkdir(parents=True)
+    personal = home / ".claude" / "skills" / "deploy"
+    make_skill(personal, "deploy", "Personal deploy.", body="personal body\n")
+    codex_link = home / ".codex" / "skills" / "deploy"
+    symlink(personal, codex_link)
+    write_text(home / "a" / ".claude" / "settings.json", '{"skillOverrides":{"deploy":"off"}}')
+    write_text(
+        home / "a" / ".claude" / "settings.local.json",
+        '{"skillOverrides":{"deploy":"off"}}',
+    )
+
+    for agent_id, expected in (("claude", personal), ("codex", codex_link)):
+        why = resolve_skill("deploy", agent_id, project, home, registry=registry)
+        assert why.headline is HeadlineState.ACTIVE
+        active = next(
+            candidate for candidate in why.candidates if candidate.state is HeadlineState.ACTIVE
+        )
+        assert active.installation.entrypoint_path == str(expected)
+
+    live = build_compare_report("claude", "codex", home, project, registry=registry)
+    deploy = _entry(live, "deploy")
+    assert deploy.relation is CompareRelation.SHARED
+    assert deploy.path_a == str(personal)
+    assert deploy.path_b == str(codex_link)
+    combined = run_report(cwd=project, compare_agents=("claude", "codex"), registry=registry)
+    assert combined.compare is not None
+    assert combined.compare.to_dict() == live.to_dict()
+    snapshot = capture_session(generation=1, home=home, cwd=project, registry=registry)
+    assert snapshot_compare(snapshot, "claude", "codex").to_dict() == live.to_dict()
+
+    # Project settings at the nearest Git boundary still apply.
+    project_settings = project / ".claude" / "settings.json"
+    write_text(project_settings, '{"skillOverrides":{"deploy":"off"}}')
+    why_disabled = resolve_skill("deploy", "claude", project, home, registry=registry)
+    assert why_disabled.headline is HeadlineState.DISABLED
+    disabled = build_compare_report("claude", "codex", home, project, registry=registry)
+    disabled_entry = _entry(disabled, "deploy")
+    assert disabled_entry.relation is CompareRelation.ONLY_B
+    assert disabled_entry.path_a is None
+    assert any(
+        "deploy" in note and "claude" in note and "DISABLED" in note for note in disabled.notes
+    )
+
+
+def test_compare_skips_project_configs_outside_explicit_sandbox(mock_home: Path) -> None:
+    home = mock_home.resolve()
+    paths.set_sandbox(home)
+    registry = load_registry()
+    personal = home / ".claude" / "skills" / "deploy"
+    make_skill(personal, "deploy", "Personal deploy.", body="personal body\n")
+    codex_link = home / ".codex" / "skills" / "deploy"
+    symlink(personal, codex_link)
+    external = (home.parent / "external").resolve()
+    external.mkdir()
+    assert not external.is_relative_to(home)
+    write_text(external / ".claude" / "settings.json", '{"skillOverrides":{"deploy":"off"}}')
+    write_text(
+        external / ".claude" / "settings.local.json",
+        '{"skillOverrides":{"deploy":"off"}}',
+    )
+    linked = home / "linked-external"
+    symlink(external, linked)
+
+    for cwd in (external, linked):
+        why = resolve_skill("deploy", "claude", cwd, home, registry=registry)
+        assert why.headline is HeadlineState.ACTIVE
+        live = build_compare_report("claude", "codex", home, cwd, registry=registry)
+        deploy = _entry(live, "deploy")
+        assert deploy.relation is CompareRelation.SHARED
+        assert deploy.path_a == str(personal)
+        assert deploy.path_b == str(codex_link)
+        combined = run_report(cwd=cwd, compare_agents=("claude", "codex"), registry=registry)
+        assert combined.compare is not None
+        snapshot = capture_session(generation=1, home=home, cwd=cwd, registry=registry)
+        assert snapshot.resolved_controls["claude"].disabled_names == frozenset()
+        captured = snapshot_compare(snapshot, "claude", "codex")
+        for report in (combined.compare, captured):
+            assert report.entries == live.entries
+            assert report.notes == live.notes
+            assert report.counts_by_relation() == live.counts_by_relation()
+
+
+def test_compare_declared_name_coexists_then_diverged_then_shared(mock_home: Path) -> None:
+    home = mock_home.resolve()
+    paths.set_sandbox(home)
+    registry = load_registry()
+    first = home / ".agents" / "skills" / "first"
+    second = home / ".codex" / "skills" / "second"
+    make_skill(first, "deploy", "First deploy.", body="first body\n")
+    make_skill(second, "deploy", "Second deploy.", body="second body\n")
+    claude_link = home / ".claude" / "skills" / "deploy"
+    symlink(first, claude_link)
+    config = home / ".codex" / "config.toml"
+
+    def reports() -> tuple[CompareReport, CompareReport]:
+        live = build_compare_report("claude", "codex", home, home, registry=registry)
+        combined = run_report(cwd=home, compare_agents=("claude", "codex"), registry=registry)
+        assert combined.compare is not None
+        assert combined.compare.to_dict() == live.to_dict()
+        snapshot = capture_session(generation=1, home=home, cwd=home, registry=registry)
+        captured = snapshot_compare(snapshot, "claude", "codex")
+        assert captured.to_dict() == live.to_dict()
+        return live, captured
+
+    why = resolve_skill("deploy", "codex", home, home, registry=registry)
+    assert why.headline is HeadlineState.COEXISTS
+    live, captured = reports()
+    for report in (live, captured):
+        assert not any(entry.name == "deploy" for entry in report.entries)
+        notes = "\n".join(report.notes)
+        assert "codex" in notes and "deploy" in notes and "COEXISTS" in notes and "why" in notes
+
+    write_text(
+        config,
+        f'[[skills.config]]\npath = "{(first / "SKILL.md").resolve()}"\nenabled = false\n',
+    )
+    live, captured = reports()
+    for report in (live, captured):
+        deploy = _entry(report, "deploy")
+        assert deploy.relation is CompareRelation.DIVERGED
+        assert deploy.path_a == str(claude_link)
+        assert deploy.path_b == str(second)
+        assert deploy.canonical_b == str(second.resolve())
+
+    write_text(
+        config,
+        f'[[skills.config]]\npath = "{(second / "SKILL.md").resolve()}"\nenabled = false\n',
+    )
+    live, captured = reports()
+    for report in (live, captured):
+        deploy = _entry(report, "deploy")
+        assert deploy.relation is CompareRelation.SHARED
+        assert deploy.path_a == str(claude_link)
+        assert deploy.path_b == str(first)
+        assert deploy.canonical_a == deploy.canonical_b == str(first.resolve())
