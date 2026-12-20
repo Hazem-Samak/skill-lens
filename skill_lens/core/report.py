@@ -10,12 +10,14 @@ same index to all three builders).
 from __future__ import annotations
 
 import platform
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from skill_lens import __version__
 from skill_lens.core.compare import build_compare_report, validate_compare_agents
+from skill_lens.core.config import ResolvedAgentControls
 from skill_lens.core.discovery import DiscoveryIndex, discover
 from skill_lens.core.doctor import build_doctor_report
 from skill_lens.core.scanner import build_scan_report
@@ -76,6 +78,7 @@ def build_report(
     registry: dict[str, AgentDefinition] | None = None,
     generated_at: datetime | None = None,
     platform_text: str | None = None,
+    resolved_controls: Mapping[str, ResolvedAgentControls] | None = None,
 ) -> ReportModel:
     """Compose a report from one discovery pass.
 
@@ -89,7 +92,9 @@ def build_report(
 
     discovery = index if index is not None else discover(home, cwd, agents)
     scan = build_scan_report(home, cwd, index=discovery, registry=agents)
-    doctor = build_doctor_report(home, cwd, index=discovery, registry=agents)
+    doctor = build_doctor_report(
+        home, cwd, index=discovery, registry=agents, resolved_controls=resolved_controls
+    )
     compare = (
         build_compare_report(
             compare_agents[0],
@@ -118,6 +123,7 @@ def run_report(
     registry: dict[str, AgentDefinition] | None = None,
     generated_at: datetime | None = None,
     platform_text: str | None = None,
+    resolved_controls: Mapping[str, ResolvedAgentControls] | None = None,
 ) -> ReportModel:
     """Live entry point used by the CLI: validate, discover once, then compose."""
     agents = registry if registry is not None else load_registry()
@@ -132,6 +138,7 @@ def run_report(
         registry=agents,
         generated_at=generated_at,
         platform_text=platform_text,
+        resolved_controls=resolved_controls,
     )
 
 

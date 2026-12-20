@@ -650,7 +650,12 @@ def capture_session(
     check_cancelled(cancelled)
     scan_report = build_scan_report(norm_home, norm_cwd, index_1, registry_dict)
     check_cancelled(cancelled)
-    doctor_report = run_doctor(norm_cwd, index=index_1, registry=registry_dict)
+    doctor_report = run_doctor(
+        norm_cwd,
+        index=index_1,
+        registry=registry_dict,
+        resolved_controls=resolved_controls_map,
+    )
     check_cancelled(cancelled)
     display_paths, same_locations = _collect_display_paths_and_locations(
         norm_home, norm_cwd, index_1, registry_dict, cancelled=cancelled
@@ -810,7 +815,12 @@ def capture_session(
 
     # Rebuild doctor and compare
     check_cancelled(cancelled)
-    doctor_2 = run_doctor(norm_cwd, index=index_2, registry=registry_dict)
+    doctor_2 = run_doctor(
+        norm_cwd,
+        index=index_2,
+        registry=registry_dict,
+        resolved_controls=resolved_controls_map,
+    )
     if doctor_report.to_dict() != doctor_2.to_dict() or doctor_report.findings != doctor_2.findings:
         raise SnapshotChanged("Files changed while scanning. Press r to retry.")
 
