@@ -26,7 +26,7 @@ from skill_lens.core import snapshot as snapshot_service
 from skill_lens.core.compare import validate_compare_agents
 from skill_lens.core.snapshot import SnapshotTooLarge
 from skill_lens.core.snapshot_models import FrozenDiscoveryIndex
-from skill_lens.models import CompareRelation
+from skill_lens.models import CompareEntry, CompareRelation, dumps
 from skill_lens.presentation import RELATION_LABEL
 from skill_lens.tui.agents import AgentsScreen
 from skill_lens.tui.app import SkillLensApp
@@ -364,6 +364,92 @@ def test_compare_report_uses_engine_relations_paths_counts_and_literal_notes(
             assert "Diagnostic [red]literal[/red] note." in statics
             assert "Diagnostic literal note." not in statics
             assert "shared-link" in oracle
+            await pilot.press("q")
+
+    asyncio.run(_run())
+
+
+def test_compare_display_filters_controls_but_json_keeps_identity(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _build_pair_fixture(mock_home)
+    raw_name = "two\x07words"
+    hidden_name = "hidden\x07words"
+    raw_path_a = "~/bad\x07path/SKILL.md"
+    raw_path_b = "~/hidden\x07path/SKILL.md"
+    raw_note = f"Excluded from comparison for Claude (claude): skill '{hidden_name}' is DISABLED."
+    original_compare = app_module.snapshot_compare
+
+    def hostile_compare(snapshot: Any, agent_a: str, agent_b: str) -> Any:
+        report = original_compare(snapshot, agent_a, agent_b)
+        return replace(
+            report,
+            entries=(
+                CompareEntry(
+                    name=raw_name,
+                    relation=CompareRelation.DIVERGED,
+                    path_a=raw_path_a,
+                    path_b=raw_path_b,
+                ),
+                CompareEntry(
+                    name=hidden_name,
+                    relation=CompareRelation.ONLY_B,
+                    path_b=raw_path_b,
+                ),
+            ),
+            notes=(raw_note,),
+        )
+
+    monkeypatch.setattr(app_module, "snapshot_compare", hostile_compare)
+
+    async def _run() -> None:
+        app = SkillLensApp(home=mock_home, cwd=project)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await _wait_ready(pilot, app)
+            await pilot.press("c")
+            await pilot.pause()
+            screen = app.screen
+            assert isinstance(screen, CompareScreen)
+            await _select_pair_by_keys(pilot, screen, "claude", "codex")
+            screen = await _wait_compare(pilot, app)
+            report = screen.report
+            assert report is not None
+            assert report.entries[0].name == raw_name
+            assert report.entries[1].name == hidden_name
+            assert report.notes == (raw_note,)
+
+            table = screen.query_one("#compare-table", DataTable)
+            rows = [
+                [str(cell) for cell in table.get_row_at(index)] for index in range(table.row_count)
+            ]
+            assert rows[0][0] == "two?words"
+            assert rows[0][2] == "~/bad?path/SKILL.md"
+            assert rows[0][3] == "~/hidden?path/SKILL.md"
+            assert rows[1][0] == "hidden?words"
+            assert rows[1][3] == "~/hidden?path/SKILL.md"
+            rendered = "\n".join(
+                str(item.content)
+                for item in screen.query_one("#compare-result", Vertical).query(Static)
+            )
+            assert "\x07" not in rendered
+            notes_text = str(screen.query_one("#compare-notes", Static).content)
+            assert "hidden?words" in notes_text
+            assert "\x07" not in notes_text
+
+            document = screen.query_one("#compare-json", JsonView).document
+            assert document == dumps(report.to_dict())
+            assert "two\\u0007words" in document
+            assert "hidden\\u0007words" in document
+
+            await pilot.resize_terminal(55, 20)
+            await pilot.pause(0.1)
+            fallback = screen.query_one("#compare-fallback", Static)
+            assert fallback.display is True
+            fallback_text = str(fallback.content)
+            assert "Skill: two?words" in fallback_text
+            assert "Path A: ~/bad?path/SKILL.md" in fallback_text
+            assert "Skill: hidden?words" in fallback_text
+            assert "\x07" not in fallback_text
             await pilot.press("q")
 
     asyncio.run(_run())
@@ -1396,3 +1482,48 @@ def test_compare_first_visit_uses_frozen_files_and_registry_only(
     assert skill_file.read_bytes() == skill_bytes
     assert S_IMODE(skill_file.stat().st_mode) == skill_mode
     assert read_link(link) == target_before
+
+
+def test_compare_notes_only_does_not_claim_empty_and_renders_literal(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A notes-only comparison omits the empty message and never parses markup."""
+    from skill_lens.models.compare import CompareReport
+
+    def notes_only(snapshot: Any, agent_a: str, agent_b: str) -> CompareReport:
+        return CompareReport(
+            agent_a=agent_a,
+            agent_b=agent_b,
+            agent_a_name="Claude Code",
+            agent_b_name="OpenAI Codex",
+            home=str(mock_home),
+            cwd=str(mock_home),
+            entries=(),
+            notes=("Literal [red]note[/red] </script>",),
+        )
+
+    monkeypatch.setattr(app_module, "snapshot_compare", notes_only)
+
+    async def _run() -> None:
+        app = SkillLensApp(home=mock_home, cwd=mock_home)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await _wait_ready(pilot, app)
+            await pilot.press("c")
+            await pilot.pause()
+            screen = app.screen
+            assert isinstance(screen, CompareScreen)
+            await _select_pair_by_keys(pilot, screen, "claude", "codex")
+            screen = await _wait_compare(pilot, app)
+            statics = "\n".join(
+                str(item.content)
+                for item in screen.query_one("#compare-result", Vertical).query(Static)
+            )
+            assert "Literal [red]note[/red] </script>" in statics
+            assert "Neither agent has any skills installed." not in statics
+            await pilot.press("J")
+            await pilot.pause()
+            view = screen.query_one("#compare-json", JsonView)
+            assert "Literal [red]note[/red] </script>" in view.document
+            assert '"entries": []' in view.document
+
+    asyncio.run(_run())

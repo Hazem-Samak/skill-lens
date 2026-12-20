@@ -961,7 +961,7 @@ def snapshot_diff(snapshot: SessionSnapshot, key: str) -> DiffReport:
 
 
 def snapshot_compare(snapshot: SessionSnapshot, agent_a: str, agent_b: str) -> CompareReport:
-    """Compare two agents using captured index and registry."""
+    """Compare two agents using captured index, registry, controls and display data."""
     registry_dict = dict(snapshot.registry_by_id)
     validate_compare_agents(agent_a, agent_b, registry_dict)
     return run_compare(
@@ -970,6 +970,9 @@ def snapshot_compare(snapshot: SessionSnapshot, agent_a: str, agent_b: str) -> C
         cwd=snapshot.cwd,
         index=snapshot.index,
         registry=registry_dict,
+        controls=getattr(snapshot, "resolved_controls", None),
+        disabled_overrides=getattr(snapshot, "disabled_overrides", None),
+        display_paths=getattr(snapshot, "display_paths", None),
     )
 
 

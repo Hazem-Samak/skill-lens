@@ -103,6 +103,7 @@ def build_report(
             cwd,
             index=discovery,
             registry=agents,
+            controls=resolved_controls,
         )
         if compare_agents is not None
         else None

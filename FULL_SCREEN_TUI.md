@@ -723,11 +723,18 @@ shells out, never opens a file — `subprocess` is forbidden outright.
   available definitions and how many more are needed; submit is unavailable.
   Detection is not an eligibility filter. If at least two definitions are known,
   either may be compared even when neither is detected.
-- Confirming uses `snapshot_compare(state.current, a, b)`, which passes both
-  frozen index and captured registry to `run_compare()`. A removed ID after
-  refresh clears that choice and returns to the picker without substituting an
-  agent. An unknown ID uses the CLI error wording in an inline message; ordinary
-  in-app input errors do not change the normal-quit exit contract in §7.1.
+- Confirming uses `snapshot_compare(state.current, a, b)`, which passes the
+  frozen index, captured registry, resolved controls, display data and legacy
+  disabled-name fallback to `run_compare()`. A removed ID after refresh clears
+  that choice and returns to the picker without substituting an agent. An
+  unknown ID uses the CLI error wording in an inline message; ordinary in-app
+  input errors do not change the normal-quit exit contract in §7.1.
+- Compare rows follow each agent's effective resolution rather than a raw name
+  map: disabled and invalid sides contribute no available copy, shadowed and
+  unsearched paths are ignored, and a disabled contender never masks an active
+  winner. Ambiguous or coexisting results are omitted from counts with a note
+  naming the agent, skill, state and `why` command. When only notes remain,
+  render the notes without claiming neither agent has skills installed.
 
 ### 8.8 What `J` shows on each screen
 
@@ -1588,12 +1595,18 @@ build_diff_report(
 build_compare_report(
     agent_a: str, agent_b: str, home: Path, cwd: Path,
     index: DiscoveryIndex | FrozenDiscoveryIndex | None = None,
-    registry: dict[str, AgentDefinition] | None = None
+    registry: dict[str, AgentDefinition] | None = None, *,
+    controls: Mapping[str, ResolvedAgentControls] | None = None,
+    disabled_overrides: Mapping[str, frozenset[str]] | None = None,
+    display_paths: Mapping[str, str] | None = None
 ) -> CompareReport
 run_compare(
     agent_a: str, agent_b: str, cwd: Path | None = None, *,
     index: DiscoveryIndex | FrozenDiscoveryIndex | None = None,
-    registry: dict[str, AgentDefinition] | None = None
+    registry: dict[str, AgentDefinition] | None = None,
+    controls: Mapping[str, ResolvedAgentControls] | None = None,
+    disabled_overrides: Mapping[str, frozenset[str]] | None = None,
+    display_paths: Mapping[str, str] | None = None
 ) -> CompareReport
 
 # core/doctor.py (only the live index is needed here)
@@ -1647,8 +1660,10 @@ For a `FrozenDiscoveryIndex`, reject omitted overrides in resolution, omitted
 captured files in diff, or omitted registry in any consumer. This prevents a
 caller accidentally making the frozen index behave like a live CLI request.
 Widen `build_compare_report()` and its helper annotations to accept the frozen
-index too; its algorithm remains unchanged. Both wrappers use provided registry
-definitions and index home/cwd; when omitted, keep their existing live defaults.
+index too; a bare frozen compare uses explicit neutral overrides and never reads
+live configuration, while a captured snapshot supplies its stored controls and
+display paths. Both wrappers use provided registry definitions and index
+home/cwd; when omitted, keep their existing live defaults.
 In doctor, call `list_agents()` only when no registry was supplied; the current
 unconditional call before replacing its result is an unnecessary packaged-file
 read. The supplied definitions govern its evidence check throughout capture.
@@ -1764,8 +1779,11 @@ Browsing service rules:
   with captured index/registry/files. It preserves CLI grouping even when Why
   uses a different frontmatter name.
 - `snapshot_compare()` validates both ids and rejects identical ids before
-  calling `run_compare(index=..., registry=...)`. Do not reinterpret disabled
-  settings as compare availability: preserve the existing comparison model.
+  calling `run_compare(index=..., registry=...)` with the snapshot's captured
+  controls, legacy disabled-name fallback and display paths. Compare uses each
+  agent's effective resolution: disabled/invalid sides are unavailable, a
+  disabled contender does not mask an active winner, and ambiguous or
+  coexisting results are omitted with notes instead of selecting a copy.
 - Scan and Doctor use `snapshot.scan` and `snapshot.doctor`. Agents uses
   `snapshot.registry`. JSON serializes these same report objects using the
   existing CLI encoder/options, not a fresh live command.

@@ -112,6 +112,10 @@ def build_compare_report(
     cwd: Path,
     index: DiscoveryIndex | FrozenDiscoveryIndex | None = None,
     registry: dict[str, AgentDefinition] | None = None,
+    *,
+    controls: Mapping[str, ResolvedAgentControls] | None = None,
+    disabled_overrides: Mapping[str, frozenset[str]] | None = None,
+    display_paths: Mapping[str, str] | None = None,
 ) -> CompareReport: ...
 def run_compare(
     agent_a: str,
@@ -120,6 +124,9 @@ def run_compare(
     *,
     index: DiscoveryIndex | FrozenDiscoveryIndex | None = None,
     registry: dict[str, AgentDefinition] | None = None,
+    controls: Mapping[str, ResolvedAgentControls] | None = None,
+    disabled_overrides: Mapping[str, frozenset[str]] | None = None,
+    display_paths: Mapping[str, str] | None = None,
 ) -> CompareReport: ...
 
 

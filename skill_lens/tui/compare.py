@@ -22,7 +22,7 @@ from skill_lens.core.snapshot import snapshot_path
 from skill_lens.core.snapshot_models import SessionSnapshot
 from skill_lens.models import dumps
 from skill_lens.models.compare import CompareReport
-from skill_lens.presentation import COMPARE_EMPTY_TEXT, RELATION_LABEL
+from skill_lens.presentation import COMPARE_EMPTY_TEXT, RELATION_LABEL, safe_display_text
 from skill_lens.registry.loader import AgentDefinition
 from skill_lens.tui import clipboard
 from skill_lens.tui.help import HelpContext, HelpRow
@@ -1067,8 +1067,9 @@ class CompareScreen(Screen[None]):
 
         summary.update(_literal(self._summary_text(report)))
         if not report.entries:
-            placeholder.update(_literal(COMPARE_EMPTY_TEXT))
-            placeholder.display = True
+            if not report.notes:
+                placeholder.update(_literal(COMPARE_EMPTY_TEXT))
+                placeholder.display = True
         else:
             widths = self._column_widths_for_result(report, snapshot)
             if widths is None:
@@ -1087,7 +1088,10 @@ class CompareScreen(Screen[None]):
                 self.refresh(layout=True)
         if report.notes:
             note_lines = [
-                Content.assemble(Content.styled("Note: ", "yellow"), _literal(note))
+                Content.assemble(
+                    Content.styled("Note: ", "yellow"),
+                    _literal(safe_display_text(note)),
+                )
                 for note in report.notes
             ]
             notes.update(Content("\n").join(note_lines))
@@ -1098,8 +1102,10 @@ class CompareScreen(Screen[None]):
         counts = report.counts_by_relation()
         return "\n".join(
             [
-                f"A: {report.agent_a_name} ({report.agent_a})",
-                f"B: {report.agent_b_name} ({report.agent_b})",
+                f"A: {safe_display_text(report.agent_a_name)} "
+                f"({safe_display_text(report.agent_a)})",
+                f"B: {safe_display_text(report.agent_b_name)} "
+                f"({safe_display_text(report.agent_b)})",
                 "  ".join(
                     [
                         f"Shared: {counts['shared']}",
@@ -1129,10 +1135,10 @@ class CompareScreen(Screen[None]):
             path_a = snapshot_path(snapshot, entry.path_a) if entry.path_a else "-"
             path_b = snapshot_path(snapshot, entry.path_b) if entry.path_b else "-"
             table.add_row(
-                _literal(_fit_cell(entry.name, width_name)),
+                _literal(safe_display_text(_fit_cell(entry.name, width_name))),
                 Content.styled(label, style),
-                _literal(_fit_cell(path_a, width_path_a)),
-                _literal(_fit_cell(path_b, width_path_b)),
+                _literal(safe_display_text(_fit_cell(path_a, width_path_a))),
+                _literal(safe_display_text(_fit_cell(path_b, width_path_b))),
             )
         # The parent scroll owns vertical navigation.  Give the table an
         # explicit full height rather than relying on auto sizing while the
@@ -1153,13 +1159,22 @@ class CompareScreen(Screen[None]):
             path_a = snapshot_path(snapshot, entry.path_a) if entry.path_a else "-"
             path_b = snapshot_path(snapshot, entry.path_b) if entry.path_b else "-"
             lines = [
-                Content.assemble(Content.styled("Skill: ", "bold"), _literal(entry.name)),
+                Content.assemble(
+                    Content.styled("Skill: ", "bold"),
+                    _literal(safe_display_text(entry.name)),
+                ),
                 Content.assemble(
                     Content.styled("Relation: ", "bold"),
                     Content.styled(label, style),
                 ),
-                Content.assemble(Content.styled("Path A: ", "bold"), _literal(path_a)),
-                Content.assemble(Content.styled("Path B: ", "bold"), _literal(path_b)),
+                Content.assemble(
+                    Content.styled("Path A: ", "bold"),
+                    _literal(safe_display_text(path_a)),
+                ),
+                Content.assemble(
+                    Content.styled("Path B: ", "bold"),
+                    _literal(safe_display_text(path_b)),
+                ),
             ]
             parts.append(Content("\n").join(lines))
         return Content.assemble(*parts)
