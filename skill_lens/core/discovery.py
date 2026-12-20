@@ -470,7 +470,9 @@ def canonical_key(entry: DiscoveredEntry) -> str:
     return entry.canonical_path or entry.entrypoint_path
 
 
-def labels_for_entries(entries: Iterable[DiscoveredEntry]) -> dict[str, str]:
+def labels_for_entries(
+    entries: Iterable[DiscoveredEntry], *, group_name: str | None = None
+) -> dict[str, str]:
     """Variant labels for a set of entries, keyed by :func:`canonical_key`.
 
     This is the one place the label inputs are assembled, so ``scan``, ``why``
@@ -483,13 +485,20 @@ def labels_for_entries(entries: Iterable[DiscoveredEntry]) -> dict[str, str]:
       a property of the copy and not of whichever command is asking;
     * ``position`` is the entry's index in the order given, which is what breaks
       ties between two copies of equal scope specificity.
+
+    By default entries are grouped by their stored inventory name, which keeps
+    ``scan`` and its consumers unchanged. Passing ``group_name`` puts every
+    supplied entry in one group for a single query instead: ``diff`` and
+    ``why`` can match copies whose stored names differ through a shared
+    frontmatter name or entrypoint alias and still label them A, B, ... together.
     """
     by_name: dict[str, list[tuple[str, str, str | None, Scope, int]]] = {}
     for position, entry in enumerate(entries):
         if entry.parse_status != ParseStatus.VALID.value or entry.content_hash is None:
             continue
-        by_name.setdefault(entry.name, []).append(
-            (entry.name, canonical_key(entry), entry.content_hash, entry_scope(entry), position)
+        grouping = group_name if group_name is not None else entry.name
+        by_name.setdefault(grouping, []).append(
+            (grouping, canonical_key(entry), entry.content_hash, entry_scope(entry), position)
         )
     labels: dict[str, str] = {}
     for items in by_name.values():
@@ -1006,6 +1015,33 @@ def _is_pi_root(root: AgentRoot | None) -> bool:
     )
 
 
+def _resolve_pi_link(
+    child: Path,
+    found: list[tuple[Path, bool]],
+) -> Path | None:
+    """Resolve one Pi link, recording safe diagnostics for broken or looping links."""
+    try:
+        target = child.resolve()
+    except (OSError, RuntimeError):
+        found.append((child, False))
+        return None
+    try:
+        if not target.exists():
+            found.append((child, False))
+            return None
+    except OSError:
+        found.append((child, False))
+        return None
+    return target
+
+
+def _pi_link_is_skill_directory(target: Path) -> bool:
+    try:
+        return target.is_dir() and (_has_exact_skill_md(target) or _unreadable(target))
+    except OSError:
+        return True
+
+
 def _list_recursive_entries(
     base: Path,
     *,
@@ -1108,23 +1144,23 @@ def _list_recursive_entries(
         for child in root_children:
             check_cancelled(cancelled)
             if is_link(child):
+                link_target = _resolve_pi_link(child, found)
+                if link_target is None:
+                    continue
                 try:
-                    target = child.resolve()
-                except (OSError, RuntimeError):
-                    found.append((child, False))
-                    continue
-                if not target.exists():
-                    found.append((child, False))
-                    continue
-                if target.is_file() and (child.suffix.lower() == ".md" or child.name == "SKILL.md"):
-                    if _is_declared_or_qualified_standalone_md(
-                        target,
-                        max_prefix_bytes=max_prefix_bytes,
-                        cancelled=cancelled,
-                        strict_qualification=strict_qualification,
+                    if link_target.is_file() and (
+                        child.suffix.lower() == ".md" or child.name == "SKILL.md"
                     ):
-                        found.append((child, True))
-                elif target.is_dir() and (_has_exact_skill_md(target) or _unreadable(target)):
+                        if _is_declared_or_qualified_standalone_md(
+                            link_target,
+                            max_prefix_bytes=max_prefix_bytes,
+                            cancelled=cancelled,
+                            strict_qualification=strict_qualification,
+                        ):
+                            found.append((child, True))
+                    elif _pi_link_is_skill_directory(link_target):
+                        found.append((child, False))
+                except OSError:
                     found.append((child, False))
             elif (
                 child.is_file()
@@ -1142,7 +1178,7 @@ def _list_recursive_entries(
                 found.append((child, True))
 
         visited_real_pi: set[Path] = set()
-        for dirpath, dirnames, _filenames in walk(base):
+        for dirpath, dirnames, filenames in walk(base):
             check_cancelled(cancelled)
             current = Path(dirpath)
             try:
@@ -1171,10 +1207,35 @@ def _list_recursive_entries(
                 found.append((current, False))
                 # Pi STOP-AT-SKILL: do not recurse into subdirectories of a skill
                 dirnames[:] = []
-            elif depth >= MAX_PI_WALK_DEPTH:
+                continue
+
+            if depth >= MAX_PI_WALK_DEPTH:
                 if dirnames and truncated_collector is not None and root is not None:
                     _record_truncation(truncated_collector, agent_id, root, base)
                 dirnames[:] = []
+                continue
+
+            candidate_names = sorted(
+                set(dirnames)
+                | {
+                    name
+                    for name in filenames
+                    if not name.startswith(".") and name != "node_modules"
+                }
+            )
+            for name in candidate_names:
+                check_cancelled(cancelled)
+                child = current / name
+                if not is_link(child):
+                    continue
+                if name in dirnames:
+                    # Never follow linked containers; inspect the link itself only.
+                    dirnames.remove(name)
+                link_target = _resolve_pi_link(child, found)
+                if link_target is None:
+                    continue
+                if _pi_link_is_skill_directory(link_target):
+                    found.append((child, False))
         return found
 
     # 3. Standard recursive roots

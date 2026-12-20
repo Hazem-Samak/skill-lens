@@ -92,7 +92,9 @@ def build_report(
 
     discovery = index if index is not None else discover(home, cwd, agents)
     scan = build_scan_report(home, cwd, index=discovery, registry=agents)
-    doctor = build_doctor_report(home, cwd, index=discovery, registry=agents)
+    doctor = build_doctor_report(
+        home, cwd, index=discovery, registry=agents, resolved_controls=resolved_controls
+    )
     compare = (
         build_compare_report(
             compare_agents[0],
