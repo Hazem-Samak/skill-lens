@@ -195,10 +195,16 @@ Compares capability surfaces between two agents. Pinpoints which skills are shar
 ### 5. `skill-lens diff <skill_name> [--sandbox <dir>] [--cwd <dir>] [--json]`
 Unified syntax diff between the differing variants that share one name.
 
-- **Inputs.** Built from `DiscoveryIndex` entries, which are already deduplicated by
-  canonical target: one library reached through N symlink entrypoints is one copy, so
-  symlinked copies of a target can never produce a diff. `diff` must not re-implement
-  that grouping.
+- **Inputs.** Built from `DiscoveryIndex` entries selected in discovery order by an
+  exact, case-sensitive match on any of: the stored name, a nonempty parsed frontmatter
+  name, or an entrypoint alias (the directory name, or the stem for a standalone file;
+  a directory ending in `.md` keeps its suffix). Lookup is independent of agent
+  controls, matches each merged copy once, keeps the actual stored paths, and does not
+  follow one matched copy's other names to unrelated copies. Selected copies are
+  grouped together for variant labelling by the query name rather than by stored
+  inventory name. The index is already deduplicated by canonical target: one library
+  reached through N symlink entrypoints is one copy, so symlinked copies of a target
+  can never produce a diff. `diff` must not re-implement that grouping.
 - **Comparability.** Every *readable* copy is a diff participant — including copies that
   fail frontmatter validation (malformed YAML, missing `description`), because a broken
   copy is usually the one worth inspecting. The content hash is computed as soon as the
