@@ -17,6 +17,13 @@ dated evidence below distinguishes those results from the historical records.
 
 ### Added
 
+- **Filter `skill-lens scan` by agent and scope (issue #39).** `scan` now
+  accepts repeatable `--agent <id>` and `--scope <scope>` filters: repeats
+  within a flag are combined, and both flags together narrow the inventory
+  further. Filtered text and JSON report only matching rows, with summary
+  counts, detected agents and symlink totals reflecting what is visible.
+  Invalid filter values exit `2` before discovery, and `--fail-on` evaluates
+  only the filtered report; unfiltered output is unchanged.
 - **Native Windows support.** Skill Lens now supports Windows; Windows 10 and
   11 are the target. CI runs the tests on `windows-latest` with Python
   3.11–3.14, and the change was checked by hand on Windows 11 with Python
