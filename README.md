@@ -57,7 +57,7 @@ streams are interactive. Use `skill-lens --plain` for command help.
 
 | Command | What it shows |
 | --- | --- |
-| `skill-lens scan` | Skills across detected agents, grouped by scope. |
+| `skill-lens scan [--agent <id>]... [--scope <scope>]...` | Skills across detected agents, grouped by scope; optional repeatable filters. |
 | `skill-lens search <words> [--agent <id>]` | Matches in skill names, descriptions, and text, ranked in that order. |
 | `skill-lens why <skill> --agent <id>` | Which copy an agent uses and the evidence behind that choice. |
 | `skill-lens diff <skill>` | A unified diff between differing copies. |
@@ -77,6 +77,27 @@ skill-lens report --json --output diagnostics.json
 Reports use Markdown by default. `--output` creates one new file at the path
 you choose and refuses an existing path. This is the only operation that
 writes a file. Inspect a report for local paths before sharing it.
+
+The unreleased scan filters accept repeatable `--agent` and `--scope` values.
+Repeats within one flag form a union (duplicates are ignored), and both flags
+together keep only skills matching a selected agent and a selected scope:
+
+```sh
+skill-lens scan --agent claude
+skill-lens scan --scope project --json
+skill-lens scan --agent codex --scope user --json
+skill-lens scan --agent claude --agent codex --scope user --json
+```
+
+Filtered scans describe only the visible inventory: row agents and unique
+entrypoint counts when filtering by agent, summary counts, detected agents and
+symlink totals all come from the filtered rows, and `canonical_skill_count`
+counts only visible user skills. `--scope` filters on the scope shown for the
+whole row, so a shared project/user copy appears only under its displayed
+scope. `--agent` matches any agent that can reach a skill, even if that agent's
+settings disable it. Unreadable-root warnings are filtered by agent and root
+scope. Invalid agent or scope values exit `2` before discovery, and `--fail-on`
+evaluates only the filtered report.
 
 ## Exit codes and CI use
 

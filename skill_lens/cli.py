@@ -26,7 +26,7 @@ from skill_lens.core.hasher import IncompleteTreeError
 from skill_lens.core.oscompat import expand_user, is_real_console, prepare_streams
 from skill_lens.core.report import run_report
 from skill_lens.core.resolver import resolve_skill
-from skill_lens.core.scanner import build_scan_report, scan_severities
+from skill_lens.core.scanner import build_scan_report, scan_severities, validate_scan_filters
 from skill_lens.core.search import run_search
 from skill_lens.core.snapshot import DEFAULT_MAX_SNAPSHOT_BYTES
 from skill_lens.models import dumps
@@ -34,6 +34,7 @@ from skill_lens.models.enums import Severity
 from skill_lens.presentation import agents_payload, markdown_text
 from skill_lens.registry.loader import AgentDefinition, list_agents, load_registry
 from skill_lens.render import (
+    _safe,
     make_console,
     render_agents,
     render_compare,
@@ -378,6 +379,17 @@ def scan(
         FailOn,
         typer.Option("--fail-on", help=fail_on_help()),
     ] = FailOn.NEVER,
+    agent: Annotated[
+        list[str] | None,
+        typer.Option("--agent", help="Only show skills this agent can reach. Repeatable."),
+    ] = None,
+    scope: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--scope",
+            help="Only show skills in this scope: user, project, system or plugin. Repeatable.",
+        ),
+    ] = None,
 ) -> None:
     """Inventory skills across every detected agent."""
     _apply_sandbox(sandbox)
@@ -385,7 +397,28 @@ def scan(
     working_dir = _effective_cwd(cwd, sandbox)
     if sandbox is not None:
         _assert_inside_sandbox(working_dir, home)
-    report = build_scan_report(home, working_dir)
+    if agent or scope:
+        registry = load_registry()
+        try:
+            selected_agents, selected_scopes = validate_scan_filters(agent, scope, registry)
+        except (KeyError, ValueError) as exc:
+            error_console.print(
+                _safe(f"Error: {exc.args[0]}"),
+                soft_wrap=True,
+                markup=False,
+                highlight=False,
+                emoji=False,
+            )
+            raise typer.Exit(code=int(ExitCode.USAGE)) from None
+        report = build_scan_report(
+            home,
+            working_dir,
+            registry=registry,
+            agents=selected_agents,
+            scopes=selected_scopes,
+        )
+    else:
+        report = build_scan_report(home, working_dir)
     if as_json:
         _emit_json(report.to_dict())
     else:

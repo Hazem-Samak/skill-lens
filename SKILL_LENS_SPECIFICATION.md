@@ -141,8 +141,44 @@ reached the chosen threshold (including "nothing found" and "no differences");
 findings alone do not change the exit status. Code `3` is reserved for an
 unexpected internal fault; the TUI uses it as specified in its plan.
 
-### 1. `skill-lens scan [--sandbox <dir>] [--cwd <dir>] [--json]`
+### 1. `skill-lens scan [--agent <agent_id>]... [--scope <scope>]... [--sandbox <dir>] [--cwd <dir>] [--json] [--fail-on <level>]`
 Inventories skills across detected agents, separating canonical user skills from plugins.
+`--agent` and `--scope` are repeatable filters:
+
+- Repeating `--agent` keeps skills reachable by any selected agent (a union;
+  duplicates have no extra effect). Reachable means any discovery hit for that
+  agent, independent of disabled settings or resolution priority.
+- Repeating `--scope` keeps skills in any selected scope (`user`, `project`,
+  `system`, `plugin`); duplicates have no extra effect. Scope describes the
+  whole inventory row (its displayed scope), so a copy reached from both user
+  and project roots appears only under its most project-specific scope.
+- Both flags together intersect: a row must match a selected agent and a
+  selected scope.
+- With agent selection, each retained row shows only the selected agents that
+  reach it and counts their unique entrypoint paths. Entrypoint counts, link
+  flags and symlink totals come from those paths (using the platform link
+  check, including Windows junctions), never counting one path twice when
+  several roots reach it. With scope alone, retained rows keep full metadata.
+- Summary counts, `detected_agents`, `total_skills` and `symlink_entrypoints`
+  are recomputed from the visible rows; `canonical_skill_count` continues to
+  count only visible user rows. No matches give zero counts and empty arrays
+  with the same JSON shape. Row order is preserved, and variant labels are
+  computed over the full inventory before filtering, so a visible Variant B
+  stays B.
+- Unreadable-root warnings (including depth-limit truncation) are filtered by
+  agent and by the registry root's scope (`agent.root_by_id(root_id).scope`).
+  An unknown root scope cannot match a requested scope; with no scope
+  selection, matching warnings are kept even when the root ID is missing.
+  Warnings for selected blocked roots are kept even when those roots yield zero
+  rows.
+- Every supplied agent ID is validated against the loaded registry and every
+  scope against `user`, `project`, `system`, `plugin` before discovery.
+  Unknown, empty or malformed values exit `2` with a literal stderr diagnostic
+  and emit no partial JSON.
+- The same filtered report feeds the existing renderer, JSON output,
+  `scan_severities` and `--fail-on`; filtering never changes the exit-code
+  policy. Unfiltered text and JSON remain unchanged.
+
 ```text
 $ skill-lens scan
 
