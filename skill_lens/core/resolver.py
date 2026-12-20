@@ -666,17 +666,24 @@ _STATE_ORDER = {
 }
 
 
-def _assign_variant_labels(candidates: list[Candidate]) -> dict[int, str]:
+def _assign_variant_labels(
+    candidates: list[Candidate], group_name: str | None = None
+) -> dict[int, str]:
     """Label differing copies of one name as Variant A / B / C.
 
-    Delegates to the shared rule in :mod: so that
-    why, scan and diff can never disagree about a copy's label.
+    Delegates to the shared rule in
+    :func:`skill_lens.core.discovery.labels_for_entries`. Copies in the same
+    group are labelled consistently, but groups can differ: ``scan`` groups by
+    stored inventory name, while ``why`` and ``diff`` group by the query name,
+    and ``why`` may have a narrower candidate set because of agent policy.
     Ordering is by scope specificity (project before user), then discovery
     order -- *not* by this agent's rank, because scan has no agent to rank
     with. Which copy actually wins is reported by the candidate's state, not
     by its letter.
     """
-    labels_by_key = labels_for_entries(candidate.entry for candidate in candidates)
+    labels_by_key = labels_for_entries(
+        (candidate.entry for candidate in candidates), group_name=group_name
+    )
     position_by_key: dict[str, int] = {}
     for position, candidate in enumerate(candidates):
         position_by_key.setdefault(canonical_key(candidate.entry), position)
@@ -837,7 +844,7 @@ def resolve_skill(
 
     labels = {
         candidates[index].entrypoint_path: label
-        for index, label in _assign_variant_labels(candidates).items()
+        for index, label in _assign_variant_labels(candidates, group_name=name).items()
     }
     ordered = [_label_resolution(resolution, labels) for resolution in ordered]
 
