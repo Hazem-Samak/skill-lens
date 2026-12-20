@@ -51,7 +51,7 @@ from skill_lens.core.snapshot import (
 from skill_lens.core.snapshot_models import CapturedFile, CapturedInput
 from skill_lens.core.system import installer_lockfile, live_discovery, shared_library
 from skill_lens.models import dumps
-from skill_lens.models.enums import HeadlineState, Visibility
+from skill_lens.models.enums import CompareRelation, HeadlineState, Visibility
 from skill_lens.registry.loader import list_agents, load_registry
 from tests.fixtures.builders import make_skill, symlink, write_skill
 from tests.fixtures.oshelpers import (
@@ -796,6 +796,50 @@ def test_refresh_sees_changed_inputs(mock_home: Path) -> None:
         capture_session(generation=3, home=home, cwd=project, cancelled=lambda: True)
     assert snapshot1.generation == 1
     assert snapshot1.disabled_overrides["claude"] == frozenset({"disabled_copy"})
+
+
+def test_snapshot_compare_uses_captured_controls_after_settings_mutation(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Captured compare ignores later live config edits and supports legacy fallback."""
+    home = mock_home.resolve()
+    paths.set_sandbox(home)
+    library = home / ".agents" / "skills" / "deploy"
+    make_skill(library, "deploy", "Shared deploy library.")
+    symlink(library, home / ".claude" / "skills" / "deploy")
+    settings = home / ".claude" / "settings.json"
+    settings.write_text('{"skillOverrides": {"deploy": false}}', encoding="utf-8")
+    registry = load_registry()
+
+    expected = run_compare("claude", "codex", cwd=home)
+    expected_entry = next(entry for entry in expected.entries if entry.name == "deploy")
+    assert expected_entry.relation is CompareRelation.ONLY_B
+
+    snapshot = capture_session(generation=1, home=home, cwd=home, registry=registry)
+    settings.write_text('{"skillOverrides": {"deploy": true}}', encoding="utf-8")
+    after_mutation = run_compare("claude", "codex", cwd=home)
+    after_entry = next(entry for entry in after_mutation.entries if entry.name == "deploy")
+    assert after_entry.relation is CompareRelation.SHARED
+
+    def forbid(*args: object, **kwargs: object) -> object:
+        raise AssertionError("snapshot compare consulted live configuration")
+
+    with monkeypatch.context() as mp:
+        mp.setattr("skill_lens.core.compare.resolve_agent_controls", forbid)
+        mp.setattr("skill_lens.core.resolver.resolve_agent_controls", forbid)
+        mp.setattr("skill_lens.core.resolver._load_disabled_overrides", forbid)
+        mp.setattr("skill_lens.core.config.resolve_agent_controls", forbid)
+        mp.setattr("skill_lens.core.paths.home", forbid)
+        mp.setattr(Path, "read_bytes", forbid)
+        mp.setattr(Path, "open", forbid)
+
+        frozen_comp = snapshot_compare(snapshot, "claude", "codex")
+        assert frozen_comp.to_dict() == expected.to_dict()
+
+        legacy = replace(snapshot, resolved_controls=MappingProxyType({}))
+        assert legacy.disabled_overrides["claude"] == frozenset({"deploy"})
+        legacy_comp = snapshot_compare(legacy, "claude", "codex")
+        assert legacy_comp.to_dict() == expected.to_dict()
 
 
 # ---------------------------------------------------------------------------

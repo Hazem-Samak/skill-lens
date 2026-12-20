@@ -59,8 +59,11 @@ class CompareReport:
 
     ``agent_a`` / ``agent_b`` are the registry ids used on the command line
     and decide which side of every entry the ``*_a`` fields belong to. An
-    empty ``entries`` tuple means the two agents share no skill names and
-    neither has any of its own -- a fact, not an error (exit code ``0``).
+    empty ``entries`` tuple means no comparable relations were emitted: the
+    two agents share no skill names and neither has any effective copy of its
+    own, or every discovered name was omitted with an explanatory note (for
+    example ambiguous/coexisting copies or copies excluded as disabled or
+    invalid) -- a fact, not an error (exit code ``0``).
 
     The counts are derived views of ``entries`` (same rule as
     ``DiffReport.has_differences``): never serialized, never able to drift.

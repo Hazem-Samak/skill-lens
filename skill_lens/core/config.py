@@ -623,18 +623,61 @@ def _ancestor_chain(cwd: Path, boundary: Path | None) -> list[Path]:
     return list(reversed(chain))
 
 
+def _lexically_within(path: Path, root: Path) -> bool:
+    """Whether normalized ``path`` is lexically inside ``root`` (or equal)."""
+    try:
+        path.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def _sandbox_contained_cwd(cwd: Path, sandbox: Path) -> Path | None:
+    """Return the resolved actual cwd when it lies inside the explicit sandbox."""
+    try:
+        resolved_cwd = cwd.resolve(strict=False)
+        resolved_cwd.relative_to(sandbox)
+    except (ValueError, OSError, RuntimeError):
+        return None
+    return resolved_cwd
+
+
+def _config_ancestors(agent: AgentDefinition, cwd: Path) -> list[Path]:
+    """Configuration ancestor directories for one agent and working directory.
+
+    When an explicit sandbox is active, only an actual in-sandbox cwd
+    contributes normalized project ancestors; direct outside paths, outbound
+    aliases, and resolution failures skip project ancestors while user/global
+    settings still load. Inside the sandbox, walk the actual in-sandbox path and
+    stop at the nearer of the project boundary and sandbox root (inclusive).
+    OpenCode keeps its sandbox-only boundary rule, and unsandboxed policy is
+    unchanged.
+    """
+    sandbox = paths.get_sandbox()
+    if sandbox is not None:
+        contained = _sandbox_contained_cwd(cwd, sandbox)
+        if contained is None:
+            return []
+        if agent.id == "opencode":
+            boundary: Path | None = sandbox
+        else:
+            boundary = find_walk_boundary(contained, agent.walk_boundary)
+            if boundary is None or not _lexically_within(boundary, sandbox):
+                boundary = sandbox
+        return _ancestor_chain(contained, boundary)
+    if agent.id == "opencode":
+        return _ancestor_chain(cwd, None)
+    boundary = find_walk_boundary(cwd, agent.walk_boundary)
+    return _ancestor_chain(cwd, boundary)
+
+
 def collect_agent_config_paths(
     agent: AgentDefinition,
     home: Path,
     cwd: Path,
 ) -> list[Path]:
     """Collect all config file paths relevant to an agent in deterministic evaluation order."""
-    if agent.id == "opencode":
-        boundary = paths.get_sandbox()
-        ancestors = _ancestor_chain(cwd, boundary)
-    else:
-        boundary = find_walk_boundary(cwd, agent.walk_boundary)
-        ancestors = _ancestor_chain(cwd, boundary)
+    ancestors = _config_ancestors(agent, cwd)
     paths_list: list[Path] = []
 
     if agent.id == "claude":
@@ -743,12 +786,7 @@ def resolve_agent_controls(
         except OSError:
             return None, "unreadable"
 
-    if agent.id == "opencode":
-        boundary = paths.get_sandbox()
-        ancestors = _ancestor_chain(cwd, boundary)
-    else:
-        boundary = find_walk_boundary(cwd, agent.walk_boundary)
-        ancestors = _ancestor_chain(cwd, boundary)
+    ancestors = _config_ancestors(agent, cwd)
 
     # 1. Claude
     if agent.id == "claude":

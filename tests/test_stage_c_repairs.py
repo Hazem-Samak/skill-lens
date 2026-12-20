@@ -1502,7 +1502,9 @@ def test_entrypoint_alias_and_discovery_for_dot_md_named_directory(mock_home: Pa
     comp_names = {r.name for r in comp_rep.entries}
     assert "shortcut.md" in comp_names
     assert "symlink_dir.md" in comp_names
-    assert "standalone" in comp_names
+    # Pi is frontmatter-only: compare uses its declared identity, not a folder-only row.
+    assert "standalone_skill" in comp_names
+    assert "standalone" not in comp_names
 
     # Scan agreement:
     res_scan = runner.invoke(app, ["scan", "--cwd", str(sb), "--json"])

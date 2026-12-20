@@ -32,7 +32,7 @@ from skill_lens.models.enums import CompareRelation, Evidence, Severity
 from skill_lens.models.report import ReportMeta, ReportModel
 from skill_lens.presentation.report import escape_markdown, markdown_text
 from skill_lens.registry.loader import AgentDefinition
-from tests.fixtures.builders import make_skill, write_skill
+from tests.fixtures.builders import make_skill, relative_symlink, write_skill
 from tests.fixtures.farm import build_acceptance_farm
 from tests.fixtures.oshelpers import (
     D10_B,
@@ -661,6 +661,138 @@ def test_run_report_rejects_a_bad_pair_before_discovery(
     with pytest.raises(expected):
         run_report(cwd=home, compare_agents=pair)
     assert (counts.live, counts.scanner, counts.doctor, counts.compare) == (0, 0, 0, 0)
+
+
+def test_report_embeds_effective_compare_notes_in_one_pass(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = mock_home.resolve()
+    project = home / "project"
+    (project / ".git").mkdir(parents=True)
+    make_skill(
+        home / ".claude" / "skills" / "deploy",
+        "deploy",
+        "Claude personal.",
+        body="# Instructions\n\nClaude body.\n",
+    )
+    make_skill(
+        project / ".claude" / "skills" / "deploy",
+        "deploy",
+        "Project copy.",
+        body="# Instructions\n\nProject body.\n",
+    )
+    relative_symlink(
+        project / ".claude" / "skills" / "deploy",
+        project / ".agents" / "skills" / "deploy",
+    )
+    (home / ".claude" / "settings.json").write_text(
+        '{"skillOverrides": {"deploy": false}, "secret": "REPORT_SECRET"',
+        encoding="utf-8",
+    )
+    counts = _Counts()
+    _arm_discovery_spies(monkeypatch, counts)
+    model = run_report(
+        cwd=project,
+        compare_agents=("claude", "codex"),
+        generated_at=FIXED_GENERATED_AT,
+        platform_text=FIXED_PLATFORM,
+    )
+    assert counts.live == 1
+    assert (counts.scanner, counts.doctor, counts.compare) == (0, 0, 0)
+    assert model.compare is not None
+    live = compare_module.run_compare("claude", "codex", cwd=project)
+    assert model.compare.to_dict() == live.to_dict()
+    entry = next(item for item in model.compare.entries if item.name == "deploy")
+    assert entry.relation is CompareRelation.DIVERGED
+    assert entry.path_a == str(home / ".claude" / "skills" / "deploy")
+    assert entry.path_b == str(project / ".agents" / "skills" / "deploy")
+    warnings = [note for note in model.compare.notes if "configuration warning" in note]
+    assert len(warnings) == 1 and "Claude Code (claude)" in warnings[0]
+    assert "Malformed" in warnings[0]
+    assert str(home) not in "\n".join(model.compare.notes)
+    serialized = dumps(model.to_dict())
+    markdown = markdown_text(model, paths.display)
+    assert "REPORT_SECRET" not in serialized
+    assert "REPORT_SECRET" not in markdown
+    assert str(home) not in markdown
+    assert "configuration warning" in markdown
+    assert "different copies" in markdown
+
+
+def test_report_markdown_sanitizes_compare_controls_but_keeps_exact_identity(
+    mock_home: Path,
+) -> None:
+    home = mock_home.resolve()
+    visible_identity = "visible\x1b[31m\x07name"
+    hidden_identity = "hidden\x1b[31m\x07name"
+    write_skill(
+        home / ".claude" / "skills" / "visible-skill",
+        '---\nname: "visible\\x1b[31m\\x07name"\ndescription: Visible skill.\n---\n# Body\n',
+    )
+    write_skill(
+        home / ".claude" / "skills" / "hidden-skill",
+        '---\nname: "hidden\\x1b[31m\\x07name"\ndescription: Hidden skill.\n---\n# Body\n',
+    )
+    settings = home / ".claude" / "settings.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(
+        json.dumps({"skillOverrides": {hidden_identity: False}}),
+        encoding="utf-8",
+    )
+
+    model = build_report(
+        home,
+        home,
+        compare_agents=("claude", "codex"),
+        generated_at=FIXED_GENERATED_AT,
+        platform_text=FIXED_PLATFORM,
+    )
+    assert model.compare is not None
+    entries = {entry.name: entry for entry in model.compare.entries}
+    assert visible_identity in entries
+    assert entries[visible_identity].relation is CompareRelation.ONLY_A
+    assert any(hidden_identity in note for note in model.compare.notes)
+    compare_payload = model.to_dict()["compare"]
+    assert compare_payload is not None
+    assert visible_identity in {entry["name"] for entry in compare_payload["entries"]}
+    assert any(hidden_identity in note for note in compare_payload["notes"])
+
+    markdown = markdown_text(model, paths.display)
+    assert "\x1b" not in markdown
+    assert "\x07" not in markdown
+    assert "visible?\\[31m?name" in markdown
+    assert "hidden?\\[31m?name" in markdown
+
+
+def test_report_sanitizes_compare_paths_after_display_collapse() -> None:
+    raw_path = "/home/demo/bad\x1b[31m\x07name"
+    compare = CompareReport(
+        agent_a="a",
+        agent_b="b",
+        agent_a_name="A",
+        agent_b_name="B",
+        home="/home/demo",
+        cwd="/home/demo",
+        entries=(CompareEntry(name="skill", relation=CompareRelation.ONLY_A, path_a=raw_path),),
+    )
+    model = assemble_report(
+        scan_payload={"summary": {"detected_agents": []}, "skills": []},
+        doctor=DoctorReport(home="", cwd="", findings=()),
+        agents=(),
+        compare=compare,
+        meta=_sparse_meta(),
+    )
+    seen: list[str] = []
+
+    def display(value: str) -> str:
+        seen.append(value)
+        return value.replace("/home/demo", "~", 1)
+
+    text = markdown_text(model, display)
+    assert seen == [raw_path]
+    assert "\x1b" not in text
+    assert "\x07" not in text
+    assert "~/bad?\\[31m?name" in text
 
 
 def test_agents_payload_receives_registry_values_not_dict_keys(

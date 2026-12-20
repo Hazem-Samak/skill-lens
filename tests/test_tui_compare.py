@@ -21,19 +21,19 @@ from typer.testing import CliRunner
 import skill_lens.tui.app as app_module
 from skill_lens.cli import app as cli_app
 from skill_lens.core import compare as compare_engine
-from skill_lens.core import discovery, system
+from skill_lens.core import discovery, paths, system
 from skill_lens.core import snapshot as snapshot_service
 from skill_lens.core.compare import validate_compare_agents
 from skill_lens.core.snapshot import SnapshotTooLarge
 from skill_lens.core.snapshot_models import FrozenDiscoveryIndex
 from skill_lens.models import CompareRelation
-from skill_lens.presentation import RELATION_LABEL
+from skill_lens.presentation import COMPARE_EMPTY_TEXT, RELATION_LABEL
 from skill_lens.tui.agents import AgentsScreen
 from skill_lens.tui.app import SkillLensApp
 from skill_lens.tui.compare import CompareScreen, _fit_cell
 from skill_lens.tui.home import HomeScreen
 from skill_lens.tui.json_view import JsonView
-from tests.fixtures.builders import make_skill, symlink
+from tests.fixtures.builders import make_skill, symlink, write_skill
 from tests.fixtures.oshelpers import make_link, read_link
 from tests.fixtures.tui_timing import POLL_SECONDS
 
@@ -364,6 +364,144 @@ def test_compare_report_uses_engine_relations_paths_counts_and_literal_notes(
             assert "Diagnostic [red]literal[/red] note." in statics
             assert "Diagnostic literal note." not in statics
             assert "shared-link" in oracle
+            await pilot.press("q")
+
+    asyncio.run(_run())
+
+
+def test_compare_notes_only_report_shows_notes_not_empty_claim(mock_home: Path) -> None:
+    """Exclusions with no rows must still show notes and never claim nothing is installed."""
+    home = paths.home()
+    library = home / ".claude" / "skills" / "deploy"
+    make_skill(library, "deploy", "Disabled everywhere.")
+    symlink(library, home / ".agents" / "skills" / "deploy")
+    (home / ".claude" / "settings.json").write_text(
+        '{"skillOverrides": {"deploy": false}}', encoding="utf-8"
+    )
+    config_path = str(home / ".agents" / "skills" / "deploy" / "SKILL.md").replace("\\", "\\\\")
+    config = home / ".codex" / "config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        f'[[skills.config]]\npath = "{config_path}"\nenabled = false\n',
+        encoding="utf-8",
+    )
+
+    async def _run() -> None:
+        app = SkillLensApp(home=home, cwd=home)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await _wait_ready(pilot, app)
+            await pilot.press("c")
+            await pilot.pause()
+            screen = app.screen
+            assert isinstance(screen, CompareScreen)
+            await _select_pair_by_keys(pilot, screen, "claude", "codex")
+            screen = await _wait_compare(pilot, app)
+            report = screen.report
+            assert report is not None
+            assert report.entries == ()
+            assert len(report.notes) == 1
+            assert "deploy" in report.notes[0]
+            statics = "\n".join(
+                str(item.content)
+                for item in screen.query_one("#compare-result", Vertical).query(Static)
+            )
+            assert report.notes[0] in statics
+            assert COMPARE_EMPTY_TEXT not in statics
+            assert screen.query_one("#compare-placeholder", Static).display is False
+            await pilot.press("q")
+
+    asyncio.run(_run())
+
+
+def test_compare_genuinely_empty_home_keeps_empty_message(mock_home: Path) -> None:
+    home = paths.home()
+
+    async def _run() -> None:
+        app = SkillLensApp(home=home, cwd=home)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await _wait_ready(pilot, app)
+            await pilot.press("c")
+            await pilot.pause()
+            screen = app.screen
+            assert isinstance(screen, CompareScreen)
+            await _select_pair_by_keys(pilot, screen, "claude", "codex")
+            screen = await _wait_compare(pilot, app)
+            report = screen.report
+            assert report is not None
+            assert report.entries == () and report.notes == ()
+            statics = "\n".join(
+                str(item.content)
+                for item in screen.query_one("#compare-result", Vertical).query(Static)
+            )
+            assert COMPARE_EMPTY_TEXT in statics
+            assert screen.query_one("#compare-placeholder", Static).display is True
+            await pilot.press("q")
+
+    asyncio.run(_run())
+
+
+def test_compare_tui_sanitizes_declared_control_name_in_table_detail_and_notes(
+    mock_home: Path,
+) -> None:
+    home = paths.home()
+    visible_identity = "visible\x1b[31m\x07name"
+    hidden_identity = "hidden\x1b[31m\x07name"
+    write_skill(
+        home / ".claude" / "skills" / "visible-skill",
+        '---\nname: "visible\\x1b[31m\\x07name"\ndescription: Visible skill.\n---\n# Body\n',
+    )
+    write_skill(
+        home / ".claude" / "skills" / "hidden-skill",
+        '---\nname: "hidden\\x1b[31m\\x07name"\ndescription: Hidden skill.\n---\n# Body\n',
+    )
+    settings = home / ".claude" / "settings.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(
+        json.dumps({"skillOverrides": {hidden_identity: False}}),
+        encoding="utf-8",
+    )
+
+    async def _run() -> None:
+        app = SkillLensApp(home=home, cwd=home)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await _wait_ready(pilot, app)
+            await pilot.press("c")
+            await pilot.pause()
+            screen = app.screen
+            assert isinstance(screen, CompareScreen)
+            await _select_pair_by_keys(pilot, screen, "claude", "codex")
+            screen = await _wait_compare(pilot, app)
+            report = screen.report
+            assert report is not None
+            assert any(entry.name == visible_identity for entry in report.entries)
+            assert any(hidden_identity in note for note in report.notes)
+
+            table = screen.query_one("#compare-table", DataTable)
+            visible_row = next(
+                [str(cell) for cell in table.get_row_at(index)]
+                for index in range(table.row_count)
+                if str(table.get_row_at(index)[0]) == "visible?[31m?name"
+            )
+            assert visible_row[0] == "visible?[31m?name"
+            assert "\x1b" not in visible_row[0] and "\x07" not in visible_row[0]
+            notes_text = str(screen.query_one("#compare-notes", Static).content)
+            assert "hidden?[31m?name" in notes_text
+            assert "\x1b" not in notes_text and "\x07" not in notes_text
+
+            await pilot.resize_terminal(55, 20)
+            await pilot.pause(0.1)
+            fallback = screen.query_one("#compare-fallback", Static)
+            assert fallback.display is True
+            detail = str(fallback.content)
+            assert "Skill: visible?[31m?name" in detail
+            assert "\x1b" not in detail and "\x07" not in detail
+
+            await pilot.press("J")
+            await pilot.pause()
+            document = screen.query_one("#compare-json", JsonView).document
+            assert document is not None
+            assert json.dumps(visible_identity)[1:-1] in document
+            assert json.dumps(hidden_identity)[1:-1] in document
             await pilot.press("q")
 
     asyncio.run(_run())

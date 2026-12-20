@@ -1588,12 +1588,14 @@ build_diff_report(
 build_compare_report(
     agent_a: str, agent_b: str, home: Path, cwd: Path,
     index: DiscoveryIndex | FrozenDiscoveryIndex | None = None,
-    registry: dict[str, AgentDefinition] | None = None
+    registry: dict[str, AgentDefinition] | None = None,
+    *, controls: Mapping[str, ResolvedAgentControls] | None = None
 ) -> CompareReport
 run_compare(
     agent_a: str, agent_b: str, cwd: Path | None = None, *,
     index: DiscoveryIndex | FrozenDiscoveryIndex | None = None,
-    registry: dict[str, AgentDefinition] | None = None
+    registry: dict[str, AgentDefinition] | None = None,
+    controls: Mapping[str, ResolvedAgentControls] | None = None
 ) -> CompareReport
 
 # core/doctor.py (only the live index is needed here)
@@ -1647,8 +1649,10 @@ For a `FrozenDiscoveryIndex`, reject omitted overrides in resolution, omitted
 captured files in diff, or omitted registry in any consumer. This prevents a
 caller accidentally making the frozen index behave like a live CLI request.
 Widen `build_compare_report()` and its helper annotations to accept the frozen
-index too; its algorithm remains unchanged. Both wrappers use provided registry
-definitions and index home/cwd; when omitted, keep their existing live defaults.
+index too; its effective availability rule follows the compare plan. Both
+wrappers use provided registry definitions and index home/cwd; when omitted,
+keep their existing live defaults. A supplied `controls` mapping supplies
+resolved controls; a bare frozen call uses neutral controls with no live reads.
 In doctor, call `list_agents()` only when no registry was supplied; the current
 unconditional call before replacing its result is an unnecessary packaged-file
 read. The supplied definitions govern its evidence check throughout capture.
@@ -1764,8 +1768,12 @@ Browsing service rules:
   with captured index/registry/files. It preserves CLI grouping even when Why
   uses a different frontmatter name.
 - `snapshot_compare()` validates both ids and rejects identical ids before
-  calling `run_compare(index=..., registry=...)`. Do not reinterpret disabled
-  settings as compare availability: preserve the existing comparison model.
+  calling `run_compare(index=..., registry=..., controls=...)` with captured
+  resolved controls, falling back to captured disabled names for legacy
+  snapshots. Compare uses effective resolver availability: disabled and invalid
+  copies are excluded, and names with ambiguous or coexisting winners are
+  omitted with an explanatory note. It never reads live settings, registry,
+  paths or skills.
 - Scan and Doctor use `snapshot.scan` and `snapshot.doctor`. Agents uses
   `snapshot.registry`. JSON serializes these same report objects using the
   existing CLI encoder/options, not a fresh live command.

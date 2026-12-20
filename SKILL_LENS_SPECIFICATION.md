@@ -190,7 +190,33 @@ Lists the known agent definitions with their collision policy, provenance eviden
 root count. Shipped in Phase 2.
 
 ### 4. `skill-lens compare --agent <agent_a> --agent <agent_b> [--cwd <dir>] [--json]`
-Compares capability surfaces between two agents. Pinpoints which skills are shared via symlink farms vs where their capabilities diverge.
+Compares the effective capability surfaces two agents resolve. Names are the
+sorted union of each selected agent's actual lookup names (including hybrid,
+file-alias and frontmatter-only identities), resolved once per agent/name with
+the same resolver rules and controls as `why`.
+
+- **Winner selection.** Each side uses its single ACTIVE copy's actual
+  entrypoint and canonical path; SHADOWED and UNSEARCHED candidates are ignored.
+  DISABLED and INVALID candidates are excluded from availability, with an
+  explanatory note when they leave that agent no effective copy. Unknown vendor
+  loadability remains eligible exactly as the resolver decides it.
+- **Uncertain copies.** A name whose resolution is AMBIGUOUS or COEXISTS
+  (including ACTIVE alongside COEXISTS) is omitted from rows and relation
+  counts, with a note naming the skill, affected agent(s), state and `why`
+  follow-up. Notes-only reports show their notes instead of claiming nothing is
+  installed; genuinely empty comparisons keep the empty message.
+- **Relations.** The four relations remain `shared`, `diverged`, `only_a` and
+  `only_b`, with the same JSON keys, types and exit codes. Complete, verified
+  winners are `shared` when they resolve to the same canonical copy or have
+  identical non-null content hashes; different verified content is `diverged`
+  with the existing `diff` hint. Incomplete or unhashed winners retain legacy
+  `diverged` and the exact unverifiable notes, including shared canonicals.
+- **Controls and notes.** Malformed or unreadable configuration warnings are
+  surfaced once per affected agent without file contents or absolute home paths.
+  Frozen comparisons use captured controls and never consult live settings,
+  registry, paths or skills. Comparison rows and notes replace control characters
+  with `?` at Markdown and TUI display boundaries while JSON keeps exact
+  machine identities.
 
 ### 5. `skill-lens diff <skill_name> [--sandbox <dir>] [--cwd <dir>] [--json]`
 Unified syntax diff between the differing variants that share one name.

@@ -7,7 +7,6 @@ it into terminal output. Descriptions are escaped with
 
 from __future__ import annotations
 
-import re
 import sys
 from collections.abc import Sequence
 from dataclasses import replace
@@ -53,16 +52,13 @@ from skill_lens.presentation import (
     report_truncation_notice,
     unified_text,
 )
+from skill_lens.presentation.text import safe_display_text
 from skill_lens.registry.loader import AgentDefinition
-
-#: Control characters (C0, DEL, C1), ESC included. Rich ``Text`` keeps them, so
-#: they are replaced before any untrusted skill text reaches the terminal.
-_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
 def _safe(value: str) -> str:
     """Skill-derived text with control characters shown as ``?``, never emitted."""
-    return _CONTROL_CHARS.sub("?", value)
+    return safe_display_text(value)
 
 
 def _safe_file(file: DiffFile) -> DiffFile:
@@ -486,23 +482,24 @@ def render_compare(report: CompareReport, console: Console | None = None) -> Non
     console.print()
 
     if not report.entries:
-        console.print(f"[dim]{COMPARE_EMPTY_TEXT}[/dim]")
-        return
-
-    table = Table(show_header=True, header_style="bold")
-    table.add_column("Skill Name")
-    table.add_column("Relation")
-    table.add_column("Path A", overflow="fold")
-    table.add_column("Path B", overflow="fold")
-    for entry in report.entries:
-        label, style = RELATION_LABEL[entry.relation]
-        table.add_row(
-            Text(_safe(entry.name)),
-            Text(label, style=style),
-            Text(_safe(_short(entry.path_a))) if entry.path_a else Text("-"),
-            Text(_safe(_short(entry.path_b))) if entry.path_b else Text("-"),
-        )
-    console.print(table)
+        if not report.notes:
+            console.print(f"[dim]{COMPARE_EMPTY_TEXT}[/dim]")
+            return
+    else:
+        table = Table(show_header=True, header_style="bold")
+        table.add_column("Skill Name")
+        table.add_column("Relation")
+        table.add_column("Path A", overflow="fold")
+        table.add_column("Path B", overflow="fold")
+        for entry in report.entries:
+            label, style = RELATION_LABEL[entry.relation]
+            table.add_row(
+                Text(_safe(entry.name)),
+                Text(label, style=style),
+                Text(_safe(_short(entry.path_a))) if entry.path_a else Text("-"),
+                Text(_safe(_short(entry.path_b))) if entry.path_b else Text("-"),
+            )
+        console.print(table)
 
     for note in report.notes:
         console.print(f"[yellow]Note:[/yellow] {escape(_safe(note))}", emoji=False)

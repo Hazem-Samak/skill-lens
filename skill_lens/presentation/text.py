@@ -6,6 +6,7 @@ without Rich markup, escaping, or filesystem access.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from skill_lens.models.diff import DiffCopy, DiffFile, DiffReport
@@ -65,6 +66,14 @@ _UNREADABLE_REASON: dict[str, str] = {
     ERR_DANGLING_SYMLINK: "dangling symlink",
     ERR_PERMISSION_DENIED: "permission denied",
 }
+
+#: Control characters (C0, DEL, C1), ESC included, replaced at display boundaries.
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def safe_display_text(value: str) -> str:
+    """Skill-derived display text with control characters shown as ``?``."""
+    return _CONTROL_CHARS.sub("?", value)
 
 
 def range_text(start: int, count: int) -> str:
