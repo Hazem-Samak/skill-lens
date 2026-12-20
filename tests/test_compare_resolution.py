@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -15,7 +16,7 @@ import skill_lens.core.compare as compare_module
 from skill_lens.cli import app
 from skill_lens.core import paths
 from skill_lens.core.compare import build_compare_report
-from skill_lens.core.discovery import discover
+from skill_lens.core.discovery import DiscoveryIndex, discover
 from skill_lens.core.report import build_report, run_report
 from skill_lens.core.resolver import resolve_skill
 from skill_lens.core.snapshot import capture_session, snapshot_compare
@@ -736,3 +737,66 @@ def test_report_partial_live_controls_fall_back_for_missing_agent(mock_home: Pat
         )
     assert not any(entry.name == "deploy" for entry in frozen_partial.entries)
     assert any("codex" in note and "COEXISTS" in note for note in frozen_partial.notes)
+
+
+def test_compare_notes_do_not_interpolate_unsafe_names_into_commands(mock_home: Path) -> None:
+    home = mock_home.resolve()
+    paths.set_sandbox(home)
+    registry = load_registry()
+    make_skill(home / ".codex" / "skills" / "first", "two words", "First.", body="first\n")
+    make_skill(home / ".agents" / "skills" / "second", "two words", "Second.", body="second\n")
+    make_skill(home / ".claude" / "skills" / "two disabled", "two disabled", "Disabled spaced.")
+    make_skill(home / ".codex" / "skills" / "two disabled", "two disabled", "Disabled spaced.")
+    make_skill(home / ".claude" / "skills" / "plain", "plain", "Plain disabled.")
+    make_skill(home / ".codex" / "skills" / "plain", "plain", "Plain disabled.")
+    write_text(
+        home / ".claude" / "settings.json",
+        '{"skillOverrides":{"two disabled":"off","plain":"off"}}',
+    )
+
+    report = build_compare_report("claude", "codex", home, home, registry=registry)
+    assert not any(entry.name == "two words" for entry in report.entries)
+    assert _entry(report, "two disabled").relation is CompareRelation.ONLY_B
+    assert _entry(report, "plain").relation is CompareRelation.ONLY_B
+    notes = "\n".join(report.notes)
+    assert "skill 'two words' in state 'COEXISTS'" in notes
+    assert 'skill-lens why "<name>" --agent codex' in notes
+    assert "why two words" not in notes
+    assert "skill 'two disabled' is DISABLED" in notes
+    assert 'skill-lens why "<name>" --agent claude' in notes
+    assert "why two disabled" not in notes
+    assert "Run 'skill-lens why plain --agent claude' to inspect it." in notes
+
+
+def test_compare_source_entry_uses_candidate_lookup_without_rescanning_entries(
+    mock_home: Path,
+) -> None:
+    class CountingEntries(list[Any]):
+        def __init__(self, items: list[Any]) -> None:
+            super().__init__(items)
+            self.iterations = 0
+
+        def __iter__(self) -> Iterator[Any]:
+            self.iterations += 1
+            return super().__iter__()
+
+    home = mock_home.resolve()
+    paths.set_sandbox(home)
+    registry = load_registry()
+    for index in range(10):
+        source = home / ".claude" / "skills" / f"skill-{index}"
+        make_skill(source, f"skill-{index}", f"Skill {index}.", body=f"body {index}\n")
+        symlink(source, home / ".codex" / "skills" / f"skill-{index}")
+    discovery = discover(home, home, registry)
+    counted_entries = CountingEntries(discovery.entries)
+    counted_index = DiscoveryIndex(
+        home=discovery.home,
+        cwd=discovery.cwd,
+        entries=counted_entries,
+        unreadable_roots=discovery.unreadable_roots,
+    )
+    report = build_compare_report(
+        "claude", "codex", home, home, index=counted_index, registry=registry
+    )
+    assert report.counts_by_relation()["shared"] == 10
+    assert counted_entries.iterations <= 2

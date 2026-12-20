@@ -11,6 +11,7 @@ different content are called out as divergences, exactly the state where
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,7 +21,7 @@ from skill_lens.core.config import (
     resolve_agent_controls,
 )
 from skill_lens.core.discovery import DiscoveredEntry, DiscoveryIndex, discover
-from skill_lens.core.lookup import build_candidate_lookup
+from skill_lens.core.lookup import CandidateLookup, build_candidate_lookup
 from skill_lens.core.resolver import lookup_names_for_entry, resolve_skill
 from skill_lens.core.snapshot_models import FrozenDiscoveryIndex
 from skill_lens.core.system import live_discovery
@@ -68,12 +69,14 @@ def _require(agent_id: str, agents: dict[str, AgentDefinition]) -> AgentDefiniti
 
 
 def _source_entry(
-    discovery: DiscoveryIndex | FrozenDiscoveryIndex,
+    candidate_lookup: CandidateLookup,
+    name: str,
     candidate: CandidateResolution,
 ) -> DiscoveredEntry | None:
-    """Match the resolving installation to its exact discovery entry."""
+    """Match the resolving installation to its exact discovery entry via lookup slots."""
     installation = candidate.installation
-    for entry in discovery.entries:
+    for slot in candidate_lookup.slots_for(name):
+        entry = slot.entry
         key = entry.canonical_path or entry.entrypoint_path
         if key != installation.canonical_path:
             continue
@@ -89,7 +92,8 @@ def _source_entry(
 
 def _side_result(
     report: ResolutionReport,
-    discovery: DiscoveryIndex | FrozenDiscoveryIndex,
+    candidate_lookup: CandidateLookup,
+    name: str,
 ) -> _SideResult:
     if not report.found:
         return _SideResult()
@@ -109,7 +113,10 @@ def _side_result(
         candidate for candidate in report.candidates if candidate.state is HeadlineState.ACTIVE
     ]
     if len(active) == 1:
-        return _SideResult(active=active[0], entry=_source_entry(discovery, active[0]))
+        return _SideResult(
+            active=active[0],
+            entry=_source_entry(candidate_lookup, name, active[0]),
+        )
     if len(active) > 1:
         return _SideResult(conflict=HeadlineState.AMBIGUOUS)
     excluded: list[HeadlineState] = []
@@ -126,6 +133,17 @@ def _verified_content(entry: DiscoveredEntry | None) -> bool:
     return entry is not None and entry.traversal_complete and entry.content_hash is not None
 
 
+_SHELL_SAFE_SKILL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+
+
+def _why_suggestion(agent_id: str, name: str) -> str:
+    if _SHELL_SAFE_SKILL_NAME.fullmatch(name):
+        command = f"skill-lens why {name} --agent {agent_id}"
+        return f"Run '{command}' to inspect it."
+    command = f'skill-lens why "<name>" --agent {agent_id}'
+    return f"Run '{command}' to inspect it (replace <name> with the skill name)."
+
+
 def _conflict_note(
     agent_id: str,
     agent_name: str,
@@ -134,8 +152,7 @@ def _conflict_note(
 ) -> str:
     return (
         f"{agent_name} ({agent_id}) has skill '{name}' in state '{state.value}'; "
-        f"excluded from comparison counts. Run "
-        f"'skill-lens why {name} --agent {agent_id}' to inspect it."
+        f"excluded from comparison counts. {_why_suggestion(agent_id, name)}"
     )
 
 
@@ -148,7 +165,7 @@ def _exclusion_note(
     shown = ", ".join(state.value for state in states)
     return (
         f"Excluded from comparison for {agent_name} ({agent_id}): skill '{name}' is {shown}. "
-        f"Run 'skill-lens why {name} --agent {agent_id}' to inspect it."
+        f"{_why_suggestion(agent_id, name)}"
     )
 
 
@@ -253,8 +270,8 @@ def build_compare_report(
             display_paths=display_paths,
             candidate_lookup=candidate_lookup,
         )
-        side_a = _side_result(report_a, discovery)
-        side_b = _side_result(report_b, discovery)
+        side_a = _side_result(report_a, candidate_lookup, name)
+        side_b = _side_result(report_b, candidate_lookup, name)
 
         if side_a.conflict is not None or side_b.conflict is not None:
             if side_a.conflict is not None:
