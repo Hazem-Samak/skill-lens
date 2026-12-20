@@ -190,7 +190,38 @@ Lists the known agent definitions with their collision policy, provenance eviden
 root count. Shipped in Phase 2.
 
 ### 4. `skill-lens compare --agent <agent_a> --agent <agent_b> [--cwd <dir>] [--json]`
-Compares capability surfaces between two agents. Pinpoints which skills are shared via symlink farms vs where their capabilities diverge.
+`compare` uses the same rules and settings as `why` to identify the copy each
+agent would use. It sorts the union of both agents' lookup names and resolves
+each name once per agent. Depending on the agent's rules, a name can come from
+frontmatter, an entrypoint alias, or both.
+
+- **Selection.** Use the single `ACTIVE` copy's entrypoint and canonical path.
+  Ignore `SHADOWED` and `UNSEARCHED` copies. If `DISABLED` or `INVALID` copies
+  leave an agent with no active copy, explain the exclusion in a note.
+- **Ambiguity.** If either agent reports `AMBIGUOUS` or `COEXISTS`, omit the
+  name from rows and counts, even if another candidate is `ACTIVE`. A note
+  names the agent, skill and state and suggests a `why` command. Keep notes
+  visible even when there are no rows.
+
+For the remaining names, classify the selected copies as follows.
+
+| Resolved copies | Relation |
+| --- | --- |
+| Both active, complete and verified with equal content hashes, even at different paths | `shared` |
+| Both active with verified, different content | `diverged`, with a `diff` suggestion |
+| Both active but either traversal is incomplete or either hash is missing | `diverged`, with a note that equality could not be verified, even at the same canonical path |
+| Only the first or second agent has an active copy | `only_a` or `only_b`, respectively |
+| Neither agent has an active copy | No row |
+
+For example, if both agents can see a project copy but one agent selects a
+personal copy with different verified content, the result is `diverged`.
+
+Snapshot comparisons use captured settings, registry and skill data without
+rereading live files. Configuration errors appear once per affected agent,
+without file contents or absolute home paths. The terminal and Markdown
+renderers replace control characters in comparison rows and notes with `?`.
+JSON preserves the original names and paths. The four relation values, JSON
+fields and exit codes are unchanged.
 
 ### 5. `skill-lens diff <skill_name> [--sandbox <dir>] [--cwd <dir>] [--json]`
 Unified syntax diff between the differing variants that share one name.
