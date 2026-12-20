@@ -438,15 +438,6 @@ def is_loadable_for_agent(
             )
         return LoadabilityStatus.INVALID, f"{agent.name} requires description"
 
-    # 4. Check for missing frontmatter
-    if parse.errors and ERR_MISSING_FRONTMATTER in parse.errors:
-        if agent.id == "opencode":
-            return (
-                LoadabilityStatus.LOADABLE,
-                "OpenCode V2 supports skills without frontmatter",
-            )
-        return LoadabilityStatus.INVALID, "Missing frontmatter fence"
-
     return LoadabilityStatus.LOADABLE, None
 
 
@@ -485,7 +476,8 @@ OPENCODE_BOUNDED_DISCLOSURE_NOTE = (
     "OpenCode evaluation assumes base 'build' agent in a new session; "
     "system/managed configuration locations, system skills, existing-session selections, "
     "and agent-specific policies are omitted from runtime modeling, which may affect "
-    "permission and discovery confidence."
+    "permission and discovery confidence. Project configuration search is bounded to the "
+    "effective home or explicit sandbox ceiling; configuration above that ceiling is not read."
 )
 
 
@@ -612,15 +604,163 @@ def codex_path_disabled(
     return any(disabled_paths.get(c) is False for c in cands)
 
 
-def _ancestor_chain(cwd: Path, boundary: Path | None) -> list[Path]:
+def _normalize_config_path(path: Path) -> Path:
+    """Normalize caller paths consistently before building config keys."""
+    expanded = Path(path).expanduser()
+    try:
+        return expanded.resolve()
+    except (OSError, RuntimeError):
+        return expanded
+
+
+def _is_within(path: Path, ceiling: Path) -> bool:
+    return path == ceiling or ceiling in path.parents
+
+
+def _ancestor_chain(cwd: Path, boundary: Path) -> list[Path]:
     chain: list[Path] = []
     current = cwd
     while True:
         chain.append(current)
-        if (boundary is not None and current == boundary) or current.parent == current:
+        if current == boundary or current.parent == current:
             break
         current = current.parent
     return list(reversed(chain))
+
+
+def _safe_config_ceiling(
+    home: Path,
+    cwd: Path,
+    sandbox: Path | None,
+    walk_boundary: str,
+) -> Path | None:
+    """Closest inclusive home/sandbox ceiling containing cwd, else real project root."""
+    containing: list[Path] = []
+    if _is_within(cwd, home):
+        containing.append(home)
+    if sandbox is not None and _is_within(cwd, sandbox):
+        containing.append(sandbox)
+    if containing:
+        return max(containing, key=lambda path: len(path.parts))
+    if sandbox is not None:
+        return None
+    return find_walk_boundary(cwd, walk_boundary)
+
+
+def _nearest_boundary_within(cwd: Path, ceiling: Path, walk_boundary: str) -> Path | None:
+    markers = (".git",) if walk_boundary != "project_root_markers" else (".git", "pyproject.toml")
+    current = cwd
+    while True:
+        for marker in markers:
+            try:
+                if (current / marker).exists():
+                    return current
+            except OSError:
+                pass
+        if current == ceiling or current.parent == current:
+            return None
+        current = current.parent
+
+
+def _agent_ancestors(
+    agent: AgentDefinition,
+    home: Path,
+    cwd: Path,
+    sandbox: Path | None,
+) -> list[Path]:
+    if sandbox is not None and not _is_within(cwd, sandbox):
+        return []
+    ceiling = _safe_config_ceiling(home, cwd, sandbox, agent.walk_boundary)
+    if agent.id == "opencode":
+        lower = ceiling if ceiling is not None and _is_within(cwd, ceiling) else cwd
+        return _ancestor_chain(cwd, lower)
+    if agent.id == "claude":
+        if ceiling is not None and _is_within(cwd, ceiling):
+            marker = _nearest_boundary_within(cwd, ceiling, agent.walk_boundary)
+            lower = marker if marker is not None else ceiling
+        else:
+            lower = cwd
+        return _ancestor_chain(cwd, lower)
+    return []
+
+
+@dataclass(frozen=True, slots=True)
+class _ConfigSource:
+    path: Path
+    kind: str
+
+
+def _dedupe_first(sources: list[_ConfigSource]) -> list[_ConfigSource]:
+    seen: set[Path] = set()
+    ordered: list[_ConfigSource] = []
+    for source in sources:
+        if source.path in seen:
+            continue
+        seen.add(source.path)
+        ordered.append(source)
+    return ordered
+
+
+def _dedupe_last(sources: list[_ConfigSource]) -> list[_ConfigSource]:
+    last = {source.path: index for index, source in enumerate(sources)}
+    return [source for index, source in enumerate(sources) if last[source.path] == index]
+
+
+def _agent_config_plan(
+    agent: AgentDefinition,
+    home: Path,
+    cwd: Path,
+) -> list[_ConfigSource]:
+    """Shared deterministic config path order for collection and resolution."""
+    home = _normalize_config_path(home)
+    cwd = _normalize_config_path(cwd)
+    sandbox = paths.get_sandbox()
+    if sandbox is not None:
+        sandbox = _normalize_config_path(sandbox)
+    sources: list[_ConfigSource] = []
+
+    if agent.id == "claude":
+        ancestors = _agent_ancestors(agent, home, cwd, sandbox)
+        user_settings = home / ".claude" / "settings.json"
+        sources.append(_ConfigSource(user_settings, "claude_user"))
+        for directory in ancestors:
+            path = directory / ".claude" / "settings.json"
+            if path != user_settings:
+                sources.append(_ConfigSource(path, "claude_project"))
+        for directory in ancestors:
+            path = directory / ".claude" / "settings.local.json"
+            if path != user_settings:
+                sources.append(_ConfigSource(path, "claude_local"))
+        return _dedupe_first(sources)
+
+    if agent.id == "codex":
+        return [_ConfigSource(home / ".codex" / "config.toml", "codex")]
+
+    if agent.id == "opencode":
+        xdg_base = _normalize_config_path(paths.xdg_config_home())
+        for path in (
+            xdg_base / "opencode" / "opencode.json",
+            xdg_base / "opencode" / "opencode.jsonc",
+            home / ".opencode" / "opencode.json",
+            home / ".opencode" / "opencode.jsonc",
+        ):
+            sources.append(_ConfigSource(path, "opencode_global"))
+        ancestors = _agent_ancestors(agent, home, cwd, sandbox)
+        for directory in ancestors:
+            sources.append(_ConfigSource(directory / "opencode.json", "opencode_project"))
+            sources.append(_ConfigSource(directory / "opencode.jsonc", "opencode_project"))
+        for directory in ancestors:
+            sources.append(
+                _ConfigSource(directory / ".opencode" / "opencode.json", "opencode_hidden")
+            )
+            sources.append(
+                _ConfigSource(directory / ".opencode" / "opencode.jsonc", "opencode_hidden")
+            )
+        return _dedupe_last(sources)
+
+    if agent.disabled_settings:
+        return [_ConfigSource(home / agent.disabled_settings, "settings")]
+    return []
 
 
 def collect_agent_config_paths(
@@ -629,57 +769,7 @@ def collect_agent_config_paths(
     cwd: Path,
 ) -> list[Path]:
     """Collect all config file paths relevant to an agent in deterministic evaluation order."""
-    if agent.id == "opencode":
-        boundary = paths.get_sandbox()
-        ancestors = _ancestor_chain(cwd, boundary)
-    else:
-        boundary = find_walk_boundary(cwd, agent.walk_boundary)
-        ancestors = _ancestor_chain(cwd, boundary)
-    paths_list: list[Path] = []
-
-    if agent.id == "claude":
-        # 1. User settings
-        paths_list.append(home / ".claude" / "settings.json")
-        # 2. Project settings (boundary down to cwd)
-        for d in ancestors:
-            paths_list.append(d / ".claude" / "settings.json")
-        # 3. Local settings (boundary down to cwd)
-        for d in ancestors:
-            paths_list.append(d / ".claude" / "settings.local.json")
-
-    elif agent.id == "codex":
-        paths_list.append(home / ".codex" / "config.toml")
-
-    elif agent.id == "opencode":
-        # 1. Global configs
-        xdg_base = paths.xdg_config_home()
-        paths_list.extend(
-            [
-                xdg_base / "opencode" / "opencode.json",
-                xdg_base / "opencode" / "opencode.jsonc",
-                home / ".opencode" / "opencode.json",
-                home / ".opencode" / "opencode.jsonc",
-            ]
-        )
-        # 2. Project direct configs (farthest down to closest)
-        for d in ancestors:
-            paths_list.append(d / "opencode.json")
-            paths_list.append(d / "opencode.jsonc")
-        # 3. Project hidden .opencode configs (farthest down to closest)
-        for d in ancestors:
-            paths_list.append(d / ".opencode" / "opencode.json")
-            paths_list.append(d / ".opencode" / "opencode.jsonc")
-
-    elif agent.disabled_settings:
-        paths_list.append(home / agent.disabled_settings)
-
-    seen: set[Path] = set()
-    deduped: list[Path] = []
-    for p in paths_list:
-        if p not in seen:
-            seen.add(p)
-            deduped.append(p)
-    return deduped
+    return [source.path for source in _agent_config_plan(agent, home, cwd)]
 
 
 def collect_all_config_paths(
@@ -743,62 +833,31 @@ def resolve_agent_controls(
         except OSError:
             return None, "unreadable"
 
-    if agent.id == "opencode":
-        boundary = paths.get_sandbox()
-        ancestors = _ancestor_chain(cwd, boundary)
-    else:
-        boundary = find_walk_boundary(cwd, agent.walk_boundary)
-        ancestors = _ancestor_chain(cwd, boundary)
+    plan = _agent_config_plan(agent, home, cwd)
 
     # 1. Claude
     if agent.id == "claude":
         claude_settings_map = {}
-        # Precedence stack: User -> Project (boundary down to cwd) -> Local (boundary down to cwd)
-        user_p = home / ".claude" / "settings.json"
-        u_bytes, u_err = get_input(user_p)
-        if u_err == "unreadable":
-            errors.append(f"Unreadable user settings: {user_p}")
-            notes.append(f"Settings file '{user_p}' could not be read.")
-        elif u_bytes is not None:
-            u_dict, dec_err = decode_claude_settings_with_status(u_bytes)
-            if dec_err:
-                errors.append(f"Malformed user settings: {user_p}")
-                notes.append(
-                    f"Settings file '{user_p}' is malformed; configuration confidence is unknown."
-                )
-            claude_settings_map.update(u_dict)
-
-        for d in ancestors:
-            proj_p = d / ".claude" / "settings.json"
-            p_bytes, p_err = get_input(proj_p)
-            if p_err == "unreadable":
-                errors.append(f"Unreadable project settings: {proj_p}")
-                notes.append(f"Settings file '{proj_p}' could not be read.")
-            elif p_bytes is not None:
-                p_dict, dec_err = decode_claude_settings_with_status(p_bytes)
+        for source in plan:
+            config_path = source.path
+            label = {
+                "claude_user": "user",
+                "claude_project": "project",
+                "claude_local": "local",
+            }[source.kind]
+            raw_bytes, read_err = get_input(config_path)
+            if read_err == "unreadable":
+                errors.append(f"Unreadable {label} settings: {config_path}")
+                notes.append(f"Settings file '{config_path}' could not be read.")
+            elif raw_bytes is not None:
+                parsed_map, dec_err = decode_claude_settings_with_status(raw_bytes)
                 if dec_err:
-                    errors.append(f"Malformed project settings: {proj_p}")
+                    errors.append(f"Malformed {label} settings: {config_path}")
                     notes.append(
-                        f"Settings file '{proj_p}' is malformed; "
+                        f"Settings file '{config_path}' is malformed; "
                         f"configuration confidence is unknown."
                     )
-                claude_settings_map.update(p_dict)
-
-        for d in ancestors:
-            loc_p = d / ".claude" / "settings.local.json"
-            l_bytes, l_err = get_input(loc_p)
-            if l_err == "unreadable":
-                errors.append(f"Unreadable local settings: {loc_p}")
-                notes.append(f"Settings file '{loc_p}' could not be read.")
-            elif l_bytes is not None:
-                l_dict, dec_err = decode_claude_settings_with_status(l_bytes)
-                if dec_err:
-                    errors.append(f"Malformed local settings: {loc_p}")
-                    notes.append(
-                        f"Settings file '{loc_p}' is malformed; "
-                        f"configuration confidence is unknown."
-                    )
-                claude_settings_map.update(l_dict)
+                claude_settings_map.update(parsed_map)
 
         for name, val in claude_settings_map.items():
             if val is False or val == "off":
@@ -817,7 +876,7 @@ def resolve_agent_controls(
                 else:
                     codex_paths_map[os.path.join(path, "SKILL.md")] = False
 
-        codex_p = home / ".codex" / "config.toml"
+        codex_p = plan[0].path
         c_bytes, c_err = get_input(codex_p)
         if c_err == "unreadable":
             errors.append(f"Unreadable codex config: {codex_p}")
@@ -863,63 +922,27 @@ def resolve_agent_controls(
     # 3. OpenCode V2
     elif agent.id == "opencode":
         notes.append(OPENCODE_BOUNDED_DISCLOSURE_NOTE)
-        xdg_base = paths.xdg_config_home()
-        global_cands = [
-            xdg_base / "opencode" / "opencode.json",
-            xdg_base / "opencode" / "opencode.jsonc",
-            home / ".opencode" / "opencode.json",
-            home / ".opencode" / "opencode.jsonc",
-        ]
-        for gc in global_cands:
-            g_bytes, g_err = get_input(gc)
-            if g_err == "unreadable":
-                errors.append(f"Unreadable OpenCode global config: {gc}")
-                notes.append(f"Config file '{gc}' could not be read.")
-            elif g_bytes is not None:
-                rules, unsup, dec_err = decode_opencode_permissions_with_status(g_bytes)
+        for source in plan:
+            config_path = source.path
+            label = {
+                "opencode_global": "global",
+                "opencode_project": "project",
+                "opencode_hidden": "directory",
+            }[source.kind]
+            raw_bytes, read_err = get_input(config_path)
+            if read_err == "unreadable":
+                errors.append(f"Unreadable OpenCode {label} config: {config_path}")
+                notes.append(f"Config file '{config_path}' could not be read.")
+            elif raw_bytes is not None:
+                rules, unsup, dec_err = decode_opencode_permissions_with_status(raw_bytes)
                 unsupported.extend(unsup)
                 if dec_err:
-                    errors.append(f"Malformed OpenCode global config: {gc}")
+                    errors.append(f"Malformed OpenCode {label} config: {config_path}")
                     notes.append(
-                        f"Config file '{gc}' is malformed; configuration confidence is unknown."
+                        f"Config file '{config_path}' is malformed; "
+                        f"configuration confidence is unknown."
                     )
                 opencode_rules_list.extend(rules)
-
-        # Layer 1: ALL direct project configs farthest->closest
-        for ad in ancestors:
-            for cand in (ad / "opencode.json", ad / "opencode.jsonc"):
-                d_bytes, d_err = get_input(cand)
-                if d_err == "unreadable":
-                    errors.append(f"Unreadable OpenCode project config: {cand}")
-                    notes.append(f"Config file '{cand}' could not be read.")
-                elif d_bytes is not None:
-                    rules, unsup, dec_err = decode_opencode_permissions_with_status(d_bytes)
-                    unsupported.extend(unsup)
-                    if dec_err:
-                        errors.append(f"Malformed OpenCode project config: {cand}")
-                        notes.append(
-                            f"Config file '{cand}' is malformed; "
-                            f"configuration confidence is unknown."
-                        )
-                    opencode_rules_list.extend(rules)
-
-        # Layer 2: ALL hidden .opencode directory configs farthest->closest
-        for ad in ancestors:
-            for cand in (ad / ".opencode" / "opencode.json", ad / ".opencode" / "opencode.jsonc"):
-                d_bytes, d_err = get_input(cand)
-                if d_err == "unreadable":
-                    errors.append(f"Unreadable OpenCode directory config: {cand}")
-                    notes.append(f"Config file '{cand}' could not be read.")
-                elif d_bytes is not None:
-                    rules, unsup, dec_err = decode_opencode_permissions_with_status(d_bytes)
-                    unsupported.extend(unsup)
-                    if dec_err:
-                        errors.append(f"Malformed OpenCode directory config: {cand}")
-                        notes.append(
-                            f"Config file '{cand}' is malformed; "
-                            f"configuration confidence is unknown."
-                        )
-                    opencode_rules_list.extend(rules)
 
         if unsupported:
             for u in unsupported:
@@ -927,7 +950,7 @@ def resolve_agent_controls(
 
     # 4. Standard agent.disabled_settings
     elif agent.disabled_settings:
-        sett_p = home / agent.disabled_settings
+        sett_p = plan[0].path
         d_bytes, d_err = get_input(sett_p)
         if d_err == "unreadable":
             errors.append(f"Unreadable settings: {sett_p}")
