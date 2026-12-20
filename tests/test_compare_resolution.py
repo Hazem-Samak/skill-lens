@@ -16,7 +16,7 @@ from skill_lens.cli import app
 from skill_lens.core import paths
 from skill_lens.core.compare import build_compare_report
 from skill_lens.core.discovery import discover
-from skill_lens.core.report import run_report
+from skill_lens.core.report import build_report, run_report
 from skill_lens.core.resolver import resolve_skill
 from skill_lens.core.snapshot import capture_session, snapshot_compare
 from skill_lens.core.snapshot_models import FrozenDiscoveryIndex
@@ -590,3 +590,143 @@ def test_compare_declared_name_coexists_then_diverged_then_shared(mock_home: Pat
         assert deploy.path_a == str(claude_link)
         assert deploy.path_b == str(first)
         assert deploy.canonical_a == deploy.canonical_b == str(first.resolve())
+
+
+@pytest.mark.parametrize(
+    ("disable_second", "expected_relation"),
+    [
+        (False, CompareRelation.SHARED),
+        (True, CompareRelation.DIVERGED),
+    ],
+)
+def test_report_forwards_captured_controls_to_compare_after_config_cleared(
+    mock_home: Path,
+    disable_second: bool,
+    expected_relation: CompareRelation,
+) -> None:
+    home = mock_home.resolve()
+    paths.set_sandbox(home)
+    registry = load_registry()
+    first = home / ".codex" / "skills" / "deploy"
+    second = home / ".agents" / "skills" / "deploy"
+    make_skill(first, "deploy", "First deploy.", body="first body\n")
+    make_skill(second, "deploy", "Second deploy.", body="second body\n")
+    claude_link = home / ".claude" / "skills" / "deploy"
+    symlink(second, claude_link)
+    disabled = second if disable_second else first
+    expected_codex = first if disable_second else second
+    config = home / ".codex" / "config.toml"
+    write_text(
+        config,
+        f'[[skills.config]]\npath = "{(disabled / "SKILL.md").resolve()}"\nenabled = false\n',
+    )
+    snapshot = capture_session(generation=1, home=home, cwd=home, registry=registry)
+    captured_controls = snapshot.resolved_controls
+    config.unlink()
+
+    without_captured = build_report(
+        home, home, compare_agents=("claude", "codex"), registry=registry
+    )
+    assert without_captured.compare is not None
+    assert not any(entry.name == "deploy" for entry in without_captured.compare.entries)
+    assert any("codex" in note and "COEXISTS" in note for note in without_captured.compare.notes)
+
+    captured_report = build_report(
+        home,
+        home,
+        compare_agents=("claude", "codex"),
+        registry=registry,
+        resolved_controls=captured_controls,
+    )
+    assert captured_report.compare is not None
+    deploy = _entry(captured_report.compare, "deploy")
+    assert deploy.relation is expected_relation
+    assert deploy.path_a == str(claude_link)
+    assert deploy.path_b == str(expected_codex)
+    assert deploy.canonical_b == str(expected_codex.resolve())
+    live_report = run_report(
+        cwd=home,
+        compare_agents=("claude", "codex"),
+        registry=registry,
+        resolved_controls=captured_controls,
+    )
+    assert live_report.compare is not None
+    assert live_report.compare.to_dict() == captured_report.compare.to_dict()
+    assert (
+        snapshot_compare(snapshot, "claude", "codex").to_dict() == captured_report.compare.to_dict()
+    )
+
+
+def test_report_partial_live_controls_fall_back_for_missing_agent(mock_home: Path) -> None:
+    home = mock_home.resolve()
+    paths.set_sandbox(home)
+    registry = load_registry()
+    first = home / ".codex" / "skills" / "deploy"
+    second = home / ".agents" / "skills" / "deploy"
+    make_skill(first, "deploy", "First deploy.", body="first body\n")
+    make_skill(second, "deploy", "Second deploy.", body="second body\n")
+    claude_link = home / ".claude" / "skills" / "deploy"
+    symlink(second, claude_link)
+    config = home / ".codex" / "config.toml"
+    write_text(
+        config,
+        f'[[skills.config]]\npath = "{(first / "SKILL.md").resolve()}"\nenabled = false\n',
+    )
+    snapshot = capture_session(generation=1, home=home, cwd=home, registry=registry)
+    partial = {"claude": snapshot.resolved_controls["claude"]}
+
+    expected = build_report(home, home, compare_agents=("claude", "codex"), registry=registry)
+    assert expected.compare is not None
+    expected_deploy = _entry(expected.compare, "deploy")
+    assert expected_deploy.relation is CompareRelation.SHARED
+    partial_report = build_report(
+        home,
+        home,
+        compare_agents=("claude", "codex"),
+        registry=registry,
+        resolved_controls=partial,
+    )
+    assert partial_report.compare is not None
+    assert partial_report.compare.to_dict() == expected.compare.to_dict()
+    partial_live = run_report(
+        cwd=home,
+        compare_agents=("claude", "codex"),
+        registry=registry,
+        resolved_controls=partial,
+    )
+    assert partial_live.compare is not None
+    assert partial_live.compare.to_dict() == expected.compare.to_dict()
+
+    frozen = FrozenDiscoveryIndex(
+        home=snapshot.index.home,
+        cwd=snapshot.index.cwd,
+        entries=snapshot.index.entries,
+        unreadable_roots=snapshot.index.unreadable_roots,
+    )
+    forbidden = AssertionError("frozen compare must not read disk")
+
+    def blocked_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+        raise forbidden
+
+    def blocked_read(self: Path) -> bytes:
+        raise forbidden
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(Path, "open", blocked_open)
+        mp.setattr(Path, "read_bytes", blocked_read)
+        mp.setattr(
+            compare_module,
+            "resolve_agent_controls",
+            lambda *a, **k: (_ for _ in ()).throw(forbidden),
+        )
+        frozen_partial = build_compare_report(
+            "claude",
+            "codex",
+            home,
+            home,
+            index=frozen,
+            registry=registry,
+            controls=partial,
+        )
+    assert not any(entry.name == "deploy" for entry in frozen_partial.entries)
+    assert any("codex" in note and "COEXISTS" in note for note in frozen_partial.notes)

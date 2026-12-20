@@ -201,16 +201,11 @@ def build_compare_report(
         agent_id: str,
         definition: AgentDefinition,
     ) -> tuple[ResolvedAgentControls | None, frozenset[str] | None]:
-        if controls is not None or disabled_overrides is not None:
-            captured = controls.get(agent_id) if controls is not None else None
-            if captured is not None:
-                return captured, None
-            overrides = (
-                disabled_overrides.get(agent_id, frozenset())
-                if disabled_overrides is not None
-                else frozenset()
-            )
-            return None, overrides
+        captured = controls.get(agent_id) if controls is not None else None
+        if captured is not None:
+            return captured, None
+        if disabled_overrides is not None:
+            return None, disabled_overrides.get(agent_id, frozenset())
         if frozen:
             return None, frozenset()
         return resolve_agent_controls(definition, effective_home, effective_cwd), None
