@@ -176,7 +176,12 @@ def _controls_error_note(
 ) -> str | None:
     if controls is None or not controls.errors:
         return None
-    return f"Configuration errors for {agent_name} ({agent_id}): {'; '.join(controls.errors)}"
+    labels: list[str] = []
+    for error in controls.errors:
+        label = error.split(":", 1)[0].strip() or "Configuration error"
+        if label not in labels:
+            labels.append(label)
+    return f"Configuration errors for {agent_name} ({agent_id}): {'; '.join(labels)}"
 
 
 def build_compare_report(
@@ -273,6 +278,15 @@ def build_compare_report(
         side_a = _side_result(report_a, candidate_lookup, name)
         side_b = _side_result(report_b, candidate_lookup, name)
 
+        if side_a.active is None and side_a.excluded:
+            exclusion_notes.append(
+                _exclusion_note(agent_a, definition_a.name, name, side_a.excluded)
+            )
+        if side_b.active is None and side_b.excluded:
+            exclusion_notes.append(
+                _exclusion_note(agent_b, definition_b.name, name, side_b.excluded)
+            )
+
         if side_a.conflict is not None or side_b.conflict is not None:
             if side_a.conflict is not None:
                 conflict_notes.append(
@@ -283,15 +297,6 @@ def build_compare_report(
                     _conflict_note(agent_b, definition_b.name, name, side_b.conflict)
                 )
             continue
-
-        if side_a.active is None and side_a.excluded:
-            exclusion_notes.append(
-                _exclusion_note(agent_a, definition_a.name, name, side_a.excluded)
-            )
-        if side_b.active is None and side_b.excluded:
-            exclusion_notes.append(
-                _exclusion_note(agent_b, definition_b.name, name, side_b.excluded)
-            )
 
         if side_a.active is not None and side_b.active is not None:
             installation_a = side_a.active.installation

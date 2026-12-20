@@ -18,6 +18,7 @@ from skill_lens.models.compare import CompareReport
 from skill_lens.models.enums import CompareRelation
 from skill_lens.models.report import ReportModel
 from skill_lens.presentation.state import SCOPE_LABEL
+from skill_lens.presentation.text import safe_display_text
 
 _ESCAPE_CHARS = frozenset("\\`*_[]<>|")
 _SCOPE_LABELS = {scope.value: label for scope, label in SCOPE_LABEL.items()}
@@ -222,6 +223,20 @@ def _doctor_lines(model: ReportModel, display: Callable[[str], str]) -> list[str
     return lines
 
 
+def _safe_cell(value: object) -> str:
+    """One escaped Compare table cell with control characters replaced."""
+    if value is None:
+        return ""
+    return escape_markdown(safe_display_text(str(value)))
+
+
+def _safe_shown_path(raw: object, display: Callable[[str], str]) -> str:
+    """A shortened, control-safe, escaped Compare path; ``None`` stays empty."""
+    if raw is None:
+        return ""
+    return escape_markdown(safe_display_text(display(str(raw))))
+
+
 def _compare_lines(compare: CompareReport, display: Callable[[str], str]) -> list[str]:
     counts = compare.counts_by_relation()
     count_rows = [
@@ -230,17 +245,17 @@ def _compare_lines(compare: CompareReport, display: Callable[[str], str]) -> lis
     lines = [
         "## Compare highlights",
         "",
-        f"Comparing **{_cell(compare.agent_a_name)}** ({_cell(compare.agent_a)})"
-        f" with **{_cell(compare.agent_b_name)}** ({_cell(compare.agent_b)}).",
+        f"Comparing **{_safe_cell(compare.agent_a_name)}** ({_safe_cell(compare.agent_a)})"
+        f" with **{_safe_cell(compare.agent_b_name)}** ({_safe_cell(compare.agent_b)}).",
         "",
         *_table(("Relation", "Count"), count_rows),
     ]
     rows = [
         (
-            _cell(entry.name),
-            _cell(entry.relation.value),
-            _shown_path(entry.path_a, display),
-            _shown_path(entry.path_b, display),
+            _safe_cell(entry.name),
+            _safe_cell(entry.relation.value),
+            _safe_shown_path(entry.path_a, display),
+            _safe_shown_path(entry.path_b, display),
         )
         for entry in compare.entries
         if entry.relation is not CompareRelation.SHARED
@@ -248,7 +263,7 @@ def _compare_lines(compare: CompareReport, display: Callable[[str], str]) -> lis
     if rows:
         lines.extend(["", *_table(("Skill", "Relation", "Path A", "Path B"), rows)])
     if compare.notes:
-        lines.extend(["", "Notes:", *(f"- {_cell(note)}" for note in compare.notes)])
+        lines.extend(["", "Notes:", *(f"- {_safe_cell(note)}" for note in compare.notes)])
     return lines
 
 

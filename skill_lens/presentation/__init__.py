@@ -30,6 +30,7 @@ from skill_lens.presentation.text import (
     not_found_message,
     range_text,
     report_truncation_notice,
+    safe_display_text,
     unified_text,
     unreadable_reason,
 )
@@ -67,6 +68,7 @@ __all__ = [
     "not_found_message",
     "range_text",
     "report_truncation_notice",
+    "safe_display_text",
     "unified_text",
     "unreadable_reason",
 ]

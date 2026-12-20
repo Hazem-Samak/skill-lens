@@ -7,7 +7,6 @@ it into terminal output. Descriptions are escaped with
 
 from __future__ import annotations
 
-import re
 import sys
 from collections.abc import Sequence
 from dataclasses import replace
@@ -51,18 +50,15 @@ from skill_lens.presentation import (
     no_differences_message,
     not_found_message,
     report_truncation_notice,
+    safe_display_text,
     unified_text,
 )
 from skill_lens.registry.loader import AgentDefinition
 
-#: Control characters (C0, DEL, C1), ESC included. Rich ``Text`` keeps them, so
-#: they are replaced before any untrusted skill text reaches the terminal.
-_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
-
 
 def _safe(value: str) -> str:
     """Skill-derived text with control characters shown as ``?``, never emitted."""
-    return _CONTROL_CHARS.sub("?", value)
+    return safe_display_text(value)
 
 
 def _safe_file(file: DiffFile) -> DiffFile:

@@ -6,6 +6,7 @@ without Rich markup, escaping, or filesystem access.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from skill_lens.models.diff import DiffCopy, DiffFile, DiffReport
@@ -14,6 +15,13 @@ from skill_lens.models.parsing import (
     ERR_PERMISSION_DENIED,
     ERR_SYMLINK_CYCLE,
 )
+
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def safe_display_text(value: str) -> str:
+    """Skill-derived text with control characters shown as ``?``, never emitted."""
+    return _CONTROL_CHARS.sub("?", value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -261,6 +269,7 @@ __all__ = [
     "not_found_message",
     "range_text",
     "report_truncation_notice",
+    "safe_display_text",
     "unified_text",
     "unreadable_reason",
 ]

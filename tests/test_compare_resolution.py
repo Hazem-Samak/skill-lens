@@ -22,8 +22,9 @@ from skill_lens.core.resolver import resolve_skill
 from skill_lens.core.snapshot import capture_session, snapshot_compare
 from skill_lens.core.snapshot_models import FrozenDiscoveryIndex
 from skill_lens.models import dumps
-from skill_lens.models.compare import CompareReport
+from skill_lens.models.compare import CompareEntry, CompareReport
 from skill_lens.models.enums import CompareRelation, HeadlineState
+from skill_lens.presentation import markdown_text
 from skill_lens.registry.loader import load_registry
 from skill_lens.render import render_compare
 from tests.fixtures.builders import make_skill, symlink, write_text
@@ -800,3 +801,119 @@ def test_compare_source_entry_uses_candidate_lookup_without_rescanning_entries(
     )
     assert report.counts_by_relation()["shared"] == 10
     assert counted_entries.iterations <= 2
+
+
+def test_compare_conflict_keeps_other_agent_exclusion_reason(mock_home: Path) -> None:
+    home = mock_home.resolve()
+    paths.set_sandbox(home)
+    registry = load_registry()
+    make_skill(home / ".claude" / "skills" / "deploy", "deploy", "Claude deploy.")
+    make_skill(home / ".codex" / "skills" / "first", "deploy", "First.", body="first\n")
+    make_skill(home / ".agents" / "skills" / "second", "deploy", "Second.", body="second\n")
+    write_text(home / ".claude" / "settings.json", '{"skillOverrides":{"deploy":"off"}}')
+
+    for agent_a, agent_b, excluded_name, conflict_name in (
+        ("claude", "codex", "Claude", "OpenAI Codex"),
+        ("codex", "claude", "OpenAI Codex", "Claude"),
+    ):
+        report = build_compare_report(agent_a, agent_b, home, home, registry=registry)
+        assert not any(entry.name == "deploy" for entry in report.entries)
+        assert report.counts_by_relation() == {
+            "shared": 0,
+            "diverged": 0,
+            "only_a": 0,
+            "only_b": 0,
+        }
+        notes = "\n".join(report.notes)
+        assert f"{excluded_name}" in notes and "skill 'deploy' is DISABLED" in notes
+        assert f"{conflict_name}" in notes and "skill 'deploy' in state 'COEXISTS'" in notes
+        assert "why deploy --agent claude" in notes
+        assert "why deploy --agent codex" in notes
+
+
+def test_compare_control_errors_are_path_free_deduplicated_in_markdown(mock_home: Path) -> None:
+    home = mock_home.resolve()
+    paths.set_sandbox(home)
+    registry = load_registry()
+    project = home / "a" / "b"
+    (project / ".git").mkdir(parents=True)
+    write_text(home / "a" / "opencode.json", '{"bad":')
+    write_text(project / "opencode.json", '{"bad":')
+    opencode = build_compare_report("opencode", "claude", home, project, registry=registry)
+    opencode_notes = [note for note in opencode.notes if "Configuration errors" in note]
+    assert len(opencode_notes) == 1
+    assert opencode_notes[0].count("Malformed OpenCode project config") == 1
+    assert str(home) not in opencode_notes[0]
+    assert "opencode.json" not in opencode_notes[0]
+    assert '{"bad":' not in opencode_notes[0]
+
+    secret = "SYNTHETIC_SECRET_COMPARE_31"
+    write_text(home / ".claude" / "settings.json", f'{{"secret":"{secret}"')
+    model = build_report(home, project, compare_agents=("claude", "codex"), registry=registry)
+    assert model.compare is not None
+    claude_notes = [note for note in model.compare.notes if "Configuration errors" in note]
+    assert len(claude_notes) == 1
+    assert "Malformed user settings" in claude_notes[0]
+    assert str(home) not in claude_notes[0]
+    assert secret not in claude_notes[0]
+    text = markdown_text(model, paths.display)
+    assert "Malformed user settings" in text
+    assert str(home) not in text
+    assert secret not in text
+
+
+def test_compare_display_control_filtering_keeps_json_identity_exact(mock_home: Path) -> None:
+    home = mock_home.resolve()
+    paths.set_sandbox(home)
+    registry = load_registry()
+    write_text(
+        home / ".claude" / "skills" / "first" / "SKILL.md",
+        '---\nname: "two\\x07words"\ndescription: First.\n---\nfirst\n',
+    )
+    write_text(
+        home / ".codex" / "skills" / "second" / "SKILL.md",
+        '---\nname: "two\\x07words"\ndescription: Second.\n---\nsecond\n',
+    )
+    write_text(
+        home / ".claude" / "skills" / "hidden" / "SKILL.md",
+        '---\nname: "hidden\\x07words"\ndescription: Hidden.\n---\nhidden\n',
+    )
+    write_text(
+        home / ".codex" / "skills" / "hidden" / "SKILL.md",
+        '---\nname: "hidden\\x07words"\ndescription: Hidden.\n---\nhidden\n',
+    )
+    write_text(
+        home / ".claude" / "settings.json",
+        json.dumps({"skillOverrides": {"hidden\x07words": "off"}}),
+    )
+    model = build_report(home, home, compare_agents=("claude", "codex"), registry=registry)
+    assert model.compare is not None
+    compare = model.compare
+    assert {entry.name for entry in compare.entries} >= {"two\x07words", "hidden\x07words"}
+    assert any("hidden\x07words" in note for note in compare.notes)
+    payload = dumps(model.to_dict())
+    assert "two\\u0007words" in payload
+    assert "hidden\\u0007words" in payload
+
+    text = markdown_text(model, paths.display)
+    assert "\x07" not in text
+    assert "two?words" in text
+    assert "hidden?words" in text
+    note_line = next(
+        line for line in text.splitlines() if "hidden?words" in line and line.startswith("- ")
+    )
+    assert "hidden?words" in note_line
+
+    raw_path = str(home / "bad\x07folder" / "SKILL.md")
+    synthetic = replace(
+        compare,
+        entries=(
+            CompareEntry(name="path-skill", relation=CompareRelation.ONLY_A, path_a=raw_path),
+        ),
+        notes=("path note \x07",),
+    )
+    synthetic_text = markdown_text(replace(model, compare=synthetic), paths.display)
+    assert "\x07" not in synthetic_text
+    assert "~/bad?folder/SKILL.md" in synthetic_text
+    assert "path note ?" in synthetic_text
+    assert synthetic.to_dict()["entries"][0]["path_a"] == raw_path
