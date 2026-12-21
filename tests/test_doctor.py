@@ -23,7 +23,12 @@ from skill_lens.core.discovery import (
     _merge_entries,
 )
 from skill_lens.core.doctor import CODEX_CONTEXT_BUDGET_CHARS, build_doctor_report
-from skill_lens.core.system import ERR_NOT_JSON, live_discovery, read_json_guarded
+from skill_lens.core.system import (
+    ERR_NOT_JSON,
+    MAX_JSON_DEPTH,
+    live_discovery,
+    read_json_guarded,
+)
 from skill_lens.models import dumps
 from skill_lens.models.doctor import DoctorFinding, DoctorReport
 from skill_lens.models.enums import Evidence, ParseStatus, Scope, Severity
@@ -886,6 +891,10 @@ def test_doctor_json_reports_invalid_lockfile_when_decoder_hits_limits(
     lock.parent.mkdir(parents=True)
     cases = (
         "[" * 12000 + "0" + "]" * 12000,
+        # Below Python's default recursion limit: the explicit depth guard
+        # must reject it on every Python version.
+        "[" * 200 + "0" + "]" * 200,
+        "[" * (MAX_JSON_DEPTH + 1) + "0" + "]" * (MAX_JSON_DEPTH + 1),
         '{"skills": ' + "9" * 5000 + "}",
         '{"skills": NaN}',
     )

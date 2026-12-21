@@ -17,6 +17,7 @@ from skill_lens.core.compare import build_compare_report
 from skill_lens.core.doctor import build_doctor_report, run_doctor
 from skill_lens.core.scanner import build_scan_report
 from skill_lens.core.system import (
+    MAX_JSON_DEPTH,
     installer_lockfile,
     live_discovery,
     read_json_guarded,
@@ -189,6 +190,11 @@ def test_read_json_guarded_refuses_constants_and_decoder_overflow(tmp_path: Path
         '{"extra": Infinity}',
         '{"extra": -Infinity}',
         '{"extra": ' + "9" * 5000 + "}",
+        # 200 containers is below Python's default recursion limit, so the
+        # explicit iterative guard must reject it, not decoder overflow.
+        "[" * 200 + "0" + "]" * 200,
+        # Python 3.14 decodes this successfully; the explicit guard still
+        # rejects it on every Python version.
         "[" * 12000 + "0" + "]" * 12000,
     )
     for index, body in enumerate(cases):
@@ -197,6 +203,32 @@ def test_read_json_guarded_refuses_constants_and_decoder_overflow(tmp_path: Path
         data, error = read_json_guarded(path)
         assert data is None
         assert error == "not_json"
+
+
+def test_read_json_guarded_enforces_explicit_nesting_limit(tmp_path: Path) -> None:
+    allowed = tmp_path / "allowed.json"
+    allowed.write_text("[" * MAX_JSON_DEPTH + "0" + "]" * MAX_JSON_DEPTH, encoding="utf-8")
+    data, error = read_json_guarded(allowed)
+    assert error is None
+    value = data
+    for _ in range(MAX_JSON_DEPTH):
+        assert isinstance(value, list)
+        value = value[0]
+    assert value == 0
+
+    rejected = tmp_path / "rejected.json"
+    rejected.write_text(
+        "[" * (MAX_JSON_DEPTH + 1) + "0" + "]" * (MAX_JSON_DEPTH + 1),
+        encoding="utf-8",
+    )
+    data, error = read_json_guarded(rejected)
+    assert data is None
+    assert error == "not_json"
+
+    brackets_in_strings = tmp_path / "brackets-in-strings.json"
+    payload = {"value": "[" * 200 + "]" * 200 + '\\" still text'}
+    brackets_in_strings.write_text(json.dumps(payload), encoding="utf-8")
+    assert read_json_guarded(brackets_in_strings) == (payload, None)
 
 
 def test_lockfile_and_library_paths_stay_lazy(bare_home: Path) -> None:

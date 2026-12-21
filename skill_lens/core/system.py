@@ -50,9 +50,45 @@ ERR_NOT_JSON = "not_json"
 #: ``errno`` values that mean "the OS refused us", not "the file is absent".
 _PERMISSION_ERRNOS = frozenset({1, 13})  # EPERM, EACCES
 
+#: Maximum number of nested JSON arrays/objects accepted by
+#: :func:`read_json_guarded`. Enforced iteratively on the raw text so deep
+#: input is rejected consistently even on Python versions whose decoder does
+#: not raise :class:`RecursionError`.
+MAX_JSON_DEPTH = 64
+
 
 def _reject_json_constant(value: str) -> Any:
     raise ValueError(f"nonstandard JSON constant '{value}'")
+
+
+def _json_nesting_within_limit(text: str, limit: int = MAX_JSON_DEPTH) -> bool:
+    """Return whether the raw JSON text nests at most ``limit`` containers.
+
+    This is a lexical scan rather than a parser: brackets inside strings
+    (including escaped quotes and backslashes) do not count. Malformed JSON is
+    left for :func:`json.loads` to reject.
+    """
+    depth = 0
+    in_string = False
+    escaped = False
+    for char in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char in "[{":
+            depth += 1
+            if depth > limit:
+                return False
+        elif char in "]}" and depth:
+            depth -= 1
+    return True
 
 
 def read_json_guarded(path: Path) -> tuple[Any | None, str | None]:
@@ -60,10 +96,11 @@ def read_json_guarded(path: Path) -> tuple[Any | None, str | None]:
 
     Returns ``(value, None)`` on success, ``(None, error)`` where ``error`` is
     :data:`~skill_lens.models.parsing.ERR_PERMISSION_DENIED` for an OS
-    refusal, :data:`ERR_NOT_JSON` for a file that is not valid JSON, or
-    :data:`ERR_MISSING_FILE` when the path is absent. A missing lockfile is
-    not a defect -- the user may never have run an installer -- so callers
-    report it, they do not invent it.
+    refusal, :data:`ERR_NOT_JSON` for a file that is not valid JSON or nests
+    more than :data:`MAX_JSON_DEPTH` containers, or :data:`ERR_MISSING_FILE`
+    when the path is absent. A missing lockfile is not a defect -- the user
+    may never have run an installer -- so callers report it, they do not
+    invent it.
     """
     try:
         text = path.read_text(encoding="utf-8")
@@ -78,6 +115,8 @@ def read_json_guarded(path: Path) -> tuple[Any | None, str | None]:
         # both mean "there is content we cannot read", not "there is no file".
         if exc.errno in _PERMISSION_ERRNOS:
             return None, ERR_PERMISSION_DENIED
+        return None, ERR_NOT_JSON
+    if not _json_nesting_within_limit(text):
         return None, ERR_NOT_JSON
     try:
         return json.loads(text, parse_constant=_reject_json_constant), None

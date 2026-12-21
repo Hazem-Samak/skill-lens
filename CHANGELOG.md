@@ -38,9 +38,11 @@ dated evidence below distinguishes those results from the historical records.
   links outside a skill or cycles and reports uncertain metadata as unverified.
   40-digit Git tree IDs skip folder hashing. Snapshot capture forwards its
   cancellation predicate into installer hashing. Existing
-  missing/unreadable/bad-JSON lockfile behavior is retained, while decoder
-  recursion or integer limits produce clean invalid-JSON diagnostics instead
-  of crashing.
+  missing/unreadable/bad-JSON lockfile behavior is retained, while an explicit
+  iterative guard rejects JSON nested more than 64 containers deep before
+  decoding (including on Python versions whose decoder accepts it), and decoder
+  recursion or integer limits produce clean invalid-JSON diagnostics instead of
+  crashing.
 - **Changes against a saved report (issue #13).** `skill-lens changes --against
   <saved-report.json> [--sandbox <dir>] [--cwd <dir>] [--json]` validates the
   saved Skill Lens report before any discovery walk, computes the current

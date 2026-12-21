@@ -378,9 +378,11 @@ Performs hygiene and ecosystem health diagnostics:
   a 40-digit Git tree ID.
   `source` URLs and `skillPath` values are never opened, inferred or printed.
   Existing `installer_lockfile` missing, unreadable and bad-JSON behavior is
-  unchanged, decoder recursion or integer limits are reported as invalid JSON,
-  and a failed/unreadable record or shared library never infers that copies are
-  unrecorded.
+  unchanged; JSON nested more than 64 containers deep is rejected by an
+  explicit iterative guard before decoding, independent of the Python JSON
+  decoder's recursion limit, and decoder recursion or integer limits are
+  reported as invalid JSON; a failed/unreadable record or shared library never
+  infers that copies are unrecorded.
 
 - **Advisory suggestions.** Every finding carries a nullable `suggestion`:
   `null` unless the check's own evidence supports a safe next step. Doctor
@@ -514,9 +516,10 @@ in fixed order: `added`, `removed`, `changed`, `newly_broken`, `fixed` and
   readable regular UTF-8 file containing valid JSON shaped like a Skill Lens
   report. Nested types and identities, including agent ids, unique scan copy
   paths, scopes, Doctor severity/evidence and compare relations, are checked.
-  Deeply nested input, malformed JSON, nonstandard JSON constants, decoder
-  recursion or integer limits, non-regular files, unreadable files and
-  unrelated JSON exit `2` on stderr with no partial output. Unknown extra fields
+  Input nested more than 64 containers deep (checked iteratively), malformed
+  JSON, nonstandard JSON constants, decoder recursion or integer limits,
+  non-regular files, unreadable files and unrelated JSON exit `2` on stderr
+  with no partial output. Unknown extra fields
   are accepted. Older reports without the new scan fields and reports with or
   without `compare` are accepted. Paths named inside a report are never opened.
 - **Comparison.** The current report is built once through `core/report.py`.
