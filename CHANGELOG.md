@@ -34,6 +34,19 @@ dated evidence below distinguishes those results from the historical records.
   reveal hidden targets by clearing all filters. `Esc` leaves unfiltered raw
   JSON first, then clears every filter and restores table focus; key hints, Help
   and `FULL_SCREEN_TUI.md` document the new keys.
+- **Useful fallback for the report copy key (issue #23).** In the full-screen
+  interface, `R` still sends the original Markdown report when it is at or under
+  the 75,000-byte terminal clipboard limit. Above the limit it now renders only
+  the report metadata table and the complete Doctor findings section with the
+  existing escaping and home-path display, including the no-findings case; if
+  that compact payload also exceeds the limit, it sends nothing. Reports are
+  never split or truncated, one published model is assembled, and at most one
+  OSC 52 sequence is sent through the existing clipboard API. Notices state
+  what was sent or refused with the full size, limit, fallback size where
+  relevant, and `skill-lens report --output <file>` without claiming terminal
+  receipt; blocked terminals keep precedence and no-snapshot behavior stays
+  clear. The `y` copy key and CLI exports are unchanged; Help, key bars and
+  `FULL_SCREEN_TUI.md` describe the fallback.
 - **Advisory scan facts and installer record checks (issue #15).** Every scan
   row now includes sorted `runnable_files` (common script extensions plus
   meaningful POSIX execute bits, using the existing inventory exclusions and

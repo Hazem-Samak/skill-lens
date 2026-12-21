@@ -401,7 +401,7 @@ def _hint_bar() -> Content:
     the bar is a complete map of what the screen can do.
     """
     return key_bar(
-        (("q", "quit"), ("r", "refresh"), ("R", "export")),
+        (("q", "quit"), ("r", "refresh"), ("R", "report")),
         (("/", "filter"), ("a", "agent"), ("s", "scope"), ("p", "problems")),
         (
             ("enter", "why"),

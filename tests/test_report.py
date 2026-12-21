@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -30,7 +31,11 @@ from skill_lens.models.compare import CompareEntry, CompareReport
 from skill_lens.models.doctor import DoctorFinding, DoctorReport
 from skill_lens.models.enums import CompareRelation, Evidence, Severity
 from skill_lens.models.report import ReportMeta, ReportModel
-from skill_lens.presentation.report import escape_markdown, markdown_text
+from skill_lens.presentation.report import (
+    escape_markdown,
+    markdown_fallback_text,
+    markdown_text,
+)
 from skill_lens.registry.loader import AgentDefinition
 from tests.fixtures.builders import make_skill, write_skill
 from tests.fixtures.farm import build_acceptance_farm
@@ -307,6 +312,39 @@ def test_report_markdown_snapshot_empty_home(mock_home: Path, update_snapshots: 
     home = mock_home.resolve()
     text = markdown_text(_fixed_model(home), paths.display)
     _check_markdown("report/report_empty", text, home, update_snapshots)
+
+
+def test_markdown_fallback_text_keeps_only_metadata_and_complete_doctor_section(
+    mock_home: Path,
+) -> None:
+    home = mock_home.resolve()
+    build_acceptance_farm(home)
+    model = _fixed_model(home)
+    text = markdown_fallback_text(model, paths.display)
+
+    assert text.startswith("# Skill Lens Report\n\n| Field | Value |")
+    assert "## Doctor findings" in text
+    for omitted in (
+        "## Detected agents",
+        "## Known agents and precedence",
+        "## Canonical library summary",
+        "## Per-agent skill inventory",
+        "## Compare highlights",
+    ):
+        assert omitted not in text
+    for finding in model.doctor.findings:
+        assert escape_markdown(finding.code) in text
+        assert escape_markdown(finding.rule_id) in text
+        assert escape_markdown(finding.message) in text
+    assert str(home) not in text
+
+    empty_model = replace(
+        model,
+        doctor=DoctorReport(model.doctor.home, model.doctor.cwd, ()),
+    )
+    empty_text = markdown_fallback_text(empty_model, paths.display)
+    assert empty_text.endswith("## Doctor findings\n\nNo findings.")
+    assert "## Per-agent skill inventory" not in empty_text
 
 
 def test_absence_check_rejects_the_resolved_spelling_of_an_unresolved_home(

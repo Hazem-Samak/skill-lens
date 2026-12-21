@@ -36,11 +36,17 @@ from skill_lens.core.snapshot import (
     capture_session,
     snapshot_compare,
     snapshot_diff,
+    snapshot_path,
     snapshot_why,
 )
 from skill_lens.models import dumps
 from skill_lens.models.doctor import DoctorFinding, DoctorReport
 from skill_lens.models.enums import Evidence, Severity
+from skill_lens.presentation.report import (
+    escape_markdown,
+    markdown_fallback_text,
+    markdown_text,
+)
 from skill_lens.tui import clipboard
 from skill_lens.tui.agents import AgentsScreen
 from skill_lens.tui.app import (
@@ -3456,6 +3462,52 @@ def _forbid_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(target, fail)
 
 
+def _expected_report_payloads(snapshot: Any) -> tuple[str, str]:
+    model = app_module.export_report_model(snapshot)
+    return (
+        markdown_text(model, lambda raw: snapshot_path(snapshot, raw)),
+        markdown_fallback_text(model, lambda raw: snapshot_path(snapshot, raw)),
+    )
+
+
+def _snapshot_with_full_report_bytes(snapshot: Any, target_bytes: int) -> Any:
+    first = snapshot.scan.skills[0]
+    empty_skill = replace(first, description="")
+    empty_snapshot = replace(snapshot, scan=replace(snapshot.scan, skills=(empty_skill,)))
+    base_model = app_module.export_report_model(empty_snapshot)
+    base_text = markdown_text(base_model, lambda raw: snapshot_path(empty_snapshot, raw))
+    extra = target_bytes - len(base_text.encode("utf-8"))
+    assert extra >= 0
+    filler = "é" * (extra // 2) + ("x" if extra % 2 else "")
+    assert len(filler.encode("utf-8")) == extra
+    skill = replace(first, description=filler)
+    return replace(snapshot, scan=replace(snapshot.scan, skills=(skill,)))
+
+
+def _oversized_fallback_snapshot(home: Path) -> tuple[Any, str, str]:
+    base = _captured_snapshot(home)
+    first = base.scan.skills[0]
+    huge_skill = replace(first, description="x" * 80_000)
+    finding = DoctorFinding(
+        code="huge_finding",
+        severity=Severity.ERROR,
+        message="y" * 80_000,
+        rule_id="huge_rule",
+        evidence=Evidence.EMPIRICAL,
+        path=str(home / ".claude" / "skills" / "deploy"),
+        detail="huge detail",
+    )
+    snapshot = replace(
+        base,
+        scan=replace(base.scan, skills=(huge_skill,)),
+        doctor=DoctorReport(base.doctor.home, base.doctor.cwd, (finding,)),
+    )
+    full, fallback = _expected_report_payloads(snapshot)
+    assert len(full.encode("utf-8")) > clipboard.MAX_COPY_BYTES
+    assert len(fallback.encode("utf-8")) > clipboard.MAX_COPY_BYTES
+    return snapshot, full, fallback
+
+
 def test_r_export_copies_the_captured_snapshot_without_discovery(
     mock_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3481,7 +3533,7 @@ def test_r_export_copies_the_captured_snapshot_without_discovery(
             assert "## Compare highlights" not in body
             assert body.startswith("# Skill Lens Report")
             assert app.clipboard == body
-            assert notices == ["Copied Markdown report"]
+            assert notices == ["Sent Markdown report to the terminal clipboard"]
             assert isinstance(app.screen, HomeScreen)
 
     asyncio.run(_run())
@@ -3563,7 +3615,7 @@ def test_r_export_while_help_is_open_uses_the_modal_binding(
             assert len(writes) == 1
             body = _decode_osc52(writes[0])
             assert "ghost-skill-not-on-disk" in body
-            assert notices == ["Copied Markdown report"]
+            assert notices == ["Sent Markdown report to the terminal clipboard"]
 
     asyncio.run(_run())
 
@@ -3626,7 +3678,7 @@ def test_r_export_uses_a_retained_snapshot_in_any_status(
             await pilot.pause()
             assert len(writes) == 1
             assert "ghost-skill-not-on-disk" in _decode_osc52(writes[0])
-            assert notices == ["Copied Markdown report"]
+            assert notices == ["Sent Markdown report to the terminal clipboard"]
 
     asyncio.run(_run())
 
@@ -3653,15 +3705,136 @@ def test_r_export_reports_blocked_clipboard(
     asyncio.run(_run())
 
 
-def test_r_export_reports_too_large_with_guidance(
+def test_r_export_exact_utf8_limit_sends_full_and_one_over_sends_fallback(
     mock_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     home = mock_home.resolve()
-    snapshot = _captured_snapshot(home)
-    first = snapshot.scan.skills[0]
-    huge = replace(first, description="x" * 80_000)
-    snapshot = replace(snapshot, scan=replace(snapshot.scan, skills=(huge,)))
     _pin_export_environment(monkeypatch)
+    base = _captured_snapshot(home, ghost=True)
+    base = replace(base, doctor=DoctorReport(base.doctor.home, base.doctor.cwd, ()))
+    _forbid_discovery(monkeypatch)
+
+    exact_snapshot = _snapshot_with_full_report_bytes(base, clipboard.MAX_COPY_BYTES)
+    expected_exact, _ = _expected_report_payloads(exact_snapshot)
+    assert len(expected_exact.encode("utf-8")) == clipboard.MAX_COPY_BYTES
+    assert len(expected_exact) < len(expected_exact.encode("utf-8"))
+
+    over_snapshot = _snapshot_with_full_report_bytes(base, clipboard.MAX_COPY_BYTES + 1)
+    expected_full, expected_fallback = _expected_report_payloads(over_snapshot)
+    assert len(expected_full.encode("utf-8")) == clipboard.MAX_COPY_BYTES + 1
+    assert len(expected_full) < len(expected_full.encode("utf-8"))
+    assert len(expected_fallback.encode("utf-8")) <= clipboard.MAX_COPY_BYTES
+    assert "## Doctor findings" in expected_fallback
+    assert expected_fallback.endswith("\nNo findings.")
+    assert "## Per-agent skill inventory" not in expected_fallback
+
+    async def _run() -> None:
+        app = _preloaded_export_app(monkeypatch, home, exact_snapshot)
+        notices = _record_notices(app, monkeypatch)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            writes = _spy_app_writes(app, monkeypatch)
+            await pilot.press("R")
+            await pilot.pause()
+            assert len(writes) == 1
+            assert _decode_osc52(writes[0]) == expected_exact
+            assert app.clipboard == expected_exact
+            assert notices == ["Sent Markdown report to the terminal clipboard"]
+
+        app = _preloaded_export_app(monkeypatch, home, over_snapshot)
+        notices = _record_notices(app, monkeypatch)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            writes = _spy_app_writes(app, monkeypatch)
+            await pilot.press("R")
+            await pilot.pause()
+            assert len(writes) == 1
+            body = _decode_osc52(writes[0])
+            assert body == expected_fallback
+            assert "## Doctor findings" in body
+            assert body.endswith("\nNo findings.")
+            assert "## Per-agent skill inventory" not in body
+            assert len(body.encode("utf-8")) == len(expected_fallback.encode("utf-8"))
+            assert notices == [
+                f"Full report is {clipboard.MAX_COPY_BYTES + 1:,} bytes "
+                f"(limit {clipboard.MAX_COPY_BYTES:,} bytes). Sent only the report metadata "
+                "and Doctor findings "
+                f"({len(expected_fallback.encode('utf-8')):,} bytes) to the terminal clipboard "
+                "instead. For everything: skill-lens report --output <file>"
+            ]
+
+    asyncio.run(_run())
+
+
+def test_r_export_oversized_fallback_uses_existing_escaping_and_home_display(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = mock_home.resolve()
+    base = _captured_snapshot(home)
+    captured_path = next(iter(base.display_paths))
+    displayed_path = base.display_paths[captured_path]
+    first = base.scan.skills[0]
+    huge = replace(first, description="x" * 80_000)
+    finding = DoctorFinding(
+        code="bad_code",
+        severity=Severity.ERROR,
+        message="[red]bad | *markdown* `x` \\",
+        rule_id="rule|one",
+        evidence=Evidence.EMPIRICAL,
+        path=captured_path,
+        detail="line1\nline2",
+    )
+    snapshot = replace(
+        base,
+        scan=replace(base.scan, skills=(huge,)),
+        doctor=DoctorReport(base.doctor.home, base.doctor.cwd, (finding,)),
+    )
+    _pin_export_environment(monkeypatch)
+    _forbid_discovery(monkeypatch)
+    full, fallback = _expected_report_payloads(snapshot)
+    assert len(full.encode("utf-8")) > clipboard.MAX_COPY_BYTES
+    assert len(fallback.encode("utf-8")) <= clipboard.MAX_COPY_BYTES
+    app = _preloaded_export_app(monkeypatch, home, snapshot)
+    notices = _record_notices(app, monkeypatch)
+
+    async def _run() -> None:
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            writes = _spy_app_writes(app, monkeypatch)
+            await pilot.press("R")
+            await pilot.pause()
+            assert len(writes) == 1
+            body = _decode_osc52(writes[0])
+            assert body == fallback
+            assert "## Doctor findings" in body
+            assert "## Per-agent skill inventory" not in body
+            assert "## Known agents and precedence" not in body
+            assert "## Canonical library summary" not in body
+            assert "## Detected agents" not in body
+            assert escape_markdown(finding.message) in body
+            assert escape_markdown(finding.message) != finding.message
+            assert escape_markdown(finding.detail or "") in body
+            assert escape_markdown(displayed_path) in body
+            assert displayed_path.startswith("~")
+            assert str(home) not in body
+            assert notices == [
+                f"Full report is {len(full.encode('utf-8')):,} bytes "
+                f"(limit {clipboard.MAX_COPY_BYTES:,} bytes). Sent only the report metadata "
+                "and Doctor findings "
+                f"({len(fallback.encode('utf-8')):,} bytes) to the terminal clipboard "
+                "instead. For everything: skill-lens report --output <file>"
+            ]
+
+    asyncio.run(_run())
+
+
+def test_r_export_sends_nothing_when_fallback_also_exceeds_limit(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = mock_home.resolve()
+    _pin_export_environment(monkeypatch)
+    snapshot, full, fallback = _oversized_fallback_snapshot(home)
+    _forbid_discovery(monkeypatch)
     app = _preloaded_export_app(monkeypatch, home, snapshot)
     notices = _record_notices(app, monkeypatch)
 
@@ -3672,9 +3845,111 @@ def test_r_export_reports_too_large_with_guidance(
             await pilot.press("R")
             await pilot.pause()
             assert writes == []
-            assert len(notices) == 1
-            assert "Too large to copy via terminal clipboard" in notices[0]
-            assert "For large reports use: skill-lens report --output <file>" in notices[0]
+            assert app.clipboard == ""
+            assert notices == [
+                f"Full report is {len(full.encode('utf-8')):,} bytes "
+                f"(limit {clipboard.MAX_COPY_BYTES:,} bytes). Report metadata and Doctor "
+                f"findings ({len(fallback.encode('utf-8')):,} bytes) still exceed the limit; "
+                "nothing was sent. For everything: skill-lens report --output <file>"
+            ]
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [("TMUX", "tmux-session"), ("TERM", "screen-256color")],
+)
+def test_r_export_blocked_terminal_outranks_large_report_fallback(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch, variable: str, value: str
+) -> None:
+    home = mock_home.resolve()
+    base = _captured_snapshot(home)
+    huge = replace(base.scan.skills[0], description="x" * 80_000)
+    snapshot = replace(base, scan=replace(base.scan, skills=(huge,)))
+    _pin_export_environment(monkeypatch)
+    monkeypatch.setenv(variable, value)
+    app = _preloaded_export_app(monkeypatch, home, snapshot)
+    notices = _record_notices(app, monkeypatch)
+
+    async def _run() -> None:
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            writes = _spy_app_writes(app, monkeypatch)
+            await pilot.press("R")
+            await pilot.pause()
+            assert writes == []
+            assert app.clipboard == ""
+            assert notices == ["Clipboard not supported in this terminal"]
+
+    asyncio.run(_run())
+
+
+def test_r_export_uses_latest_snapshot_across_stale_refresh(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = mock_home.resolve()
+    _pin_export_environment(monkeypatch)
+    old = _captured_snapshot(home)
+    old_full, _ = _expected_report_payloads(old)
+    first = old.scan.skills[0]
+    fresh_skill = replace(first, name="fresh-skill-not-on-disk", description="Fresh report row.")
+    fresh_scan = replace(old.scan, skills=(fresh_skill,))
+    fresh = replace(old, generation=2, scan=fresh_scan)
+    _forbid_discovery(monkeypatch)
+    app = _preloaded_export_app(monkeypatch, home, old, pending=2)
+    notices = _record_notices(app, monkeypatch)
+
+    async def _run() -> None:
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            writes = _spy_app_writes(app, monkeypatch)
+            await pilot.press("R")
+            await pilot.pause()
+            assert app.controller.status == "loading"
+            assert len(writes) == 1
+            assert _decode_osc52(writes[0]) == old_full
+            assert "fresh-skill-not-on-disk" not in app.clipboard
+
+            assert app.controller.accept_capture(fresh, 2) is True
+            app._update_ui()
+            await pilot.pause()
+            writes.clear()
+            expected_fresh, _ = _expected_report_payloads(fresh)
+            await pilot.press("R")
+            await pilot.pause()
+            assert len(writes) == 1
+            assert _decode_osc52(writes[0]) == expected_fresh
+            assert "fresh-skill-not-on-disk" in app.clipboard
+            assert notices == ["Sent Markdown report to the terminal clipboard"] * 2
+
+    asyncio.run(_run())
+
+
+def test_r_large_report_while_home_filter_focused_types_literal_r(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = mock_home.resolve()
+    base = _captured_snapshot(home)
+    huge = replace(base.scan.skills[0], description="x" * 80_000)
+    snapshot = replace(base, scan=replace(base.scan, skills=(huge,)))
+    _pin_export_environment(monkeypatch)
+    app = _preloaded_export_app(monkeypatch, home, snapshot)
+    notices = _record_notices(app, monkeypatch)
+
+    async def _run() -> None:
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await pilot.press("slash")
+            await pilot.pause()
+            writes = _spy_app_writes(app, monkeypatch)
+            await pilot.press("R")
+            await pilot.pause()
+            filter_input = app.query_one("#filter-input", Input)
+            assert filter_input.has_focus
+            assert filter_input.value == "R"
+            assert writes == []
+            assert notices == []
 
     asyncio.run(_run())
 
