@@ -357,7 +357,8 @@ class SkillPayloadTooLarge(SearchRefused):
             f"Search refused: this home holds {_format_bytes(total_bytes)} "
             f"({total_bytes} bytes) of skill payload, above the "
             f"{_format_bytes(limit_bytes)} ({limit_bytes} bytes) search limit. "
-            "Nothing was searched."
+            "Raise the limit with --max-payload-bytes <bytes>, or set "
+            "--max-payload-bytes 0 to disable it. Nothing was searched."
         )
 
 

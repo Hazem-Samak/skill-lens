@@ -1144,6 +1144,134 @@ def test_cli_refuses_an_oversized_inventory_with_no_partial_output(
     assert result.stdout == ""  # type: ignore[attr-defined]
     assert "Error: Search refused" in result.stderr  # type: ignore[attr-defined]
     assert "above the 4.0 KiB (4096 bytes) search limit" in result.stderr  # type: ignore[attr-defined]
+    assert "--max-payload-bytes <bytes>" in result.stderr  # type: ignore[attr-defined]
+    assert "set --max-payload-bytes 0 to disable it" in result.stderr  # type: ignore[attr-defined]
+
+
+def test_cli_search_max_payload_bytes_raises_disables_and_stops_at_boundary(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    skill = mock_home / ".claude" / "skills" / "big"
+    make_skill(skill, "big", "A big skill.")
+    _sparse(skill / "support.bin", 4097)
+    payload = sum(path.stat().st_size for path in skill.rglob("*") if path.is_file())
+    assert payload > 4096
+    monkeypatch.setattr(cli_module, "DEFAULT_MAX_SNAPSHOT_BYTES", 4096)
+
+    refused = _search(mock_home, "big")
+    assert refused.exit_code == 2  # type: ignore[attr-defined]
+    assert refused.stdout == ""  # type: ignore[attr-defined]
+    assert "--max-payload-bytes" in refused.stderr  # type: ignore[attr-defined]
+
+    raised = _search(mock_home, "big", "--max-payload-bytes", str(payload))
+    assert raised.exit_code == 0  # type: ignore[attr-defined]
+    assert "big" in raised.stdout  # type: ignore[attr-defined]
+    assert raised.stderr == ""  # type: ignore[attr-defined]
+
+    exact = _search(mock_home, "big", "--max-payload-bytes", str(payload))
+    assert exact.exit_code == 0  # type: ignore[attr-defined]
+    assert "big" in exact.stdout  # type: ignore[attr-defined]
+    below = _search(mock_home, "big", "--max-payload-bytes", str(payload - 1))
+    assert below.exit_code == 2  # type: ignore[attr-defined]
+    assert below.stdout == ""  # type: ignore[attr-defined]
+    assert "--max-payload-bytes" in below.stderr  # type: ignore[attr-defined]
+
+    unlimited = _search(mock_home, "big", "--max-payload-bytes", "0")
+    assert unlimited.exit_code == 0  # type: ignore[attr-defined]
+    assert "big" in unlimited.stdout  # type: ignore[attr-defined]
+    assert unlimited.stderr == ""  # type: ignore[attr-defined]
+
+
+def test_cli_search_json_stays_clean_with_overrides_and_support_files(
+    mock_home: Path,
+) -> None:
+    home = mock_home.resolve()
+    first = home / ".claude" / "skills" / "deploy"
+    second = home / ".agents" / "skills" / "deploy"
+    make_skill(first, "deploy", "Project deploy.", body="project body\n")
+    make_skill(second, "deploy", "Shared deploy.", body="shared body\n")
+    (first / "asset.bin").write_bytes(b"x" * 512)
+    payload = sum(
+        path.stat().st_size
+        for directory in (first, second)
+        for path in directory.rglob("*")
+        if path.is_file()
+    )
+
+    default_payload = _json(home, "deploy")
+    at_limit = _json(home, "deploy", "--max-payload-bytes", str(payload))
+    zero = _json(home, "deploy", "--max-payload-bytes", "0")
+    assert default_payload == at_limit == zero
+    assert sorted(hit["variant_label"] for hit in default_payload["results"]) == ["A", "B"]
+    assert list(default_payload) == sorted(default_payload)
+
+    refused = _search(home, "deploy", "--json", "--max-payload-bytes", str(payload - 1))
+    assert refused.exit_code == 2  # type: ignore[attr-defined]
+    assert refused.stdout == ""  # type: ignore[attr-defined]
+    assert "Error: Search refused" in refused.stderr  # type: ignore[attr-defined]
+    assert "--max-payload-bytes" in refused.stderr  # type: ignore[attr-defined]
+
+
+def test_search_negative_payload_limit_exits_2_before_sandbox_or_walk(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _forbid_walk(monkeypatch)
+
+    def forbidden_sandbox(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("sandbox setup ran before rejecting the negative limit")
+
+    monkeypatch.setattr(cli_module, "_apply_sandbox", forbidden_sandbox)
+    result = _search(mock_home, "x", "--max-payload-bytes", "-1")
+
+    assert result.exit_code == 2  # type: ignore[attr-defined]
+    assert result.stdout == ""  # type: ignore[attr-defined]
+    assert (
+        "Error: --max-payload-bytes must be 0 (no limit) or a positive byte count." in result.stderr  # type: ignore[attr-defined]
+    )
+
+
+def test_search_invalid_payload_limit_exits_2_before_walk(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _forbid_walk(monkeypatch)
+    result = _search(mock_home, "x", "--max-payload-bytes", "not-a-number")
+
+    assert result.exit_code == 2  # type: ignore[attr-defined]
+    assert "Invalid value" in result.stderr or "not-a-number" in result.stderr  # type: ignore[attr-defined]
+
+
+def test_search_limit_keeps_query_agent_and_sandbox_validation(
+    mock_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _forbid_walk(monkeypatch)
+    empty = _search(mock_home, "   ", "--max-payload-bytes", "0")
+    assert empty.exit_code == 2  # type: ignore[attr-defined]
+    assert "search query must not be empty" in empty.stderr  # type: ignore[attr-defined]
+
+    unknown = _search(mock_home, "x", "--agent", "nope", "--max-payload-bytes", "0")
+    assert unknown.exit_code == 2  # type: ignore[attr-defined]
+    assert "unknown agent 'nope'" in unknown.stderr  # type: ignore[attr-defined]
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    bad_cwd = _search(
+        mock_home,
+        "x",
+        "--cwd",
+        str(outside),
+        "--max-payload-bytes",
+        "0",
+    )
+    assert bad_cwd.exit_code == 2  # type: ignore[attr-defined]
+    assert "--cwd must stay inside --sandbox" in bad_cwd.stderr  # type: ignore[attr-defined]
+
+
+def test_search_help_lists_the_payload_limit_flag() -> None:
+    result = runner.invoke(app, ["search", "--help"])
+
+    assert result.exit_code == 0
+    assert "--max-payload-bytes" in result.stdout
+    assert "0 disables the limit" in " ".join(result.stdout.split())
 
 
 def test_cli_search_uses_the_shared_256_mib_payload_limit(
@@ -1162,6 +1290,23 @@ def test_cli_search_uses_the_shared_256_mib_payload_limit(
     assert result.exit_code == 0  # type: ignore[attr-defined]
     assert captured["max_payload_bytes"] == DEFAULT_MAX_SNAPSHOT_BYTES
     assert DEFAULT_MAX_SNAPSHOT_BYTES == 256 * 1024 * 1024
+
+
+@pytest.mark.parametrize("value", ["12345", "0"])
+def test_cli_search_forwards_an_explicit_payload_limit(
+    value: str, mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_run_search(*_args: object, **kwargs: object) -> SearchReport:
+        captured.update(kwargs)
+        return SearchReport(query="x", home=str(mock_home), cwd=str(mock_home), results=())
+
+    monkeypatch.setattr(cli_module, "run_search", fake_run_search)
+    result = _search(mock_home, "x", "--max-payload-bytes", value)
+
+    assert result.exit_code == 0  # type: ignore[attr-defined]
+    assert captured["max_payload_bytes"] == int(value)
 
 
 def test_environment_home_is_never_read(mock_home: Path) -> None:

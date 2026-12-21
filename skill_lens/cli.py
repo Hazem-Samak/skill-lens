@@ -620,6 +620,16 @@ def search(
         str | None,
         typer.Option("--agent", help="Only skills this agent can reach, with its state."),
     ] = None,
+    max_payload_bytes: Annotated[
+        int | None,
+        typer.Option(
+            "--max-payload-bytes",
+            help=(
+                "Refuse to search a home whose skill payload exceeds this many bytes "
+                f"(default {DEFAULT_MAX_SNAPSHOT_BYTES}). 0 disables the limit."
+            ),
+        ),
+    ] = None,
     sandbox: Annotated[
         Path | None,
         typer.Option("--sandbox", help="Treat this directory as a mock $HOME."),
@@ -634,6 +644,16 @@ def search(
     ] = False,
 ) -> None:
     """Find skills by name, description or SKILL.md text, ranked in that order."""
+    payload_limit = DEFAULT_MAX_SNAPSHOT_BYTES if max_payload_bytes is None else max_payload_bytes
+    if payload_limit < 0:
+        error_console.print(
+            "Error: --max-payload-bytes must be 0 (no limit) or a positive byte count.",
+            soft_wrap=True,
+            markup=False,
+            highlight=False,
+            emoji=False,
+        )
+        raise typer.Exit(code=int(ExitCode.USAGE))
     _apply_sandbox(sandbox)
     home = _effective_home()
     working_dir = _effective_cwd(cwd, sandbox)
@@ -644,7 +664,7 @@ def search(
             query,
             cwd=working_dir,
             agent_id=agent,
-            max_payload_bytes=DEFAULT_MAX_SNAPSHOT_BYTES,
+            max_payload_bytes=payload_limit,
         )
     except SearchRefused as exc:
         error_console.print(

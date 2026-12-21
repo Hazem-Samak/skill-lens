@@ -328,7 +328,7 @@ Performs hygiene and ecosystem health diagnostics:
   byte-identical to `--json`. Default text output is unchanged. Suggestions are
   advice only: Doctor never edits a skill, runs a command or performs a repair.
 
-### 7. `skill-lens search <query> [--agent <agent_id>] [--cwd <dir>] [--sandbox <dir>] [--json]`
+### 7. `skill-lens search <query> [--agent <agent_id>] [--max-payload-bytes <bytes>] [--cwd <dir>] [--sandbox <dir>] [--json]`
 Answers "which of my skills can help with X?" over one discovery pass (no skill file is read again).
 
 - **Rows.** Exactly the `scan` rows: one per skill copy, same scopes, agents and order.
@@ -354,17 +354,20 @@ Answers "which of my skills can help with X?" over one discovery pass (no skill 
   and `states` lists every reachable agent and lookup name with its state, because one
   physical copy can resolve differently through different aliases.
 - **Payload limit.** Search applies the same **256 MiB** skill-payload limit as TUI
-  capture. The inventory is measured once per canonical copy, support files included,
-  before any skill document is read; actual reads share the remaining aggregate
-  allowance, and a standalone qualification read is hard-bounded to its frontmatter
-  prefix. A valid frontmatter header qualifies a large-body skill; incidental Markdown
-  without one is not promoted. An inconclusive frontmatter bound is reported rather
-  than guessed. An oversized home is refused on stderr with exit `2` and no partial
-  output. The other line-oriented commands keep their existing, unbounded discovery
-  behaviour.
+  capture by default. `--max-payload-bytes <bytes>` raises the limit; `0` disables it,
+  and a negative value exits `2` before sandbox setup or any filesystem walk. A payload
+  refusal names the flag and how to raise or disable the limit. The inventory is
+  measured once per canonical copy, support files included, before any skill document
+  is read; actual reads share the remaining aggregate allowance, and a standalone
+  qualification read is hard-bounded to its frontmatter prefix. A valid frontmatter
+  header qualifies a large-body skill; incidental Markdown without one is not promoted.
+  An inconclusive frontmatter bound is reported rather than guessed. An oversized home
+  is refused on stderr with exit `2` and no partial output. The other line-oriented
+  commands keep their existing, unbounded discovery behaviour.
 - **Exit codes.** `0` whenever the search ran, including zero results; `2` for an empty
-  query, an unknown agent (both rejected before any filesystem walk), or an oversized
-  inventory refused before reading it. No `--fail-on`.
+  query, an unknown agent (both rejected before any filesystem walk), an invalid
+  `--max-payload-bytes`, or an oversized inventory refused before reading it. No
+  `--fail-on`.
 
 ### 8. `skill-lens report [--sandbox <dir>] [--cwd <dir>] [--format md] [--json] [--output <file>] [--agent <id> --agent <id>]`
 Exports one shareable diagnostic document: the detected agents, the known-agent

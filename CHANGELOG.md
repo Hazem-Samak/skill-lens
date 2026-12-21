@@ -17,6 +17,12 @@ dated evidence below distinguishes those results from the historical records.
 
 ### Added
 
+- **Search payload limit control (issue #40).** `skill-lens search` accepts
+  `--max-payload-bytes <bytes>` with the shared 256 MiB default. `0` disables
+  the limit, and a negative value exits `2` before sandbox setup or any
+  discovery walk. A payload refusal now tells the user how to raise or disable
+  the limit with the flag. Existing payload accounting, search results, JSON
+  shape and the TUI limit are unchanged.
 - **Filter `skill-lens scan` by agent and scope (issue #39).** `scan` now
   accepts repeatable `--agent <id>` and `--scope <scope>` filters: repeats
   within a flag are combined, and both flags together narrow the inventory
