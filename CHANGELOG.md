@@ -31,11 +31,14 @@ dated evidence below distinguishes those results from the historical records.
   colliding, copy-only, unsupported or inconclusive cases are explicitly
   unverified. Git tree IDs are compared only where exact equivalence can be
   established; source URLs and `skillPath` values are never printed or opened.
-  Direct shared-library aliases are matched, copy-only checks stay within
-  global placements, support hashing streams in bounded chunks and 40-digit
-  Git tree IDs skip folder hashing. Existing missing/unreadable/bad-JSON
-  lockfile behavior is retained, while decoder recursion or integer limits
-  produce clean invalid-JSON diagnostics instead of crashing.
+  Direct shared-library aliases are matched, copy-only checks require the
+  installed global folder name (ignoring frontmatter and symlink target names),
+  support hashing streams in bounded chunks without blocking on FIFOs, and
+  40-digit Git tree IDs skip folder hashing. Snapshot capture forwards its
+  cancellation predicate into installer hashing. Existing
+  missing/unreadable/bad-JSON lockfile behavior is retained, while decoder
+  recursion or integer limits produce clean invalid-JSON diagnostics instead
+  of crashing.
 - **Changes against a saved report (issue #13).** `skill-lens changes --against
   <saved-report.json> [--sandbox <dir>] [--cwd <dir>] [--json]` validates the
   saved Skill Lens report before any discovery walk, computes the current
@@ -45,9 +48,10 @@ dated evidence below distinguishes those results from the historical records.
   than as edits. Doctor findings compare by code, rule, path and severity,
   ignoring volatile prose and order while respecting duplicates and keeping
   informational changes distinct from damage. Incomplete search roots in either
-  report keep affected rows, coverage and finding deltas unverified while
-  preserving unrelated deltas; report metadata and agent names are sanitized
-  for text output. Version, platform and home differences warn before results
+  report keep affected rows, coverage and finding deltas unverified, using
+  symlink-and-agent alias evidence when an entrypoint lies outside the
+  incomplete root, while preserving unrelated deltas; report metadata and agent
+  names are sanitized for text output. Version, platform and home differences warn before results
   and in JSON. Older reports without new scan fields and reports with or
   without compare are accepted; invalid input, including nonstandard JSON
   constants and decoder limits, exits `2` with clean stderr and no partial
@@ -60,9 +64,10 @@ dated evidence below distinguishes those results from the historical records.
   evidence, marks unreachable cells as `not reachable`, and never borrows a
   different copy's headline. `--only-diverged` needs at least two reachable
   agents with unequal state sets. The matrix shares skill-document reads,
-  including embedded documents encountered during parent hashing in either
-  discovery order, reuses one inventory listing, caches controls and
-  resolutions, and folds into a readable block layout on narrow terminals. Unknown agents exit `2` before any folder walk; there is no
+  including embedded documents and qualified standalone markdown encountered
+  during parent hashing in either discovery order, reuses one inventory
+  listing, caches controls and resolutions, and folds into a readable block
+  layout on narrow terminals. Unknown agents exit `2` before any folder walk; there is no
   `--fail-on`.
 - **Model namespaced coexistence for Oh My Pi (issue #42).** `omp` now uses the
   documented `namespace` coexistence policy: a unique highest-ranked eligible

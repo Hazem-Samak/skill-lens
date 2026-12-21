@@ -366,10 +366,13 @@ Performs hygiene and ecosystem health diagnostics:
   characters collapse to one hyphen, kebab/ASCII rules); record keys are
   matched to shared folder names and direct shared-library symlink aliases,
   `--rename` uses the new installed key, aliases do not hide canonical copies,
-  and copy-only installs match only global placements, staying unverified when
-  no global placement can be matched. The folder and Git-tree hashing paths
-  stream support files in bounded chunks, check cancellation and link
-  boundaries, and never compute a folder hash for a 40-digit Git tree ID.
+  and copy-only installs match only actual global placement folders (not
+  frontmatter names or symlink target names), staying unverified when no
+  global placement can be matched or the match is ambiguous. The folder and
+  Git-tree hashing paths stream support files in bounded chunks, skip or reject
+  non-regular targets such as FIFOs, guard reads with no-follow and non-blocking
+  flags, check cancellation and link boundaries (including snapshot capture),
+  and never compute a folder hash for a 40-digit Git tree ID.
   `source` URLs and `skillPath` values are never opened, inferred or printed.
   Existing `installer_lockfile` missing, unreadable and bad-JSON behavior is
   unchanged, decoder recursion or integer limits are reported as invalid JSON,
@@ -479,8 +482,9 @@ ids in registry order (including a known agent with no hits).
   aliases with the same states and state ordering never create divergence.
 - **Read sharing.** The matrix path shares one physical read of each skill
   document across standalone qualification, parsing, fingerprinting, symlink
-  aliases and parent-directory hashing of embedded documents in either
-  discovery order; support files are streamed and never all retained. Ordinary
+  aliases and parent-directory hashing of embedded skill documents and
+  qualified standalone markdown in either discovery order; support files are
+  streamed and never all retained. Ordinary
   discovery also reuses one inventory listing for hashing and runnable-file
   classification. Controls and per-agent/per-name resolutions are cached for
   the pass.
@@ -515,7 +519,9 @@ in fixed order: `added`, `removed`, `changed`, `newly_broken`, `fixed` and
   sets are compared for common copies and report `lost_agents` and
   `gained_agents`. An incomplete search root in either report keeps affected
   added or removed copies, coverage changes and finding deltas under
-  `unverified` instead of asserting them; unrelated deltas are preserved.
+  `unverified` instead of asserting them. Alias evidence (a symlink row and an
+  affected reaching agent) identifies copies whose canonical target lies
+  outside the incomplete root; unrelated deltas are preserved.
 - **Doctor findings.** Findings match by stable identity `(code, rule_id, path,
   severity)` and multiset counts, ignoring message/detail prose, suggestions,
   timestamps and order. New and fixed informational findings are worded
