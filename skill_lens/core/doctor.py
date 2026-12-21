@@ -98,7 +98,7 @@ def build_doctor_report(
     is ``None`` a live discovery runs first. Order of findings is fixed
     (errors, then warnings, then info) so output is stable across runs.
     """
-    discovery = index if index is not None else discover(home, cwd, registry)
+    discovery = index if index is not None else discover(home, cwd, registry, cancelled=cancelled)
     codex_controls = _codex_controls_for(discovery, registry, resolved_controls)
 
     findings: list[DoctorFinding] = []
@@ -748,7 +748,7 @@ def run_doctor(
     cancelled: Callable[[], bool] | None = None,
 ) -> DoctorReport:
     """One-call entry point used by the CLI: live discovery, then report."""
-    discovery = index if index is not None else live_discovery(cwd, registry)
+    discovery = index if index is not None else live_discovery(cwd, registry, cancelled=cancelled)
     return build_doctor_report(
         Path(discovery.home),
         Path(discovery.cwd),

@@ -655,6 +655,7 @@ def capture_session(
         index=index_1,
         registry=registry_dict,
         resolved_controls=resolved_controls_map,
+        cancelled=cancelled,
     )
     check_cancelled(cancelled)
     display_paths, same_locations = _collect_display_paths_and_locations(
@@ -822,6 +823,7 @@ def capture_session(
         index=index_2,
         registry=registry_dict,
         resolved_controls=resolved_controls_map,
+        cancelled=cancelled,
     )
     if doctor_report.to_dict() != doctor_2.to_dict() or doctor_report.findings != doctor_2.findings:
         raise SnapshotChanged("Files changed while scanning. Press r to retry.")

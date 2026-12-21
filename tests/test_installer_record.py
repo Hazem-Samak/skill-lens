@@ -6,6 +6,8 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
+import sys
 import tracemalloc
 from pathlib import Path
 from typing import Any
@@ -546,6 +548,100 @@ def test_installer_hashes_respect_cancellation_and_link_boundaries(
             root,
             cancelled=lambda: True,
         )
+
+
+def test_installer_hashes_reject_fifos_without_blocking(tmp_path: Path) -> None:
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("this system cannot create FIFOs")
+    script = """
+import os
+from pathlib import Path
+from skill_lens.core.installer_record import (
+    _open_regular_file,
+    git_tree_hash,
+    installer_skill_folder_hash,
+)
+
+with __import__("tempfile").TemporaryDirectory() as tmp:
+    root = Path(tmp) / "skill"
+    root.mkdir()
+    (root / "SKILL.md").write_text(
+        "---\\nname: skill\\ndescription: test\\n---\\n", encoding="utf-8"
+    )
+    fifo = root / "pipe"
+    os.mkfifo(fifo)
+    alias = root / "alias.md"
+    os.symlink(fifo.name, alias)
+    installer_skill_folder_hash(root)
+    git_tree_hash(root, "sha1")
+    for target in (fifo, alias):
+        try:
+            _open_regular_file(
+                target, boundary_root=str(root.resolve()), follow_final=True
+            )
+        except OSError:
+            pass
+        else:
+            raise SystemExit("FIFO was accepted as a regular file")
+
+    real_stat = os.stat
+
+    def pretend_regular(path, *args, **kwargs):
+        if os.fspath(path) == str(fifo):
+            return real_stat(str(root / "SKILL.md"))
+        return real_stat(path, *args, **kwargs)
+
+    os.stat = pretend_regular
+    try:
+        try:
+            _open_regular_file(
+                fifo, boundary_root=str(root.resolve()), follow_final=True
+            )
+        except OSError:
+            pass
+        else:
+            raise SystemExit("FIFO replacement was accepted as a regular file")
+    finally:
+        os.stat = real_stat
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        env=os.environ.copy(),
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_installer_record_copy_only_requires_installed_folder_placement(
+    mock_home: Path,
+) -> None:
+    home = mock_home.resolve()
+    deploy = home / ".claude" / "skills" / "deploy"
+    make_skill(deploy, "deploy", "Deployed.")
+    deploy_hash = installer_skill_folder_hash(deploy)
+    unrelated = home / ".claude" / "skills" / "my-unrelated"
+    write_skill(
+        unrelated,
+        "---\nname: deploy\ndescription: Unrelated frontmatter match.\n---\n# other\n",
+    )
+    _write_record(
+        home,
+        {"version": 3, "skills": {"deploy": _entry(deploy_hash, installMode="copy")}},
+    )
+    report = build_doctor_report(home, home)
+    assert _record_findings(home, report) == []
+
+    shutil.rmtree(deploy)
+    target_dir = home / "source" / "deploy"
+    make_skill(target_dir, "deploy", "Different target content.", body="changed\n")
+    symlink(target_dir, home / ".claude" / "skills" / "my-alias")
+    report = build_doctor_report(home, home)
+    (finding,) = _record_findings(home, report)
+    assert finding.code == "installer_skill_unverified"
+    assert finding.detail == "copy_only_unverified"
+    assert "absence cannot be proven" in finding.message
 
 
 def test_installer_record_git_tree_id_never_computes_folder_hash(

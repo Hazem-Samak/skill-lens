@@ -125,8 +125,19 @@ def _open_regular_file(path: Path, *, boundary_root: str | None, follow_final: b
         real = os.path.realpath(raw)
         if not _link_target_allowed(boundary_root, real):
             raise OSError(f"file resolves outside the skill folder: {raw}")
-    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    descriptor = os.open(target, flags)
+    try:
+        precheck = os.stat(target) if follow_final else os.lstat(target)
+    except OSError:
+        raise
+    if not stat.S_ISREG(precheck.st_mode):
+        raise OSError(f"not a regular file: {raw}")
+    descriptor = os.open(
+        target,
+        os.O_RDONLY
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0),
+    )
     try:
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode):
@@ -180,6 +191,8 @@ def _collect_installer_files(
                 except OSError:
                     continue
                 is_dir = stat.S_ISDIR(target_stat.st_mode)
+                if not is_dir and not stat.S_ISREG(target_stat.st_mode):
+                    continue
                 if is_dir and _excluded(name, True):
                     continue
                 child_real = target
@@ -251,7 +264,7 @@ def _hash_installer_folder_file(
                 if data.endswith(b"\r"):
                     pending_cr = b"\r"
                     data = data[:-1]
-                normalized = data.replace(b"\r\n", b"\n")
+                normalized = b"\n".join(data.split(b"\r\n"))
                 hasher.update(normalized)
                 written += len(normalized)
             if pending_cr:
@@ -422,20 +435,20 @@ def _entry_shared_folders(entry: DiscoveredEntry, shared_real: str) -> set[str]:
     return folders
 
 
-def _entry_names(entry: DiscoveredEntry) -> set[str]:
+def _user_placement_names(entry: DiscoveredEntry) -> set[str]:
+    """Names of this entry's actual global placement paths, never frontmatter."""
     names: set[str] = set()
-    for value in (
-        entry.name,
-        Path(entry.canonical_path or entry.entrypoint_path).name,
-        *(Path(path).name for path in entry.entrypoint_paths),
-    ):
-        if value:
-            names.add(value)
-            names.add(sanitize_name(value))
-    if entry.parse is not None and entry.parse.frontmatter_name:
-        name = entry.parse.frontmatter_name
-        names.add(name)
-        names.add(sanitize_name(name))
+    for hit in entry.hits:
+        if hit.scope is not Scope.USER:
+            continue
+        path = hit.entrypoint_path or entry.entrypoint_path
+        if not path:
+            continue
+        candidate = Path(path)
+        if candidate.name:
+            names.add(candidate.name)
+        if entry.is_file and candidate.suffix.lower() == ".md" and candidate.stem:
+            names.add(candidate.stem)
     return names
 
 
@@ -743,12 +756,7 @@ def installer_record_findings(
             )
             continue
         if install_mode == "copy":
-            matches = [
-                entry
-                for entry in index.entries
-                if any(hit.scope is Scope.USER for hit in entry.hits)
-                and (folder in _entry_names(entry) or key in _entry_names(entry))
-            ]
+            matches = [entry for entry in index.entries if folder in _user_placement_names(entry)]
             # De-duplicate copies reached through aliases by canonical key.
             unique: dict[str, DiscoveredEntry] = {}
             for entry in matches:
