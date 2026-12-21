@@ -8,9 +8,11 @@ inside the saved report.
 from __future__ import annotations
 
 import json
+import os
 import stat
 from collections import Counter
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -35,6 +37,10 @@ _MAX_REPORT_DEPTH = 64
 
 class BaselineReportError(ValueError):
     """The supplied saved report cannot safely be compared."""
+
+
+def _reject_json_constant(value: str) -> Any:
+    raise ValueError(f"nonstandard JSON constant '{value}'")
 
 
 def _check_depth(value: Any, limit: int = _MAX_REPORT_DEPTH) -> None:
@@ -79,13 +85,15 @@ def load_baseline_report(path: Path) -> ReportModel:
     except UnicodeDecodeError:
         raise BaselineReportError(f"baseline report '{path}' is not valid UTF-8.") from None
     try:
-        parsed = json.loads(text)
+        parsed = json.loads(text, parse_constant=_reject_json_constant)
     except RecursionError:
         raise BaselineReportError(f"baseline report '{path}' is nested too deeply.") from None
     except json.JSONDecodeError as exc:
         raise BaselineReportError(
             f"baseline report '{path}' is not valid JSON (line {exc.lineno})."
         ) from None
+    except ValueError:
+        raise BaselineReportError(f"baseline report '{path}' is not valid JSON.") from None
     _check_depth(parsed)
     if not isinstance(parsed, dict):
         raise BaselineReportError(f"baseline report '{path}' is not a Skill Lens report.")
@@ -143,6 +151,72 @@ def _copy_presence(row: Mapping[str, Any]) -> CopyPresence:
         content_hash=content_hash if isinstance(content_hash, str) else None,
         parse_status=str(row.get("parse_status", "")),
     )
+
+
+@dataclass(frozen=True, slots=True)
+class _IncompleteRoot:
+    agent: str
+    path: str
+    detail: str
+
+
+def _lexical_path(path: str, home: str) -> str:
+    if path == "~":
+        expanded = home
+    elif path.startswith(("~/", "~\\")):
+        expanded = os.path.join(home, path[2:])
+    elif os.path.isabs(path):
+        expanded = path
+    else:
+        expanded = os.path.join(home, path)
+    return os.path.normpath(expanded)
+
+
+def _path_within(path: str, root: str, home: str) -> bool:
+    candidate = os.path.normcase(_lexical_path(path, home))
+    base = os.path.normcase(_lexical_path(root, home))
+    try:
+        return os.path.commonpath((candidate, base)) == base
+    except ValueError:
+        return False
+
+
+class _IncompleteSide:
+    """Incomplete roots recorded by one report, read lexically and offline."""
+
+    def __init__(self, model: ReportModel) -> None:
+        self.home = str(model.scan.get("home", ""))
+        roots: list[_IncompleteRoot] = []
+        raw_roots = model.scan.get("unreadable", [])
+        if isinstance(raw_roots, list):
+            for raw in raw_roots:
+                if not isinstance(raw, dict):
+                    continue
+                roots.append(
+                    _IncompleteRoot(
+                        agent=str(raw.get("agent", "")),
+                        path=str(raw.get("path", "")),
+                        detail=str(raw.get("detail", "")),
+                    )
+                )
+        self.roots = tuple(roots)
+        self.agents = frozenset(root.agent for root in roots if root.agent)
+
+    def covers(self, path: str | None) -> _IncompleteRoot | None:
+        if not path:
+            return None
+        for root in self.roots:
+            if _path_within(path, root.path, self.home):
+                return root
+        return None
+
+    def covers_finding(self, finding: FindingChange | DoctorFinding) -> _IncompleteRoot | None:
+        if finding.path:
+            return self.covers(finding.path)
+        return self.roots[0] if self.roots else None
+
+    def incomplete_for_agent(self, agent: str) -> bool:
+        return agent in self.agents
 
 
 def _finding_identity(finding: DoctorFinding) -> tuple[str, str, str | None, str]:
@@ -212,17 +286,57 @@ def build_changes_report(previous: ReportModel, current: ReportModel) -> Changes
             f"Saved report was for home '{baseline_home}'; this run is for home '{current_home}'."
         )
 
+    before_side = _IncompleteSide(previous)
+    after_side = _IncompleteSide(current)
     before_rows = _scan_rows(previous)
     after_rows = _scan_rows(current)
     before_by_key = {_row_key(row): row for row in before_rows}
     after_by_key = {_row_key(row): row for row in after_rows}
 
-    added = tuple(_copy_presence(row) for row in after_rows if _row_key(row) not in before_by_key)
-    removed = tuple(_copy_presence(row) for row in before_rows if _row_key(row) not in after_by_key)
-
+    added: list[CopyPresence] = []
+    removed: list[CopyPresence] = []
     changed: list[ContentChange] = []
     coverage: list[AgentCoverageChange] = []
     unverified: list[UnverifiedChange] = []
+
+    for after_row in after_rows:
+        key = _row_key(after_row)
+        if key in before_by_key:
+            continue
+        hidden_root = before_side.covers(key)
+        if hidden_root is not None:
+            unverified.append(
+                UnverifiedChange(
+                    name=str(after_row.get("name", "")),
+                    canonical_path=key,
+                    reason=(
+                        f"Could not verify this copy as added: the saved report has an incomplete "
+                        f"search root '{hidden_root.path}' ({hidden_root.detail})."
+                    ),
+                )
+            )
+        else:
+            added.append(_copy_presence(after_row))
+
+    for old_row in before_rows:
+        key = _row_key(old_row)
+        if key in after_by_key:
+            continue
+        hidden_root = after_side.covers(key)
+        if hidden_root is not None:
+            unverified.append(
+                UnverifiedChange(
+                    name=str(old_row.get("name", "")),
+                    canonical_path=key,
+                    reason=(
+                        f"Could not verify this copy as removed: this run has an incomplete "
+                        f"search root '{hidden_root.path}' ({hidden_root.detail})."
+                    ),
+                )
+            )
+        else:
+            removed.append(_copy_presence(old_row))
+
     for after_row in after_rows:
         key = _row_key(after_row)
         before_row = before_by_key.get(key)
@@ -271,27 +385,89 @@ def build_changes_report(previous: ReportModel, current: ReportModel) -> Changes
 
         before_agents = set(_agent_set(before_row))
         after_agents = set(_agent_set(after_row))
-        lost = tuple(sorted(before_agents - after_agents))
-        gained = tuple(sorted(after_agents - before_agents))
+        lost: list[str] = []
+        for agent in sorted(before_agents - after_agents):
+            if after_side.incomplete_for_agent(agent):
+                unverified.append(
+                    UnverifiedChange(
+                        name=name,
+                        canonical_path=canonical,
+                        reason=(
+                            f"Lost coverage for agent '{agent}' could not be verified: "
+                            "this run has an incomplete search root."
+                        ),
+                    )
+                )
+            else:
+                lost.append(agent)
+        gained: list[str] = []
+        for agent in sorted(after_agents - before_agents):
+            if before_side.incomplete_for_agent(agent):
+                unverified.append(
+                    UnverifiedChange(
+                        name=name,
+                        canonical_path=canonical,
+                        reason=(
+                            f"Gained coverage for agent '{agent}' could not be verified: "
+                            "the saved report has an incomplete search root."
+                        ),
+                    )
+                )
+            else:
+                gained.append(agent)
         if lost or gained:
             coverage.append(
                 AgentCoverageChange(
                     name=name,
                     canonical_path=canonical,
-                    lost_agents=lost,
-                    gained_agents=gained,
+                    lost_agents=tuple(lost),
+                    gained_agents=tuple(gained),
                 )
             )
+
+    newly_broken: list[FindingChange] = []
+    for finding in _finding_deltas(previous.doctor.findings, current.doctor.findings, added=True):
+        hidden_root = before_side.covers_finding(finding)
+        if hidden_root is not None:
+            unverified.append(
+                UnverifiedChange(
+                    name=finding.code,
+                    canonical_path=finding.path or finding.code,
+                    reason=(
+                        f"Could not verify finding '{finding.code}' as new: the saved report has "
+                        f"an incomplete search root '{hidden_root.path}' ({hidden_root.detail})."
+                    ),
+                )
+            )
+        else:
+            newly_broken.append(finding)
+
+    fixed: list[FindingChange] = []
+    for finding in _finding_deltas(previous.doctor.findings, current.doctor.findings, added=False):
+        hidden_root = after_side.covers_finding(finding)
+        if hidden_root is not None:
+            unverified.append(
+                UnverifiedChange(
+                    name=finding.code,
+                    canonical_path=finding.path or finding.code,
+                    reason=(
+                        f"Could not verify finding '{finding.code}' as fixed: this run has an "
+                        f"incomplete search root '{hidden_root.path}' ({hidden_root.detail})."
+                    ),
+                )
+            )
+        else:
+            fixed.append(finding)
 
     return ChangesReport(
         baseline=_snapshot(previous, baseline_home),
         current=_snapshot(current, current_home),
         warnings=tuple(warnings),
-        added=added,
-        removed=removed,
+        added=tuple(added),
+        removed=tuple(removed),
         changed=tuple(changed),
-        newly_broken=_finding_deltas(previous.doctor.findings, current.doctor.findings, added=True),
-        fixed=_finding_deltas(previous.doctor.findings, current.doctor.findings, added=False),
+        newly_broken=tuple(newly_broken),
+        fixed=tuple(fixed),
         agent_coverage=tuple(coverage),
         unverified=tuple(unverified),
     )

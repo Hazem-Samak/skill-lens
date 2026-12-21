@@ -15,18 +15,17 @@ Changed (2)
   ~/.claude/skills/fixed-broken  contents differ from the saved report
 
 Newly broken (1)
-  ~/.claude/skills/new-broken  '~/.claude/skills/new-broken' is missing the standard 'description' 
+  ~/.claude/skills/new-broken  '~/.claude/skills/new-broken' is missing the standard 'description'
 field -- portable agents will skip 'new-broken' (accepted at runtime by claude, opencode).
 
 New informational findings (1)
-  symlink_farm  1 skills are shared through symlink farms (1 links point into one library) -- that 
+  symlink_farm  1 skills are shared through symlink farms (1 links point into one library) -- that
 is the installer's normal layout, not a defect.
 
 Fixed (1)
-  ~/.claude/skills/fixed-broken  '~/.claude/skills/fixed-broken' is missing the standard 
-'description' field -- portable agents will skip 'fixed-broken' (accepted at runtime by claude, 
+  ~/.claude/skills/fixed-broken  '~/.claude/skills/fixed-broken' is missing the standard
+'description' field -- portable agents will skip 'fixed-broken' (accepted at runtime by claude,
 opencode).
 
 Agent coverage (1)
   ~/.agents/skills/coverage  gained: claude
-

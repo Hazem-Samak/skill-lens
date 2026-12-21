@@ -612,8 +612,8 @@ def render_changes(report: ChangesReport, console: Console | None = None) -> Non
     console = console or make_console()
     console.print(
         Text(
-            f"Compared with the report saved on {report.baseline.generated_at} "
-            f"(skill-lens {report.baseline.skill_lens_version}).",
+            f"Compared with the report saved on {_safe(report.baseline.generated_at)} "
+            f"(skill-lens {_safe(report.baseline.skill_lens_version)}).",
             style="bold",
         )
     )
@@ -706,7 +706,8 @@ def render_changes(report: ChangesReport, console: Console | None = None) -> Non
                 pieces.append(f"gained: {', '.join(coverage_item.gained_agents)}")
             console.print(
                 Text(
-                    f"  {_safe(_changes_short(coverage_item.canonical_path))}  {'; '.join(pieces)}"
+                    f"  {_safe(_changes_short(coverage_item.canonical_path))}  "
+                    f"{_safe('; '.join(pieces))}"
                 )
             )
         console.print()

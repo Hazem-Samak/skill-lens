@@ -12,8 +12,10 @@ from typing import Any
 
 import pytest
 from rich.console import Console
+from typer.testing import CliRunner
 
 import skill_lens.core.changes as changes_module
+import skill_lens.core.discovery as discovery_module
 from skill_lens.cli import app
 from skill_lens.core.changes import (
     BaselineReportError,
@@ -37,6 +39,14 @@ BASELINE_AT = datetime(2026, 11, 19, 14, 20, tzinfo=UTC)
 CURRENT_AT = datetime(2026, 11, 26, 9, 0, tzinfo=UTC)
 PLATFORM = "TestPlatform-1.0"
 GOLDEN_DIR = Path(__file__).parent / "fixtures" / "golden" / "changes"
+raw_runner = CliRunner()
+
+
+def _normalized_snapshot(text: str) -> str:
+    lines = [line.rstrip() for line in text.splitlines()]
+    while lines and not lines[-1]:
+        lines.pop()
+    return "\n".join(lines) + "\n"
 
 
 def _rel(value: object, home: Path) -> object:
@@ -378,6 +388,19 @@ def test_changes_load_baseline_errors_are_clean_before_discovery(
     nested.write_text(json.dumps(nested_value), encoding="utf-8")
     cases.append((nested, "nested too deeply"))
 
+    deeply_nested = home / "deeply-nested.json"
+    deeply_nested.write_text("[" * 12000 + "0" + "]" * 12000, encoding="utf-8")
+    cases.append((deeply_nested, "nested too deeply"))
+
+    for label, constant in (("nan", "NaN"), ("infinity", "Infinity"), ("negative", "-Infinity")):
+        nonstandard = home / f"{label}.json"
+        nonstandard.write_text(f'{{"extra": {constant}}}', encoding="utf-8")
+        cases.append((nonstandard, "not valid JSON"))
+
+    huge_int = home / "huge-int.json"
+    huge_int.write_text('{"extra": ' + "9" * 5000 + "}", encoding="utf-8")
+    cases.append((huge_int, "not valid JSON"))
+
     unrelated = home / "unrelated.json"
     unrelated.write_text('{"hello": "world"}', encoding="utf-8")
     cases.append((unrelated, "not a valid Skill Lens report"))
@@ -464,7 +487,7 @@ def test_changes_text_snapshot_separates_informational_findings_from_damage(
         highlight=False,
     )
     render_changes(report, console)
-    rendered = console.export_text()
+    rendered = _normalized_snapshot(console.export_text())
     path = Path(__file__).parent / "fixtures" / "snapshots" / "changes_farm.txt"
     if update_snapshots:
         path.write_text(rendered, encoding="utf-8")
@@ -677,6 +700,207 @@ def test_changes_cli_invalid_baseline_exits_two_without_discovery(
     assert result.exit_code == 2
     assert result.stdout == ""
     assert "not valid JSON" in result.stderr
+
+
+def test_changes_incomplete_current_root_suppresses_removed_coverage_and_fixed(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = mock_home.resolve()
+    project = home / "project"
+    (project / ".git").mkdir(parents=True)
+    claude_root = home / ".claude" / "skills"
+    make_skill(claude_root / "deploy", "deploy", "Deploy.")
+    write_skill(
+        claude_root / "hidden-bad",
+        "---\nname: hidden-bad\n---\n# missing description\n",
+    )
+    shared = home / ".agents" / "skills" / "shared"
+    make_skill(shared, "shared", "Shared.")
+    relative_symlink(shared, claude_root / "shared")
+    grok_shared = home / ".agents" / "skills" / "grok-shared"
+    make_skill(grok_shared, "grok-shared", "Grok shared.")
+    grok_alias = home / ".grok" / "skills" / "grok-shared"
+    relative_symlink(grok_shared, grok_alias)
+    make_skill(home / ".codex" / "skills" / "gone", "gone", "Gone.")
+    write_skill(
+        home / ".codex" / "skills" / "bad-fixed",
+        "---\nname: bad-fixed\n---\n# missing description\n",
+    )
+    baseline = build_report(home, project, generated_at=BASELINE_AT, platform_text=PLATFORM)
+    saved = home / "saved.json"
+    saved.write_text(json.dumps(baseline.to_dict()), encoding="utf-8")
+
+    shutil.rmtree(home / ".codex" / "skills" / "gone")
+    grok_alias.unlink()
+    make_skill(home / ".codex" / "skills" / "bad-fixed", "bad-fixed", "Fixed.")
+    make_skill(home / ".codex" / "skills" / "added", "added", "Added.")
+    original_unreadable = discovery_module._unreadable
+
+    def denied(path: Path) -> bool:
+        return path == claude_root or original_unreadable(path)
+
+    monkeypatch.setattr(discovery_module, "_unreadable", denied)
+    report = run_changes(
+        saved,
+        cwd=project,
+        generated_at=CURRENT_AT,
+        platform_text=PLATFORM,
+    )
+    assert [item.name for item in report.removed] == ["gone"]
+    assert [item.name for item in report.added] == ["added"]
+    assert all("claude" not in item.lost_agents for item in report.agent_coverage)
+    assert any(
+        item.canonical_path == str(grok_shared.resolve()) and item.lost_agents == ("grok",)
+        for item in report.agent_coverage
+    )
+    fixed = [(item.code, item.path or "") for item in report.fixed]
+    assert not any("hidden-bad" in path for _code, path in fixed)
+    assert any(code == "malformed_frontmatter" and "bad-fixed" in path for code, path in fixed)
+    assert any(
+        item.canonical_path.endswith(".claude/skills/deploy") and "as removed" in item.reason
+        for item in report.unverified
+    )
+    assert any(
+        item.canonical_path.endswith(".claude/skills/hidden-bad") and "as removed" in item.reason
+        for item in report.unverified
+    )
+    assert any(
+        item.canonical_path.endswith(".claude/skills/hidden-bad") and "as fixed" in item.reason
+        for item in report.unverified
+    )
+    assert any(
+        item.canonical_path == str(shared.resolve())
+        and "Lost coverage for agent 'claude'" in item.reason
+        for item in report.unverified
+    )
+
+
+def test_changes_incomplete_saved_root_suppresses_added_and_new_findings(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = mock_home.resolve()
+    project = home / "project"
+    (project / ".git").mkdir(parents=True)
+    claude_root = home / ".claude" / "skills"
+    make_skill(claude_root / "deploy", "deploy", "Deploy.")
+    write_skill(
+        claude_root / "hidden-bad",
+        "---\nname: hidden-bad\n---\n# missing description\n",
+    )
+    make_skill(home / ".codex" / "skills" / "gone", "gone", "Gone.")
+    original_unreadable = discovery_module._unreadable
+
+    def denied(path: Path) -> bool:
+        return path == claude_root or original_unreadable(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(discovery_module, "_unreadable", denied)
+        baseline = build_report(home, project, generated_at=BASELINE_AT, platform_text=PLATFORM)
+    assert any(item["detail"] == "permission_denied" for item in baseline.scan["unreadable"])
+    saved = home / "saved.json"
+    saved.write_text(json.dumps(baseline.to_dict()), encoding="utf-8")
+
+    shutil.rmtree(home / ".codex" / "skills" / "gone")
+    make_skill(home / ".codex" / "skills" / "added", "added", "Added.")
+    write_skill(
+        home / ".codex" / "skills" / "new-bad",
+        "---\nname: new-bad\n---\n# missing description\n",
+    )
+    report = run_changes(
+        saved,
+        cwd=project,
+        generated_at=CURRENT_AT,
+        platform_text=PLATFORM,
+    )
+    assert [item.name for item in report.added] == ["added", "new-bad"]
+    assert [item.name for item in report.removed] == ["gone"]
+    assert any(
+        item.canonical_path.endswith(".claude/skills/deploy") and "as added" in item.reason
+        for item in report.unverified
+    )
+    assert any(
+        item.canonical_path.endswith(".claude/skills/hidden-bad") and "as added" in item.reason
+        for item in report.unverified
+    )
+    assert not any(item.path and "hidden-bad" in item.path for item in report.newly_broken)
+    assert any(
+        item.code == "malformed_frontmatter" and item.path and "new-bad" in item.path
+        for item in report.newly_broken
+    )
+    assert any(
+        item.canonical_path.endswith(".claude/skills/hidden-bad") and "as new" in item.reason
+        for item in report.unverified
+    )
+
+
+def test_changes_cli_text_sanitizes_saved_metadata_and_coverage_agents(
+    mock_home: Path,
+) -> None:
+    home = mock_home.resolve()
+    project = home / "project"
+    (project / ".git").mkdir(parents=True)
+    make_skill(home / ".claude" / "skills" / "deploy", "deploy", "Deploy.")
+    baseline = build_report(home, project, generated_at=BASELINE_AT, platform_text=PLATFORM)
+    payload = baseline.to_dict()
+    payload["meta"]["generated_at"] = "2026-11-19\nFORGED-DATE"
+    payload["meta"]["skill_lens_version"] = "0.3.0\x1b[31mFORGED-VERSION"
+    for row in payload["scan"]["skills"]:
+        row["agents"] = ["evil\n  forged-agent"]
+    saved = home / "saved.json"
+    saved.write_text(json.dumps(payload), encoding="utf-8")
+
+    result = raw_runner.invoke(
+        app,
+        [
+            "changes",
+            "--against",
+            str(saved),
+            "--sandbox",
+            str(home),
+            "--cwd",
+            str(project),
+        ],
+    )
+    assert result.exit_code == 0, result.stderr
+    assert b"\x1b" not in result.stdout_bytes
+    stdout = result.stdout_bytes.decode("utf-8")
+    assert "2026-11-19?FORGED-DATE" in stdout
+    assert "0.3.0?[31mFORGED-VERSION" in stdout
+    assert "evil?  forged-agent" in stdout
+    assert "\n  forged-agent" not in stdout
+
+
+def test_changes_cli_rejects_nonstandard_json_and_decoder_limits_cleanly(
+    mock_home: Path,
+) -> None:
+    home = mock_home.resolve()
+    cases = (
+        ("nan", '{"extra": NaN}', "not valid JSON"),
+        ("infinity", '{"extra": Infinity}', "not valid JSON"),
+        ("negative", '{"extra": -Infinity}', "not valid JSON"),
+        ("huge", '{"extra": ' + "9" * 5000 + "}", "not valid JSON"),
+        ("deep", "[" * 12000 + "0" + "]" * 12000, "nested too deeply"),
+    )
+    for label, body, expected in cases:
+        path = home / f"{label}.json"
+        path.write_text(body, encoding="utf-8")
+        result = runner.invoke(
+            app,
+            [
+                "changes",
+                "--against",
+                str(path),
+                "--sandbox",
+                str(home),
+                "--cwd",
+                str(home),
+                "--json",
+            ],
+        )
+        assert result.exit_code == 2, (label, result.stderr)
+        assert result.stdout == ""
+        assert "Traceback" not in result.stderr
+        assert expected in result.stderr
 
 
 def test_changes_engine_imports_no_rich_and_uses_no_typer() -> None:
