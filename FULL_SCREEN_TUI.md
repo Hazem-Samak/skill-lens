@@ -615,7 +615,19 @@ Detected: Codex, Claude, Antigravity, Pi, Grok, Qoder, Windsurf           0.2.0
   ones highlighted), the legend shows the visible and total skill counts, and
   the empty message names the active restrictions and `Esc` as the reset. Scope
   and health filters never rediscover, read disk or start new resolution work;
-  with an agent selected they only reuse or narrow the existing display.
+  with an agent selected they only reuse or narrow the existing display. Rows
+  newly revealed by a scope or Problems only change show `not loaded` (never
+  `pending` or `loading`) and stay deferred until deliberate user work such as
+  moving the selection, opening a row, changing the agent or text filter, or a
+  successful refresh. Late accepted or rejected results from superseded groups
+  wake only groups already eligible from the preceding agent/text/generation
+  action, so they cannot start deferred work.
+* The filter strip stacks independently of the stacked table/preview layout
+  whenever the full badges would leave fewer than 24 usable cells in the text
+  input, counting the input's two cells of horizontal padding. When stacked
+  badges still exceed the available row width, the agent badge compacts to its
+  id and, if needed, the badges wrap into a readable two-row grid (or a column
+  at very narrow widths) instead of clipping Scope or Health.
 * Filtering preserves the selection while its row stays visible; otherwise it
   selects the first visible row or clears selection, preview and row actions.
   A successful refresh keeps valid text, agent, scope and Problems only filters

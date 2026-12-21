@@ -152,6 +152,7 @@ class _Group:
     representative_key: str
     status: Literal["pending", "loading", "done", "unavailable"] = "pending"
     report: ResolutionReport | None = None
+    deferred: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -626,6 +627,31 @@ class HomeScreen(Screen[None]):
     HomeScreen.filters-stacked #scope-filter {
         margin-right: 1;
     }
+    HomeScreen.filters-badges-grid #filter-badges {
+        layout: grid;
+        grid-size: 2 2;
+        grid-columns: 1fr 1fr;
+        grid-rows: 1 1;
+        width: 1fr;
+        height: 2;
+    }
+    HomeScreen.filters-badges-grid #agent-filter,
+    HomeScreen.filters-badges-grid #scope-filter,
+    HomeScreen.filters-badges-grid #health-filter {
+        width: 1fr;
+        margin-right: 0;
+    }
+    HomeScreen.filters-badges-column #filter-badges {
+        layout: vertical;
+        width: 1fr;
+        height: 3;
+    }
+    HomeScreen.filters-badges-column #agent-filter,
+    HomeScreen.filters-badges-column #scope-filter,
+    HomeScreen.filters-badges-column #health-filter {
+        width: 1fr;
+        margin-right: 0;
+    }
     HomeScreen.narrow #home-body {
         layout: vertical;
     }
@@ -911,7 +937,9 @@ class HomeScreen(Screen[None]):
                     HelpRow(
                         "s",
                         "Cycle the scope filter: All scopes, User (Global), Project, System,"
-                        " Plugin, then back to All scopes. It filters captured rows only.",
+                        " Plugin, then back to All scopes. It filters captured rows only;"
+                        " newly revealed rows show not loaded until deliberate selection or"
+                        " an agent/text filter change.",
                     ),
                     HelpRow(
                         "p",
@@ -1440,7 +1468,11 @@ class HomeScreen(Screen[None]):
             problems_only=self._problems_only,
         )
         self._refresh_lookup_map()
-        self._ensure_groups()
+        # Scope and health filters are strictly in-memory views over captured
+        # rows: newly revealed groups wait until deliberate user work or a
+        # preceding agent/text/generation action makes them eligible.
+        auto_dispatch = reason in {"generation", "text", "agent"}
+        self._ensure_groups(auto_dispatch=auto_dispatch)
         previous = controller.selected_key
         visible_keys = {row.key for row in self._visible}
         if previous not in visible_keys:
@@ -1452,12 +1484,10 @@ class HomeScreen(Screen[None]):
         self._update_preview()
         self._update_empty_state()
         self._update_catalog_note()
-        # Scope and health filters are strictly in-memory views over captured
-        # rows: they never start new resolution work, even with an agent filter.
-        if reason not in {"scope", "problems"}:
+        if auto_dispatch:
             self._drive()
 
-    def _ensure_groups(self) -> None:
+    def _ensure_groups(self, *, auto_dispatch: bool = True) -> None:
         if self._agent_id is None:
             self._groups = {}
             return
@@ -1471,9 +1501,11 @@ class HomeScreen(Screen[None]):
         for lookup, representative in visible_groups.items():
             group = self._groups.get(lookup)
             if group is None:
-                self._groups[lookup] = _Group(lookup, representative)
+                self._groups[lookup] = _Group(lookup, representative, deferred=not auto_dispatch)
             else:
                 group.representative_key = representative
+                if auto_dispatch:
+                    group.deferred = False
         for lookup in tuple(self._groups):
             if lookup not in visible_groups:
                 group = self._groups[lookup]
@@ -1596,6 +1628,8 @@ class HomeScreen(Screen[None]):
             return resolution_text(group.report, row_key)
         if group.status == "unavailable":
             return "unavailable"
+        if group.status == "pending" and group.deferred:
+            return "not loaded"
         if group.status == "loading":
             return "pending"
         return "pending"
@@ -1717,6 +1751,25 @@ class HomeScreen(Screen[None]):
         noun = "skill" if total == 1 else "skills"
         return f"Showing {len(self._visible)} of {total} {noun}"
 
+    def _filter_badge_texts(self, *, compact_agent: bool) -> tuple[str, str, str]:
+        if self._agent_id is None:
+            if len(self._agent_options) <= 1:
+                agent_text = (
+                    "Agent: All" if compact_agent else f"Agent: {ALL_AGENTS} (no agents detected)"
+                )
+            else:
+                agent_text = "Agent: All" if compact_agent else f"Agent: {ALL_AGENTS}"
+        else:
+            label = self._agent_options[self._agent_index].label
+            agent_text = (
+                f"Agent: {self._agent_id}"
+                if compact_agent
+                else f"Agent: {label} ({self._agent_id})"
+            )
+        scope_text = f"Scope: {scope_filter_label(self._scope_filter)}"
+        health_text = f"Health: {PROBLEMS_ONLY if self._problems_only else ALL_HEALTH}"
+        return agent_text, scope_text, health_text
+
     def _update_filter_widgets(self) -> None:
         agent_widget = self.query_one("#agent-filter", Static)
         scope_widget = self.query_one("#scope-filter", Static)
@@ -1725,10 +1778,8 @@ class HomeScreen(Screen[None]):
         narrow = self.has_class("narrow")
         if self._agent_id is None:
             if len(self._agent_options) <= 1:
-                agent_text = "Agent: All" if narrow else f"Agent: {ALL_AGENTS} (no agents detected)"
                 hint = "No agents detected." if narrow else _NO_AGENT_MESSAGE
             else:
-                agent_text = "Agent: All" if narrow else f"Agent: {ALL_AGENTS}"
                 hint = (
                     "Parse: * valid, x invalid."
                     if narrow
@@ -1736,31 +1787,38 @@ class HomeScreen(Screen[None]):
                     "agent filter is active."
                 )
         else:
-            label = self._agent_options[self._agent_index].label
-            agent_text = (
-                f"Agent: {self._agent_id}" if narrow else f"Agent: {label} ({self._agent_id})"
-            )
             hint = (
                 "State: per-agent resolution."
                 if narrow
                 else "State: per-agent resolution for this filter.  Parse: * valid, x invalid."
             )
-        scope_text = f"Scope: {scope_filter_label(self._scope_filter)}"
-        health_text = (
-            f"Health: {PROBLEMS_ONLY}"
-            if self._problems_only
-            else f"Health: {'All' if narrow else ALL_HEALTH}"
-        )
         width = self._width or self.size.width
         # Stack the filter strip independently of the table layout whenever the
-        # badges would squeeze the text input below a useful minimum. This is
-        # what keeps the active query visible at intermediate terminal widths.
+        # badges would squeeze the text input below a useful minimum. The input
+        # itself has two cells of horizontal padding, so those count against the
+        # usable query width too.
+        full_texts = self._filter_badge_texts(compact_agent=False)
         horizontal_needed = (
-            4
-            + sum(_display_width(text) + 2 for text in (agent_text, scope_text, health_text))
-            + MIN_FILTER_INPUT_WIDTH
+            4 + sum(_display_width(text) + 2 for text in full_texts) + 2 + MIN_FILTER_INPUT_WIDTH
         )
-        self.set_class(narrow or width < horizontal_needed, "filters-stacked")
+        stacked = narrow or width < horizontal_needed
+        badges_grid = False
+        badges_column = False
+        texts = full_texts
+        if stacked:
+            available = max(1, width - 4)
+            if sum(_display_width(text) for text in texts) + 2 > available:
+                texts = self._filter_badge_texts(compact_agent=True)
+                if sum(_display_width(text) for text in texts) + 2 > available:
+                    widest_badge = max(_display_width(text) for text in texts)
+                    if widest_badge <= available // 2:
+                        badges_grid = True
+                    else:
+                        badges_column = True
+        self.set_class(stacked, "filters-stacked")
+        self.set_class(badges_grid, "filters-badges-grid")
+        self.set_class(badges_column, "filters-badges-column")
+        agent_text, scope_text, health_text = texts
         agent_widget.update(agent_text)
         agent_widget.set_class(self._agent_id is not None, "active-filter")
         scope_widget.update(scope_text)
@@ -1783,7 +1841,7 @@ class HomeScreen(Screen[None]):
             return
         for lookup in self._queue_order():
             group = self._groups.get(lookup)
-            if group is None or group.status != "pending":
+            if group is None or group.status != "pending" or group.deferred:
                 continue
             arguments = (group.representative_key, self._agent_id)
             cached = controller.get_cached_report("why", arguments)
@@ -1829,11 +1887,25 @@ class HomeScreen(Screen[None]):
             if lookup is None or lookup in seen:
                 continue
             group = self._groups.get(lookup)
-            if group is None or group.status != "pending":
+            if group is None or group.status != "pending" or group.deferred:
                 continue
             order.append(lookup)
             seen.add(lookup)
         return order
+
+    def _release_deferred_groups(self) -> None:
+        """Allow visible deferred groups to load after deliberate user work."""
+        changed: set[str] = set()
+        for row in self._visible:
+            lookup = self._lookup_by_key.get(row.key)
+            if lookup is None:
+                continue
+            group = self._groups.get(lookup)
+            if group is not None and group.deferred:
+                group.deferred = False
+                changed.add(lookup)
+        for lookup in changed:
+            self._render_group_cells(lookup)
 
     def _abandon_invalid_token(self) -> None:
         if self._inflight is None:
@@ -1913,6 +1985,7 @@ class HomeScreen(Screen[None]):
             return
         controller.set_selected_key(key)
         self._abandon_invalid_token()
+        self._release_deferred_groups()
         self._update_preview()
         self._drive()
 
@@ -2034,6 +2107,7 @@ class HomeScreen(Screen[None]):
         if cursor_index < 0 or cursor_index >= len(self._visible):
             return
         key = self._visible[cursor_index].key
+        self._release_deferred_groups()
         self._host.open_why(key, self._agent_id)
 
     def action_open_diff(self) -> None:
@@ -2046,6 +2120,7 @@ class HomeScreen(Screen[None]):
         cursor_index = table.cursor_row
         if cursor_index < 0 or cursor_index >= len(self._visible):
             return
+        self._release_deferred_groups()
         self._host.open_diff(self._visible[cursor_index].key)
 
     def action_open_agents(self) -> None:

@@ -940,7 +940,7 @@ def test_home_scope_and_problem_filters_start_no_new_resolution_or_discovery(
                 await pilot.press("s")  # Project: new visible group proj, no new work
                 await pilot.pause(0.1)
                 assert [row[0] for row in _row_texts(app)] == ["proj"]
-                assert _state_values(app) == ["pending"]
+                assert _state_values(app) == ["not loaded"]
                 assert len(calls) == calls_after_user
 
                 await pilot.press("p")
@@ -959,22 +959,159 @@ def test_home_scope_and_problem_filters_start_no_new_resolution_or_discovery(
                 assert _table(app).row_count == 0
                 assert len(calls) == calls_after_user
 
-                await pilot.press("s")  # All scopes: cached reports stay, proj stays pending
+                await pilot.press("s")  # All scopes: cached reports stay, proj is not loaded
                 await pilot.pause(0.1)
                 assert len(calls) == calls_after_user
                 assert _table(app).row_count == 3
-                assert _state_values(app).count("pending") == 1
+                assert _state_values(app).count("not loaded") == 1
                 assert len(_state_values(app) or []) == 3
+
+                # Deliberate user movement releases visible deferred groups and
+                # resumes the normal queue without any engine or disk work.
+                await pilot.press("down")
+                await _wait_until(
+                    pilot,
+                    lambda: len(calls) > calls_after_user,
+                    "deliberate navigation releases the deferred group",
+                )
+                await _wait_reports_idle(pilot, app)
+                await pilot.pause(0.05)
+                assert len(calls) == calls_after_user + 1
+                assert "not loaded" not in (_state_values(app) or [])
 
                 await pilot.press("escape")
                 await pilot.pause(0.05)
-                assert len(calls) == calls_after_user
+                assert len(calls) == calls_after_user + 1
                 assert _state_values(app) is None
                 assert _agent_widget(app) == "Agent: All agents"
                 assert _table(app).row_count == 5
 
             await pilot.press("q")
             assert app.return_code == int(ExitCode.OK)
+
+    asyncio.run(_run())
+
+
+def test_home_accepted_result_preserves_normal_queue_progress(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _all_scope_inventory(mock_home)
+    import skill_lens.core.snapshot as snapshot_module
+
+    real_snapshot_why = snapshot_module.snapshot_why
+    calls: list[tuple[str, str]] = []
+    first_started = threading.Event()
+    release_first = threading.Event()
+
+    def gated_why(snapshot: Any, key: str, agent: str) -> Any:
+        calls.append((key, agent))
+        if len(calls) == 1:
+            first_started.set()
+            release_first.wait(10.0)
+        return real_snapshot_why(snapshot, key, agent)
+
+    monkeypatch.setattr("skill_lens.tui.app.snapshot_why", gated_why)
+
+    async def _run() -> None:
+        app = SkillLensApp(home=mock_home, cwd=project)
+        try:
+            async with app.run_test(size=(100, 30)) as pilot:
+                await _wait_ready(pilot, app)
+                await pilot.press("s")
+                user_keys = {row.key for row in app.screen._visible}
+                await pilot.press("a")
+                await _wait_until(pilot, first_started.is_set, "first accepted queue call")
+                assert len(calls) == 1
+                release_first.set()
+                await _wait_until(pilot, lambda: len(calls) >= 2, "next eligible queue call")
+                await _wait_reports_idle(pilot, app)
+                await pilot.pause(0.05)
+                assert len(calls) == 2
+                assert {key for key, _ in calls} == user_keys
+                assert _state_values(app) == ["ACTIVE", "ACTIVE"]
+                await pilot.press("q")
+                assert app.return_code == int(ExitCode.OK)
+        finally:
+            release_first.set()
+
+    asyncio.run(_run())
+
+
+def test_home_late_accepted_or_rejected_result_after_scope_change_starts_no_work(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _all_scope_inventory(mock_home)
+    import skill_lens.core.snapshot as snapshot_module
+
+    real_snapshot_why = snapshot_module.snapshot_why
+    calls: list[tuple[str, str]] = []
+    first_started = threading.Event()
+    release_first = threading.Event()
+    first_finished = threading.Event()
+
+    def gated_why(snapshot: Any, key: str, agent: str) -> Any:
+        calls.append((key, agent))
+        if len(calls) == 1:
+            first_started.set()
+            release_first.wait(10.0)
+            try:
+                return real_snapshot_why(snapshot, key, agent)
+            finally:
+                first_finished.set()
+        return real_snapshot_why(snapshot, key, agent)
+
+    monkeypatch.setattr("skill_lens.tui.app.snapshot_why", gated_why)
+
+    async def _run() -> None:
+        app = SkillLensApp(home=mock_home, cwd=project)
+        try:
+            async with app.run_test(size=(100, 30)) as pilot:
+                await _wait_ready(pilot, app)
+                await pilot.press("s")  # User (Global)
+                await pilot.press("a")  # Claude starts alpha
+                await _wait_until(pilot, first_started.is_set, "alpha request start")
+                first_key = calls[0][0]
+                assert len(calls) == 1
+
+                await pilot.press("s")  # Project: proj is newly revealed and deferred
+                await pilot.pause(0.05)
+                assert [row[0] for row in _row_texts(app)] == ["proj"]
+                assert _state_values(app) == ["not loaded"]
+                assert len(calls) == 1
+
+                # A rejected completion from the superseded alpha worker wakes
+                # Home, but must not dispatch the deferred proj group.
+                release_first.set()
+                first_finished.wait(5.0)
+                await _wait_until(
+                    pilot, lambda: len(app.workers) == 0, "late alpha worker finished"
+                )
+                await pilot.pause(0.2)
+                assert len(calls) == 1
+                assert _table(app).row_count == 1
+                assert _state_values(app) == ["not loaded"]
+                assert "pending" not in (_state_values(app) or [])
+
+                # The same wake path with an accepted late result also stays
+                # idle and never labels the deferred row as loading.
+                current = app.controller.current
+                assert current is not None
+                late_report = real_snapshot_why(current, first_key, "claude")
+                app.screen.note_report_outcome(
+                    "why",
+                    99_999,
+                    current.generation,
+                    (first_key, "claude"),
+                    accepted=True,
+                    report=late_report,
+                )
+                await pilot.pause(0.1)
+                assert len(calls) == 1
+                assert _state_values(app) == ["not loaded"]
+                await pilot.press("q")
+                assert app.return_code == int(ExitCode.OK)
+        finally:
+            release_first.set()
 
     asyncio.run(_run())
 
@@ -1379,6 +1516,115 @@ def test_home_filter_input_keeps_query_visible_at_intermediate_width_and_resize(
             await pilot.pause()
             assert _scope_widget(app) == f"Scope: {ALL_SCOPES}"
             assert _health_widget(app) == f"Health: {ALL_HEALTH}"
+            await pilot.press("q")
+            assert app.return_code == int(ExitCode.OK)
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("size", [(80, 24), (60, 24)])
+def test_home_filter_badges_compact_or_wrap_without_clipping_long_agent(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch, size: tuple[int, int]
+) -> None:
+    make_skill(
+        mock_home / ".gemini" / "antigravity-cli" / "skills" / "name",
+        "name",
+        "Antigravity skill.",
+    )
+
+    def _input_rows(app: SkillLensApp) -> str:
+        widget = app.query_one("#filter-input", Input)
+        strips = app.screen._compositor.render_strips()
+        start = widget.region.y
+        return "\n".join(strip.text for strip in strips[start : start + widget.region.height])
+
+    async def _run() -> None:
+        app = SkillLensApp(home=mock_home, cwd=mock_home)
+        async with app.run_test(size=size) as pilot:
+            await _wait_ready(pilot, app)
+            await pilot.press("a")
+            await _wait_reports_idle(pilot, app)
+            await pilot.press("s")
+            await pilot.press("p")
+            await pilot.pause(0.05)
+            home = app.screen
+            assert isinstance(home, HomeScreen)
+            rendered = _rendered_text(app)
+            assert _agent_widget(app) in rendered
+            assert "Scope: User (Global)" in rendered
+            assert "Health: Problems only" in rendered
+            assert "Problems o " not in rendered.replace("Problems only", "")
+            assert app.query_one("#filter-input", Input).content_size.width >= (
+                MIN_FILTER_INPUT_WIDTH
+            )
+            assert home.has_class("filters-stacked") is True
+            if size[0] == 60:
+                assert home.has_class("filters-badges-grid") is True
+            else:
+                assert _agent_widget(app) == "Agent: antigravity"
+                assert home.has_class("filters-badges-grid") is False
+
+            await pilot.press("slash")
+            await pilot.press(*"name")
+            await pilot.pause(0.05)
+            assert "name" in _input_rows(app)
+            await pilot.press("escape")
+            await pilot.press("q")
+            assert app.return_code == int(ExitCode.OK)
+
+    asyncio.run(_run())
+
+
+def test_home_filter_input_minimum_counts_input_padding_and_resizes(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    build_scenario("claude_personal_beats_project", mock_home)
+
+    def _input_rows(app: SkillLensApp) -> str:
+        widget = app.query_one("#filter-input", Input)
+        strips = app.screen._compositor.render_strips()
+        start = widget.region.y
+        return "\n".join(strip.text for strip in strips[start : start + widget.region.height])
+
+    async def _run() -> None:
+        app = SkillLensApp(home=mock_home, cwd=mock_home / "project")
+        async with app.run_test(size=(103, 24)) as pilot:
+            await _wait_ready(pilot, app)
+            await pilot.press("a")
+            await _wait_reports_idle(pilot, app)
+            await pilot.press("s")
+            await pilot.press("p")
+            await pilot.press("slash")
+            await pilot.press(*"deploy")
+            await pilot.pause(0.05)
+            home = app.screen
+            assert isinstance(home, HomeScreen)
+            # At 103 columns the old calculation gave a horizontal input only
+            # 23 usable cells; with padding counted it stacks instead.
+            assert home.has_class("filters-stacked") is True
+            widget = app.query_one("#filter-input", Input)
+            assert widget.content_size.width >= MIN_FILTER_INPUT_WIDTH
+            assert "deploy" in _input_rows(app)
+            rendered = _rendered_text(app)
+            assert "Agent: Claude Code (claude)" in rendered
+            assert "Scope: User (Global)" in rendered
+            assert "Health: Problems only" in rendered
+
+            await pilot.resize_terminal(105, 24)
+            await pilot.pause(0.05)
+            assert home.has_class("filters-stacked") is False
+            assert widget.content_size.width >= MIN_FILTER_INPUT_WIDTH
+            assert "deploy" in _input_rows(app)
+            rendered = _rendered_text(app)
+            assert "Agent: Claude Code (claude)" in rendered
+            assert "Health: Problems only" in rendered
+
+            await pilot.resize_terminal(103, 24)
+            await pilot.pause(0.05)
+            assert home.has_class("filters-stacked") is True
+            assert widget.content_size.width >= MIN_FILTER_INPUT_WIDTH
+            assert "deploy" in _input_rows(app)
+            await pilot.press("escape")
             await pilot.press("q")
             assert app.return_code == int(ExitCode.OK)
 

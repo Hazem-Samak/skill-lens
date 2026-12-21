@@ -25,10 +25,15 @@ dated evidence below distinguishes those results from the historical records.
   unreadable and broken rows without treating a healthy shadowed copy as broken.
   All four filters (text, agent, scope and Problems only) intersect strictly in
   memory over the captured snapshot, without rediscovery, disk reads or new
-  resolution work. The filter strip shows active Agent, Scope and Health badges,
-  the legend shows visible and total counts, and an empty result names the
-  active restrictions and `Esc` as the reset. Filtering preserves a visible
-  selection or selects a visible row or clears the preview and actions;
+  resolution work; rows newly revealed by scope or health changes show
+  `not loaded` and wait for deliberate selection, opening or agent/text filter
+  work (late accepted or rejected results never start them). The filter strip shows
+  active Agent, Scope and Health badges, stacks above the table independent of
+  the table layout whenever the badges would leave fewer than 24 usable input
+  cells (counting input padding), and compacts or wraps badges rather than
+  clipping them. The legend shows visible and total counts, and an empty result
+  names the active restrictions and `Esc` as the reset. Filtering preserves a
+  visible selection or selects a visible row or clears the preview and actions;
   successful refreshes retain valid filters and fall back to All agents when an
   agent vanished, failed refreshes retain rows and filters, and Doctor jumps
   reveal hidden targets by clearing all filters. `Esc` leaves unfiltered raw
