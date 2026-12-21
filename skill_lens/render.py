@@ -28,6 +28,7 @@ from skill_lens.models.compare import CompareReport
 from skill_lens.models.diff import DiffCopy, DiffFile, DiffReport
 from skill_lens.models.doctor import DoctorReport
 from skill_lens.models.enums import Severity
+from skill_lens.models.matrix import MatrixReport
 from skill_lens.models.resolution import ResolutionReport
 from skill_lens.models.search import LookupState, SearchHit, SearchReport
 from skill_lens.presentation import (
@@ -503,6 +504,80 @@ def render_compare(report: CompareReport, console: Console | None = None) -> Non
 
     for note in report.notes:
         console.print(f"[yellow]Note:[/yellow] {escape(_safe(note))}", emoji=False)
+
+
+def render_matrix(report: MatrixReport, console: Console | None = None) -> None:
+    """Render one agent matrix with explicit unreachable markers.
+
+    Every skill name, path, agent id and state goes through ``Text`` and the
+    shared safe-text filter, so skill-derived text cannot inject markup or
+    terminal control sequences. Columns fold at narrow widths; an unreachable
+    cell is always the literal ``not reachable`` rather than a blank.
+    """
+    console = console or make_console()
+    header = Text()
+    header.append("Copies: ", style="bold")
+    header.append(str(len(report.rows)))
+    header.append("   Columns: ", style="bold")
+    header.append(_safe(", ".join(report.agents)) if report.agents else "none")
+    if report.only_diverged:
+        header.append("\nOnly rows where at least two reachable agents differ.")
+    console.print(
+        Panel(
+            header,
+            title=Text("Skill Lens: Agent Matrix"),
+            expand=False,
+            box=box.SQUARE,
+        )
+    )
+    console.print()
+
+    if not report.rows:
+        message = "No diverged skill copies." if report.only_diverged else "No skill copies found."
+        console.print(Text(message, style="dim"))
+    elif console.width < 7 * (len(report.agents) + 1):
+        for row in report.rows:
+            heading = Text()
+            heading.append(_safe(row.name), style="bold")
+            if row.variant_label:
+                heading.append(_safe(f" [Variant {row.variant_label}]"), style="dim")
+            console.print(heading)
+            console.print(Text(_safe(f"  {_short(row.canonical_path)}"), style="dim"))
+            for cell in row.cells:
+                line = Text(f"  {cell.agent}: ")
+                line.append(
+                    _safe(cell.state_text),
+                    style="dim" if not cell.reachable else "",
+                )
+                console.print(line)
+            console.print()
+    else:
+        table = Table(show_header=True, header_style="bold", box=box.SQUARE)
+        table.add_column("Skill", no_wrap=False, overflow="fold")
+        for agent_id in report.agents:
+            table.add_column(_safe(agent_id), no_wrap=False, overflow="fold", min_width=1)
+        for row in report.rows:
+            skill = Text()
+            skill.append(_safe(row.name))
+            if row.variant_label:
+                skill.append(_safe(f" [Variant {row.variant_label}]"), style="dim")
+            skill.append("\n")
+            skill.append(_safe(_short(row.canonical_path)), style="dim")
+            cells = [
+                Text(_safe(cell.state_text))
+                if cell.reachable
+                else Text(_safe(cell.state_text), style="dim")
+                for cell in row.cells
+            ]
+            table.add_row(skill, *cells)
+        console.print(table)
+
+    if report.unreadable:
+        console.print(Text("Unreadable roots:", style="yellow"))
+        for item in report.unreadable:
+            line = Text("  ! ", style="yellow")
+            line.append(_safe(f"{item['path']} ({item['detail']})"))
+            console.print(line)
 
 
 def _widest_line(cell: Text) -> int:

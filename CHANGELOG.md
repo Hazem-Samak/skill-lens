@@ -17,6 +17,16 @@ dated evidence below distinguishes those results from the historical records.
 
 ### Added
 
+- **Agent matrix (issue #14).** `skill-lens matrix [--agent <id>]...
+  [--only-diverged] [--json]` shows every scan copy in scan order against
+  detected agents in registry order, or unique explicit columns. Each cell
+  carries every distinct resolution state with its lookup name, `rule_id` and
+  evidence, marks unreachable cells as `not reachable`, and never borrows a
+  different copy's headline. `--only-diverged` needs at least two reachable
+  agents with unequal state sets. The matrix shares skill-document reads, caches
+  controls and resolutions, and folds into a readable block layout on narrow
+  terminals. Unknown agents exit `2` before any folder walk; there is no
+  `--fail-on`.
 - **Model namespaced coexistence for Oh My Pi (issue #42).** `omp` now uses the
   documented `namespace` coexistence policy: a unique highest-ranked eligible
   copy is `ACTIVE` with `winning_entry` and keeps the bare name, while lower

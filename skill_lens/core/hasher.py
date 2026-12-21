@@ -15,7 +15,7 @@ from __future__ import annotations
 import codecs
 import hashlib
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 from skill_lens.core.cancellation import check_cancelled
@@ -177,13 +177,17 @@ def hash_directory(
     *,
     cancelled: Callable[[], bool] | None = None,
     relative_paths: Sequence[Path] | None = None,
+    preloaded_files: Mapping[str, bytes] | None = None,
 ) -> str:
     """Fingerprint an entire skill directory.
 
     Combines sorted relative paths with each file's own content hash, so a
     rename, an added file or an edited file all change the fingerprint. A
     caller that already holds a fresh ordered listing may pass it as
-    ``relative_paths`` instead of walking the directory a second time.
+    ``relative_paths`` instead of walking the directory a second time. A
+    caller that already read a skill document may pass its bytes in
+    ``preloaded_files`` (keyed by path) so that document is not opened again;
+    support files are still streamed one at a time and never retained.
     """
     check_cancelled(cancelled)
     hasher = hashlib.sha256()
@@ -191,13 +195,18 @@ def hash_directory(
     for relative in paths:
         check_cancelled(cancelled)
         posix = relative.as_posix()
+        file_path = root / relative
+        preloaded = preloaded_files.get(str(file_path)) if preloaded_files is not None else None
         try:
-            file_hash = hash_file(root / relative, cancelled=cancelled)
+            if preloaded is not None:
+                file_hash = hash_bytes(preloaded)
+            else:
+                file_hash = hash_file(file_path, cancelled=cancelled)
         except IncompleteTreeError:
             raise
         except OSError as err:
-            reason = read_error_reason(err, root / relative)
-            raise IncompleteTreeError(path=root / relative, reason=reason) from err
+            reason = read_error_reason(err, file_path)
+            raise IncompleteTreeError(path=file_path, reason=reason) from err
         hasher.update(format_directory_entry(posix, file_hash))
     return HASH_PREFIX + hasher.hexdigest()
 
@@ -207,11 +216,21 @@ def hash_path(
     *,
     cancelled: Callable[[], bool] | None = None,
     relative_paths: Sequence[Path] | None = None,
+    preloaded_files: Mapping[str, bytes] | None = None,
 ) -> str:
     """Fingerprint a file or a directory, dispatching on the real type."""
     check_cancelled(cancelled)
     if path.is_dir():
-        return hash_directory(path, cancelled=cancelled, relative_paths=relative_paths)
+        return hash_directory(
+            path,
+            cancelled=cancelled,
+            relative_paths=relative_paths,
+            preloaded_files=preloaded_files,
+        )
+    if preloaded_files is not None:
+        preloaded = preloaded_files.get(str(path))
+        if preloaded is not None:
+            return hash_bytes(preloaded)
     return hash_file(path, cancelled=cancelled)
 
 

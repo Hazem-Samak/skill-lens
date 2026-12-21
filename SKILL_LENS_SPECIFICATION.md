@@ -400,6 +400,35 @@ given — a pairwise compare section.
   or overwritten. The destination is explicitly user-named and is not clamped
   by `--sandbox`, which governs reads only. No `--fail-on`.
 
+### 9. `skill-lens matrix [--sandbox <dir>] [--cwd <dir>] [--agent <id>]... [--only-diverged] [--json]`
+Shows one state table over one inventory: every scan copy in scan order
+(including plugin copies and duplicate names with their variant labels) against
+either the detected agents in registry order or the unique explicit `--agent`
+ids in registry order (including a known agent with no hits).
+
+- **Cells.** Each cell is computed from the actual resolution candidates for
+  that physical copy, following `search`'s alias handling for several lookup
+  names and unresolved links. A reachable cell lists every distinct state (for
+  example `ACTIVE, SHADOWED`); its JSON `states` array carries each lookup name,
+  state, `rule_id` and evidence proof. An unreachable cell is explicit in JSON
+  (`reachable: false`, `state: null`, `states: []`) and text (`not reachable`).
+  A copy's cell never substitutes another copy's or headline's state.
+- **Divergence.** `--only-diverged` keeps a row only when at least two reachable
+  selected agents have unequal sets of states. Unreachable agents, duplicate
+  aliases with the same states and state ordering never create divergence.
+- **Read sharing.** The matrix path shares one physical read of each canonical
+  skill document across standalone qualification, parsing, fingerprinting and
+  symlink aliases; support files are streamed and never all retained. Controls
+  and per-agent/per-name resolutions are cached for the pass.
+- **JSON and text.** `MatrixReport` is frozen and canonical JSON, with `home`,
+  `cwd`, `agents`, `only_diverged`, `rows` (name, scope, canonical path, parse
+  status, variant label, cells) and `unreadable`. Text output is safe and folds
+  into a per-skill block layout at narrow widths so wide agent columns stay
+  readable.
+- **Exit codes.** `0` when it ran, including empty results; `2` for a usage
+  error or unknown/empty agent id, decided before any folder walk. No
+  `--fail-on`.
+
 ---
 
 ## 7. Implementation Roadmap & Acceptance Gates

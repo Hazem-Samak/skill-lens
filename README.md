@@ -63,10 +63,11 @@ streams are interactive. Use `skill-lens --plain` for command help.
 | `skill-lens diff <skill>` | A unified diff between differing copies. |
 | `skill-lens agents` | Known agents and the evidence for their precedence rules. |
 | `skill-lens compare --agent A --agent B` | Skills two agents effectively share and where their winners or availability differ. |
+| `skill-lens matrix [--agent <id>]... [--only-diverged]` | Every skill copy against every detected agent's state, with proof for each reachable cell. |
 | `skill-lens doctor [--suggest]` | Broken links, metadata problems, budget warnings, and supported next steps. |
 | `skill-lens report` | A shareable inventory and diagnostics report, with an optional agent comparison. |
 
-All eight commands support `--json`. Doctor findings in JSON include a
+Every command supports `--json`. Doctor findings in JSON include a
 nullable `suggestion` field. Suggestions are advice you can act on yourself.
 
 ```sh

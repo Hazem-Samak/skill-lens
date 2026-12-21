@@ -35,6 +35,7 @@ from skill_lens.core.parser import (
     find_skill_document,
     frontmatter_has_description,
     parse_skill,
+    parse_skill_bytes,
     split_frontmatter,
 )
 from skill_lens.models.enums import EntryFormat, ParseStatus, RootBase, Scope
@@ -729,6 +730,129 @@ def _is_skill_dir(path: Path) -> bool:
     return find_skill_document(path) is not None
 
 
+class DiscoveryReadCache:
+    """Per-discovery cache for skill-document bytes only.
+
+    Support files are never retained: their fingerprints stream through the
+    hasher one file at a time. Caching just the document bytes lets parsing,
+    standalone qualification and fingerprinting share one physical read for
+    each canonical skill document, including symlink aliases.
+    """
+
+    def __init__(self) -> None:
+        self._documents: dict[str, bytes] = {}
+
+    @staticmethod
+    def _key(path: Path) -> str:
+        try:
+            return os.path.realpath(str(path))
+        except OSError:
+            return str(path)
+
+    def peek(self, path: Path) -> bytes | None:
+        return self._documents.get(self._key(path))
+
+    def store(self, path: Path, data: bytes) -> None:
+        self._documents[self._key(path)] = data
+
+    def discard(self, path: Path) -> None:
+        self._documents.pop(self._key(path), None)
+
+    def read_document(self, path: Path, *, cancelled: Callable[[], bool] | None = None) -> bytes:
+        cached = self.peek(path)
+        if cached is not None:
+            return cached
+        chunks: list[bytes] = []
+        with path.open("rb") as handle:
+            while True:
+                check_cancelled(cancelled)
+                chunk = handle.read(64 * 1024)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+        data = b"".join(chunks)
+        self.store(path, data)
+        return data
+
+
+def _qualified_prefix_text(
+    text: str, truncated: bool, path: Path, max_bytes: int, strict: bool
+) -> bool:
+    """Shared standalone qualification decision for live and cached prefixes."""
+    complete_text = _complete_lines_text(text) if truncated else text
+    frontmatter_text, _body = split_frontmatter(complete_text)
+    if frontmatter_text is not None:
+        return frontmatter_has_description(frontmatter_text)
+    stripped = text.lstrip("\ufeff")
+    stripped_lines = stripped.splitlines()
+    first_line = stripped_lines[0] if stripped_lines else ""
+    if (
+        truncated
+        and stripped.startswith(FRONTMATTER_DELIM)
+        and first_line.strip() == FRONTMATTER_DELIM
+    ):
+        if not strict:
+            return True
+        raise StandaloneQualificationTooLarge(path, max_bytes)
+    return False
+
+
+def _qualified_standalone_prefix_cached(
+    path: Path,
+    max_bytes: int,
+    *,
+    cache: DiscoveryReadCache,
+    cancelled: Callable[[], bool] | None = None,
+    strict: bool = True,
+) -> bool:
+    """Qualify one standalone file and keep its bytes for the build phase."""
+    cached = cache.peek(path)
+    if cached is not None:
+        try:
+            text = cached.decode("utf-8")
+        except UnicodeDecodeError:
+            return False
+        return _qualified_prefix_text(
+            text.replace("\r\n", "\n").replace("\r", "\n"), False, path, max_bytes, strict
+        )
+    try:
+        with path.open("rb") as handle:
+            data = bytearray()
+            remaining = max_bytes + 1
+            while remaining > 0:
+                check_cancelled(cancelled)
+                chunk = handle.read(min(64 * 1024, remaining))
+                if not chunk:
+                    break
+                data.extend(chunk)
+                remaining -= len(chunk)
+            raw = bytes(data)
+            truncated = len(raw) > max_bytes
+            prefix_bytes = raw[:max_bytes] if truncated else raw
+            try:
+                decoded = prefix_bytes.decode("utf-8")
+            except UnicodeDecodeError as err:
+                if not truncated or err.reason != "unexpected end of data":
+                    return False
+                decoded = prefix_bytes[: err.start].decode("utf-8")
+            text = decoded.replace("\r\n", "\n").replace("\r", "\n")
+            qualified = _qualified_prefix_text(text, truncated, path, max_bytes, strict)
+            if qualified and truncated:
+                chunks = [raw]
+                while True:
+                    check_cancelled(cancelled)
+                    chunk = handle.read(64 * 1024)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                cache.store(path, b"".join(chunks))
+            elif qualified:
+                cache.store(path, raw)
+            return qualified
+    except OSError:
+        return False
+
+
 def _read_qualification_prefix(
     path: Path,
     max_bytes: int,
@@ -821,24 +945,7 @@ def _qualified_standalone_prefix(
     if read is None:
         return False
     text, truncated = read
-    # A cutoff partway through a line can make the first part look like a
-    # closing YAML fence. Only complete lines can qualify the document.
-    complete_text = _complete_lines_text(text) if truncated else text
-    frontmatter_text, _body = split_frontmatter(complete_text)
-    if frontmatter_text is not None:
-        return frontmatter_has_description(frontmatter_text)
-    stripped = text.lstrip("\ufeff")
-    stripped_lines = stripped.splitlines()
-    first_line = stripped_lines[0] if stripped_lines else ""
-    if (
-        truncated
-        and stripped.startswith(FRONTMATTER_DELIM)
-        and first_line.strip() == FRONTMATTER_DELIM
-    ):
-        if not strict:
-            return True
-        raise StandaloneQualificationTooLarge(path, max_bytes)
-    return False
+    return _qualified_prefix_text(text, truncated, path, max_bytes, strict)
 
 
 def _is_declared_or_qualified_standalone_md(
@@ -847,6 +954,7 @@ def _is_declared_or_qualified_standalone_md(
     max_prefix_bytes: int | None = None,
     cancelled: Callable[[], bool] | None = None,
     strict_qualification: bool = True,
+    read_cache: DiscoveryReadCache | None = None,
 ) -> bool:
     """True when ``path`` is an explicit skill document or a qualified standalone .md.
 
@@ -868,12 +976,30 @@ def _is_declared_or_qualified_standalone_md(
     if max_prefix_bytes is not None:
         if not strict_qualification:
             return _qualified_standalone_prefix_capture(path, max_prefix_bytes, cancelled)
+        if read_cache is not None:
+            return _qualified_standalone_prefix_cached(
+                path,
+                max_prefix_bytes,
+                cache=read_cache,
+                cancelled=cancelled,
+                strict=strict_qualification,
+            )
         return _qualified_standalone_prefix(
             path,
             max_prefix_bytes,
             cancelled=cancelled,
             strict=strict_qualification,
         )
+    if read_cache is not None:
+        try:
+            data = read_cache.read_document(path, cancelled=cancelled)
+        except OSError:
+            return False
+        cached_parse = parse_skill_bytes(data, source_path=str(path))
+        qualified = bool(cached_parse.description and cached_parse.description.strip())
+        if not qualified:
+            read_cache.discard(path)
+        return qualified
     try:
         parse = parse_skill(path)
         return bool(parse and parse.description and parse.description.strip())
@@ -888,6 +1014,7 @@ def _is_standalone_md_allowed(
     max_prefix_bytes: int | None = None,
     cancelled: Callable[[], bool] | None = None,
     strict_qualification: bool = True,
+    read_cache: DiscoveryReadCache | None = None,
 ) -> bool:
     if fmt in (EntryFormat.STANDALONE_MD, EntryFormat.OPENCODE_V2):
         return True
@@ -897,6 +1024,7 @@ def _is_standalone_md_allowed(
             max_prefix_bytes=max_prefix_bytes,
             cancelled=cancelled,
             strict_qualification=strict_qualification,
+            read_cache=read_cache,
         )
     return False
 
@@ -908,6 +1036,7 @@ def _list_entries(
     root: AgentRoot | None = None,
     max_prefix_bytes: int | None = None,
     strict_qualification: bool = True,
+    read_cache: DiscoveryReadCache | None = None,
 ) -> list[tuple[Path, bool]]:
     """List skill entrypoints directly under ``base`` as ``(path, is_file)``.
 
@@ -958,6 +1087,7 @@ def _list_entries(
                             max_prefix_bytes=max_prefix_bytes,
                             cancelled=cancelled,
                             strict_qualification=strict_qualification,
+                            read_cache=read_cache,
                         )
                     )
                     if is_exact_or_qual:
@@ -975,6 +1105,7 @@ def _list_entries(
             max_prefix_bytes=max_prefix_bytes,
             cancelled=cancelled,
             strict_qualification=strict_qualification,
+            read_cache=read_cache,
         ):
             results.append((child, True))
     return results
@@ -1052,6 +1183,7 @@ def _list_recursive_entries(
     agent_id: str = "",
     max_prefix_bytes: int | None = None,
     strict_qualification: bool = True,
+    read_cache: DiscoveryReadCache | None = None,
 ) -> list[tuple[Path, bool]]:
     """Find skill directories under ``base``."""
     check_cancelled(cancelled)
@@ -1157,6 +1289,7 @@ def _list_recursive_entries(
                             max_prefix_bytes=max_prefix_bytes,
                             cancelled=cancelled,
                             strict_qualification=strict_qualification,
+                            read_cache=read_cache,
                         ):
                             found.append((child, True))
                     elif _pi_link_is_skill_directory(link_target):
@@ -1173,6 +1306,7 @@ def _list_recursive_entries(
                         max_prefix_bytes=max_prefix_bytes,
                         cancelled=cancelled,
                         strict_qualification=strict_qualification,
+                        read_cache=read_cache,
                     )
                 )
             ):
@@ -1264,6 +1398,7 @@ def _list_recursive_entries(
                     root=root,
                     max_prefix_bytes=max_prefix_bytes,
                     strict_qualification=strict_qualification,
+                    read_cache=read_cache,
                 )
             )
             dirnames[:] = []
@@ -1386,6 +1521,7 @@ def discover(
     ]
     | None = None,
     capture_limit: int | None = None,
+    read_cache: DiscoveryReadCache | None = None,
 ) -> DiscoveryIndex:
     """Scan every agent's roots and return a tagged :class:`DiscoveryIndex`.
 
@@ -1483,6 +1619,7 @@ def discover(
                             truncated_collector=index.unreadable_roots,
                             agent_id=agent.id,
                             max_prefix_bytes=qualification_bytes,
+                            read_cache=read_cache,
                         )
                         if recursive
                         else _list_entries(
@@ -1490,6 +1627,7 @@ def discover(
                             cancelled=cancelled,
                             root=root,
                             max_prefix_bytes=qualification_bytes,
+                            read_cache=read_cache,
                         )
                     )
                 else:
@@ -1518,6 +1656,7 @@ def discover(
                                 agent_id=agent.id,
                                 max_prefix_bytes=qualification_bytes,
                                 strict_qualification=strict_qualification,
+                                read_cache=read_cache,
                             )
                             truncated = bool(local_truncated)
                             if truncated:
@@ -1529,6 +1668,7 @@ def discover(
                                 root=root,
                                 max_prefix_bytes=qualification_bytes,
                                 strict_qualification=strict_qualification,
+                                read_cache=read_cache,
                             )
                         listing_cache[listing_key] = (listing, truncated)
                 for entrypoint, is_file in listing:
@@ -1597,6 +1737,7 @@ def discover(
                             canonical=canonical,
                             budget=capture_budget,
                             cancelled=cancelled,
+                            read_cache=read_cache,
                         )
                         if resolved is not None:
                             built_payloads[resolved] = _BuiltPayload(
@@ -1700,6 +1841,7 @@ def _build_entry(
     budget: _PayloadBudget | None = None,
     cancelled: Callable[[], bool] | None = None,
     prelisted_paths: Sequence[Path] | None = None,
+    read_cache: DiscoveryReadCache | None = None,
 ) -> DiscoveredEntry:
     check_cancelled(cancelled)
     canonical = canonical if canonical is not None else canonicalize(entrypoint)
@@ -1709,6 +1851,8 @@ def _build_entry(
     traversal_error: str | None = None
     document_bytes = 0
     fingerprint_bytes = 0
+    document_path: Path | None = None
+    document_data: bytes | None = None
 
     def record_document_size(count: int) -> None:
         nonlocal document_bytes
@@ -1717,7 +1861,20 @@ def _build_entry(
     if canonical.status is CanonicalStatus.OK:
         check_cancelled(cancelled)
         if budget is None:
-            parse = parse_skill(entrypoint)
+            if read_cache is not None:
+                document = find_skill_document(entrypoint)
+                if document is not None:
+                    try:
+                        document_data = read_cache.read_document(document, cancelled=cancelled)
+                    except OSError:
+                        parse = parse_skill(entrypoint)
+                    else:
+                        document_path = document
+                        parse = parse_skill_bytes(document_data, source_path=str(document))
+                else:
+                    parse = parse_skill(entrypoint)
+            else:
+                parse = parse_skill(entrypoint)
         else:
             try:
                 parse = parse_skill(
@@ -1736,13 +1893,30 @@ def _build_entry(
         check_cancelled(cancelled)
         try:
             if budget is None:
-                if prelisted_paths is None:
-                    content_hash = hash_path(entrypoint, cancelled=cancelled)
+                preloaded = (
+                    {str(document_path): document_data}
+                    if document_path is not None and document_data is not None
+                    else None
+                )
+                if preloaded is None:
+                    if prelisted_paths is None:
+                        content_hash = hash_path(entrypoint, cancelled=cancelled)
+                    else:
+                        content_hash = hash_path(
+                            entrypoint,
+                            cancelled=cancelled,
+                            relative_paths=prelisted_paths,
+                        )
+                elif prelisted_paths is None:
+                    content_hash = hash_path(
+                        entrypoint, cancelled=cancelled, preloaded_files=preloaded
+                    )
                 else:
                     content_hash = hash_path(
                         entrypoint,
                         cancelled=cancelled,
                         relative_paths=prelisted_paths,
+                        preloaded_files=preloaded,
                     )
             else:
                 content_hash, fingerprint_bytes = hash_path_bounded(

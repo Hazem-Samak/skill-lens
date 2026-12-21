@@ -361,6 +361,23 @@ def test_report_json_bytes_are_canonical(mock_home: Path, monkeypatch: pytest.Mo
     assert _tree(home) == before
 
 
+def test_matrix_json_bytes_are_canonical(mock_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = mock_home.resolve()
+    _build_farm(home)
+    before = _tree(home)
+    result, expected, payload = _invoke_capturing(
+        monkeypatch,
+        ["matrix", "--sandbox", str(home), "--cwd", str(home), "--json"],
+    )
+    assert payload["rows"]
+    assert any(row["name"] == "shortcodes" for row in payload["rows"])
+    assert result.stdout_bytes == expected
+    assert result.stderr_bytes == b""
+    assert b"\r" not in result.stdout_bytes
+    assert result.stdout_bytes.endswith(b"\n") and not result.stdout_bytes.endswith(b"\n\n")
+    assert _tree(home) == before
+
+
 # ---------------------------------------------------------------------------
 # Serializer pinning and stdout fallback
 # ---------------------------------------------------------------------------
@@ -574,7 +591,7 @@ def test_all_cli_error_console_prints_disable_emoji_markup_and_highlight() -> No
         and isinstance(node.func.value, ast.Name)
         and node.func.value.id == "error_console"
     ]
-    assert len(calls) == 16, f"expected 16 CLI error_console.print calls, visited {len(calls)}"
+    assert len(calls) == 17, f"expected 17 CLI error_console.print calls, visited {len(calls)}"
     failures: list[str] = []
     for call in calls:
         keywords = {kw.arg: kw.value for kw in call.keywords if kw.arg is not None}

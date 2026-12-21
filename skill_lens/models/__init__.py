@@ -33,6 +33,7 @@ from skill_lens.models.enums import (
     Visibility,
 )
 from skill_lens.models.installation import SkillInstallation
+from skill_lens.models.matrix import MatrixCell, MatrixReport, MatrixRow, MatrixState
 from skill_lens.models.parsing import (
     CanonicalResult,
     CanonicalStatus,
@@ -64,6 +65,10 @@ __all__ = [
     "LoadabilityStatus",
     "LookupState",
     "MatchField",
+    "MatrixCell",
+    "MatrixReport",
+    "MatrixRow",
+    "MatrixState",
     "ParseResult",
     "ParseStatus",
     "PermissionEffect",

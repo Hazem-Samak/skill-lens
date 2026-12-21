@@ -1,0 +1,22 @@
+┌───────── Skill Lens: Agent Matrix ──────────┐
+│ Copies: 6   Columns: claude, codex, omp, pi │
+└─────────────────────────────────────────────┘
+
+┌──────────────────────────────────┬───────────────┬───────────────┬───────────────┬───────────────┐
+│ Skill                            │ claude        │ codex         │ omp           │ pi            │
+├──────────────────────────────────┼───────────────┼───────────────┼───────────────┼───────────────┤
+│ deploy [Variant A]               │ SHADOWED      │ not reachable │ not reachable │ not reachable │
+│ ~/project/.claude/skills/deploy  │               │               │               │               │
+│ project-only [Variant A]         │ not reachable │ ACTIVE        │ ACTIVE        │ ACTIVE        │
+│ ~/project/.agents/skills/project │               │               │               │               │
+│ -only                            │               │               │               │               │
+│ claude-only [Variant A]          │ ACTIVE        │ not reachable │ not reachable │ not reachable │
+│ ~/.claude/skills/claude-only     │               │               │               │               │
+│ deploy [Variant B]               │ ACTIVE        │ not reachable │ not reachable │ not reachable │
+│ ~/.claude/skills/deploy          │               │               │               │               │
+│ shared [Variant A]               │ ACTIVE        │ ACTIVE        │ ACTIVE        │ ACTIVE        │
+│ ~/.agents/skills/shared          │               │               │               │               │
+│ plugskill [Variant A]            │ not reachable │ ACTIVE        │ not reachable │ not reachable │
+│ ~/.codex/.tmp/plugins/plug/skill │               │               │               │               │
+│ s/plugskill                      │               │               │               │               │
+└──────────────────────────────────┴───────────────┴───────────────┴───────────────┴───────────────┘

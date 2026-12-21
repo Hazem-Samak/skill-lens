@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from skill_lens.core import paths
-from skill_lens.core.discovery import DiscoveryIndex, discover
+from skill_lens.core.discovery import DiscoveryIndex, DiscoveryReadCache, discover
 from skill_lens.models.parsing import ERR_PERMISSION_DENIED
 from skill_lens.registry.loader import AgentDefinition
 
@@ -90,6 +90,7 @@ def live_discovery(
     capture_prepare: Callable[..., Any] | None = None,
     capture_validate: Callable[..., Any] | None = None,
     capture_limit: int | None = None,
+    read_cache: DiscoveryReadCache | None = None,
 ) -> DiscoveryIndex:
     """Run a full discovery pass against the live (or sandboxed) environment.
 
@@ -111,4 +112,5 @@ def live_discovery(
         capture_prepare=capture_prepare,
         capture_validate=capture_validate,
         capture_limit=capture_limit,
+        read_cache=read_cache,
     )
