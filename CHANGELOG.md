@@ -34,6 +34,8 @@ dated evidence below distinguishes those results from the historical records.
   Direct shared-library aliases are matched, copy-only checks require the
   installed global folder name (ignoring frontmatter and symlink target names),
   support hashing streams in bounded chunks without blocking on FIFOs, and
+  Windows junction metadata is checked before descent so hashing never follows
+  links outside a skill or cycles and reports uncertain metadata as unverified.
   40-digit Git tree IDs skip folder hashing. Snapshot capture forwards its
   cancellation predicate into installer hashing. Existing
   missing/unreadable/bad-JSON lockfile behavior is retained, while decoder

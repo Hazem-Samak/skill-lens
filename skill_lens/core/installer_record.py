@@ -17,7 +17,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from skill_lens.core import paths
+from skill_lens.core import oscompat, paths
 from skill_lens.core.cancellation import check_cancelled
 from skill_lens.core.discovery import DiscoveredEntry, DiscoveryIndex
 from skill_lens.core.snapshot_models import FrozenDiscoveryIndex
@@ -113,6 +113,33 @@ def _link_target_allowed(root: str, target: str) -> bool:
     return not any(part.lower() == ".git" for part in re.split(r"[\\/]", relative))
 
 
+def _entry_is_link(entry: Any, full_path: Path) -> bool:
+    """Classify a DirEntry as a symlink or Windows junction, including Python 3.11.
+
+    Reparse metadata that cannot be read is propagated, so callers report the
+    fingerprint as unverified instead of guessing whether to descend.
+    """
+    if entry.is_symlink():
+        return True
+    junction_method = getattr(entry, "is_junction", None)
+    if callable(junction_method) and junction_method():
+        return True
+    if getattr(entry, "st_reparse_tag", 0) == oscompat.IO_REPARSE_TAG_MOUNT_POINT:
+        return True
+    stat_method = getattr(entry, "stat", None)
+    if callable(stat_method):
+        entry_stat = stat_method(follow_symlinks=False)
+        if oscompat.is_link_stat(entry_stat):
+            return True
+        if getattr(entry_stat, "st_reparse_tag", 0) == oscompat.IO_REPARSE_TAG_MOUNT_POINT:
+            return True
+    if oscompat.is_junction(full_path):
+        return True
+    if os.name == "nt":
+        return oscompat.is_link_stat(os.lstat(full_path))
+    return False
+
+
 def _open_regular_file(path: Path, *, boundary_root: str | None, follow_final: bool) -> Any:
     raw = str(path)
     if follow_final:
@@ -175,20 +202,14 @@ def _collect_installer_files(
             is_dir_nofollow = entry.is_dir(follow_symlinks=False)
             if _excluded(name, is_dir_nofollow):
                 continue
-            try:
-                is_link = entry.is_symlink()
-            except OSError:
-                is_link = False
+            is_link = _entry_is_link(entry, full)
             if is_link:
-                try:
-                    target = os.path.realpath(str(full))
-                except OSError:
-                    continue
-                if not os.path.exists(target) or not _link_target_allowed(root, target):
+                target = os.path.realpath(str(full))
+                if not _link_target_allowed(root, target):
                     continue
                 try:
                     target_stat = os.stat(target)
-                except OSError:
+                except FileNotFoundError:
                     continue
                 is_dir = stat.S_ISDIR(target_stat.st_mode)
                 if not is_dir and not stat.S_ISREG(target_stat.st_mode):
@@ -362,8 +383,8 @@ def _git_tree_hash(
                 continue
             full = directory / name
             name_bytes = name.encode("utf-8")
-            if entry.is_symlink():
-                target = os.fsencode(os.readlink(full))
+            if _entry_is_link(entry, full):
+                target = os.fsencode(oscompat.strip_extended_prefix(os.readlink(full)))
                 blob = _git_object_hash("blob", target, algorithm)
                 entries.append((name_bytes, "120000", name_bytes + b"\0" + blob))
                 continue

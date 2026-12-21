@@ -30,7 +30,7 @@ from skill_lens.models.enums import Evidence, Severity
 from skill_lens.models.report import ReportModel
 from skill_lens.render import render_changes
 from tests.fixtures.builders import make_skill, relative_symlink, write_skill
-from tests.fixtures.oshelpers import deny_read, restore_read
+from tests.fixtures.oshelpers import deny_read, posix_text, remove_link, restore_read
 from tests.fixtures.plain_runner import PlainRunner
 
 runner = PlainRunner()
@@ -731,7 +731,7 @@ def test_changes_incomplete_current_root_suppresses_removed_coverage_and_fixed(
     saved.write_text(json.dumps(baseline.to_dict()), encoding="utf-8")
 
     shutil.rmtree(home / ".codex" / "skills" / "gone")
-    grok_alias.unlink()
+    remove_link(grok_alias)
     make_skill(home / ".codex" / "skills" / "bad-fixed", "bad-fixed", "Fixed.")
     make_skill(home / ".codex" / "skills" / "added", "added", "Added.")
     original_unreadable = discovery_module._unreadable
@@ -757,15 +757,18 @@ def test_changes_incomplete_current_root_suppresses_removed_coverage_and_fixed(
     assert not any("hidden-bad" in path for _code, path in fixed)
     assert any(code == "malformed_frontmatter" and "bad-fixed" in path for code, path in fixed)
     assert any(
-        item.canonical_path.endswith(".claude/skills/deploy") and "as removed" in item.reason
+        posix_text(item.canonical_path).endswith(".claude/skills/deploy")
+        and "as removed" in item.reason
         for item in report.unverified
     )
     assert any(
-        item.canonical_path.endswith(".claude/skills/hidden-bad") and "as removed" in item.reason
+        posix_text(item.canonical_path).endswith(".claude/skills/hidden-bad")
+        and "as removed" in item.reason
         for item in report.unverified
     )
     assert any(
-        item.canonical_path.endswith(".claude/skills/hidden-bad") and "as fixed" in item.reason
+        posix_text(item.canonical_path).endswith(".claude/skills/hidden-bad")
+        and "as fixed" in item.reason
         for item in report.unverified
     )
     assert any(
@@ -905,11 +908,13 @@ def test_changes_incomplete_saved_root_suppresses_added_and_new_findings(
     assert [item.name for item in report.added] == ["added", "new-bad"]
     assert [item.name for item in report.removed] == ["gone"]
     assert any(
-        item.canonical_path.endswith(".claude/skills/deploy") and "as added" in item.reason
+        posix_text(item.canonical_path).endswith(".claude/skills/deploy")
+        and "as added" in item.reason
         for item in report.unverified
     )
     assert any(
-        item.canonical_path.endswith(".claude/skills/hidden-bad") and "as added" in item.reason
+        posix_text(item.canonical_path).endswith(".claude/skills/hidden-bad")
+        and "as added" in item.reason
         for item in report.unverified
     )
     assert not any(item.path and "hidden-bad" in item.path for item in report.newly_broken)
@@ -918,7 +923,8 @@ def test_changes_incomplete_saved_root_suppresses_added_and_new_findings(
         for item in report.newly_broken
     )
     assert any(
-        item.canonical_path.endswith(".claude/skills/hidden-bad") and "as new" in item.reason
+        posix_text(item.canonical_path).endswith(".claude/skills/hidden-bad")
+        and "as new" in item.reason
         for item in report.unverified
     )
 

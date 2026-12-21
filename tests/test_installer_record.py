@@ -6,15 +6,18 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tracemalloc
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 import skill_lens.core.installer_record as installer_record_module
+import skill_lens.core.oscompat as oscompat
 from skill_lens.core.cancellation import CaptureCancelled
 from skill_lens.core.changes import build_changes_report
 from skill_lens.core.discovery import DiscoveryIndex
@@ -25,9 +28,16 @@ from skill_lens.core.installer_record import (
     sanitize_name,
 )
 from skill_lens.core.report import build_report
+from skill_lens.core.system import live_discovery
 from skill_lens.models.enums import Evidence, Severity
 from tests.fixtures.builders import make_skill, symlink, write_skill
-from tests.fixtures.oshelpers import deny_read, restore_read, running_as_root
+from tests.fixtures.oshelpers import (
+    deny_read,
+    make_folder_link,
+    remove_link,
+    restore_read,
+    running_as_root,
+)
 
 
 def _write_record(home: Path, payload: Any) -> Path:
@@ -386,7 +396,7 @@ def test_installer_record_matches_shared_direct_alias_and_inconclusive_alias(
     report = build_doctor_report(home, home)
     assert _record_findings(home, report) == []
 
-    shared_alias.unlink()
+    remove_link(shared_alias)
     symlink(home / "missing-source", shared_alias)
     report = build_doctor_report(home, home)
     (finding,) = _record_findings(home, report)
@@ -548,6 +558,234 @@ def test_installer_hashes_respect_cancellation_and_link_boundaries(
             root,
             cancelled=lambda: True,
         )
+
+
+class _SimulatedJunctionEntry:
+    """DirEntry lookalike carrying Windows junction metadata on any host."""
+
+    def __init__(self, real_entry: Any, metadata: str) -> None:
+        self._entry = real_entry
+        self._metadata = metadata
+        self.name = real_entry.name
+        self.path = real_entry.path
+        if metadata == "attr":
+            self.st_reparse_tag = oscompat.IO_REPARSE_TAG_MOUNT_POINT
+
+    def is_symlink(self) -> bool:
+        return False
+
+    def is_dir(self, *, follow_symlinks: bool = True) -> bool:
+        return True
+
+    def is_file(self, *, follow_symlinks: bool = True) -> bool:
+        return False
+
+    def stat(self, *, follow_symlinks: bool = True) -> Any:
+        if self._metadata == "stat":
+            return SimpleNamespace(
+                st_mode=stat.S_IFDIR | 0o777,
+                st_reparse_tag=oscompat.IO_REPARSE_TAG_MOUNT_POINT,
+            )
+        return self._entry.stat(follow_symlinks=follow_symlinks)
+
+
+class _ScandirSpy:
+    def __init__(self, inner: Any, link_name: str, metadata: str) -> None:
+        self._inner = inner
+        self._link_name = link_name
+        self._metadata = metadata
+        self._iterator: Any = None
+
+    def __enter__(self) -> _ScandirSpy:
+        self._iterator = self._inner.__enter__()
+        return self
+
+    def __exit__(self, *args: Any) -> Any:
+        return self._inner.__exit__(*args)
+
+    def __iter__(self) -> _ScandirSpy:
+        return self
+
+    def __next__(self) -> Any:
+        entry = next(self._iterator)
+        if entry.name == self._link_name:
+            return _SimulatedJunctionEntry(entry, self._metadata)
+        return entry
+
+
+@pytest.mark.parametrize("metadata", ["attr", "stat"])
+def test_installer_hashes_do_not_descend_simulated_junction_to_sibling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, metadata: str
+) -> None:
+    root = tmp_path / "skill"
+    make_skill(root, "skill", "Skill.")
+    sibling = tmp_path / "sibling"
+    sibling.mkdir()
+    (sibling / "secret.txt").write_text("outside\n", encoding="utf-8")
+    make_folder_link(sibling, root / "outside-junction")
+    expected_folder = installer_skill_folder_hash(root)
+    expected_tree = git_tree_hash(root, "sha1")
+
+    real_scandir = os.scandir
+    scanned: list[str] = []
+
+    def spying_scandir(path: Any) -> _ScandirSpy:
+        scanned.append(os.path.normcase(os.path.realpath(str(path))))
+        return _ScandirSpy(real_scandir(path), "outside-junction", metadata)
+
+    monkeypatch.setattr(installer_record_module.os, "scandir", spying_scandir)
+    assert installer_skill_folder_hash(root) == expected_folder
+    assert git_tree_hash(root, "sha1") == expected_tree
+    expected_root = os.path.normcase(os.path.realpath(str(root)))
+    assert len(scanned) == 2
+    assert set(scanned) == {expected_root}
+
+
+@pytest.mark.parametrize("metadata", ["attr", "stat"])
+def test_installer_hashes_do_not_revisit_simulated_junction_cycle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, metadata: str
+) -> None:
+    root = tmp_path / "skill"
+    make_skill(root, "skill", "Skill.")
+    baseline_folder = installer_skill_folder_hash(root)
+    make_folder_link(root, root / "loop")
+    expected_folder = installer_skill_folder_hash(root)
+    expected_tree = git_tree_hash(root, "sha1")
+    assert expected_folder == baseline_folder
+
+    real_scandir = os.scandir
+    scanned: list[str] = []
+
+    def spying_scandir(path: Any) -> _ScandirSpy:
+        scanned.append(os.path.normcase(os.path.realpath(str(path))))
+        return _ScandirSpy(real_scandir(path), "loop", metadata)
+
+    monkeypatch.setattr(installer_record_module.os, "scandir", spying_scandir)
+    assert installer_skill_folder_hash(root) == expected_folder
+    assert git_tree_hash(root, "sha1") == expected_tree
+    expected_root = os.path.normcase(os.path.realpath(str(root)))
+    assert len(scanned) == 2
+    assert set(scanned) == {expected_root}
+
+
+def test_installer_hashes_fail_inconclusive_on_unreadable_entry_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "skill"
+    make_skill(root, "skill", "Skill.")
+    real_scandir = os.scandir
+
+    class UnreadableEntry:
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+            self.name = inner.name
+            self.path = inner.path
+
+        def is_symlink(self) -> bool:
+            return False
+
+        def is_dir(self, *, follow_symlinks: bool = True) -> bool:
+            return self._inner.is_dir(follow_symlinks=follow_symlinks)
+
+        def is_file(self, *, follow_symlinks: bool = True) -> bool:
+            return self._inner.is_file(follow_symlinks=follow_symlinks)
+
+        def stat(self, *, follow_symlinks: bool = True) -> Any:
+            raise PermissionError("metadata denied")
+
+    class UnreadableScandir:
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+            self._iterator: Any = None
+
+        def __enter__(self) -> UnreadableScandir:
+            self._iterator = self._inner.__enter__()
+            return self
+
+        def __exit__(self, *args: Any) -> Any:
+            return self._inner.__exit__(*args)
+
+        def __iter__(self) -> UnreadableScandir:
+            return self
+
+        def __next__(self) -> UnreadableEntry:
+            return UnreadableEntry(next(self._iterator))
+
+    def unreadable_scandir(path: Any) -> UnreadableScandir:
+        return UnreadableScandir(real_scandir(path))
+
+    monkeypatch.setattr(installer_record_module.os, "scandir", unreadable_scandir)
+    with pytest.raises(PermissionError):
+        installer_skill_folder_hash(root)
+    with pytest.raises(PermissionError):
+        git_tree_hash(root, "sha1")
+
+
+def test_installer_record_unreadable_entry_metadata_is_unverified(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = mock_home.resolve()
+    skill = home / ".agents" / "skills" / "deployed"
+    make_skill(skill, "deployed", "Deployed.")
+    folder_hash = installer_skill_folder_hash(skill)
+    tree_hash = git_tree_hash(skill, "sha1")
+    index = live_discovery(home)
+    real_scandir = os.scandir
+
+    class UnreadableEntry:
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+            self.name = inner.name
+            self.path = inner.path
+
+        def is_symlink(self) -> bool:
+            return False
+
+        def is_dir(self, *, follow_symlinks: bool = True) -> bool:
+            return self._inner.is_dir(follow_symlinks=follow_symlinks)
+
+        def is_file(self, *, follow_symlinks: bool = True) -> bool:
+            return self._inner.is_file(follow_symlinks=follow_symlinks)
+
+        def stat(self, *, follow_symlinks: bool = True) -> Any:
+            raise PermissionError("metadata denied")
+
+    class UnreadableScandir:
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+            self._iterator: Any = None
+
+        def __enter__(self) -> UnreadableScandir:
+            self._iterator = self._inner.__enter__()
+            return self
+
+        def __exit__(self, *args: Any) -> Any:
+            return self._inner.__exit__(*args)
+
+        def __iter__(self) -> UnreadableScandir:
+            return self
+
+        def __next__(self) -> UnreadableEntry:
+            return UnreadableEntry(next(self._iterator))
+
+    def unreadable_scandir(path: Any) -> UnreadableScandir:
+        return UnreadableScandir(real_scandir(path))
+
+    monkeypatch.setattr(installer_record_module.os, "scandir", unreadable_scandir)
+    for recorded_hash, source_type in ((folder_hash, "local"), (tree_hash, "github")):
+        _write_record(
+            home,
+            {
+                "version": 3,
+                "skills": {
+                    "deployed": _entry(recorded_hash, source_type=source_type),
+                },
+            },
+        )
+        findings = installer_record_module.installer_record_findings(index, home)
+        assert len(findings) == 1
+        assert findings[0].code == "installer_skill_unverified"
+        assert findings[0].detail == "inconclusive_read"
 
 
 def test_installer_hashes_reject_fifos_without_blocking(tmp_path: Path) -> None:

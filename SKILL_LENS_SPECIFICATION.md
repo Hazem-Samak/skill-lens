@@ -370,9 +370,12 @@ Performs hygiene and ecosystem health diagnostics:
   frontmatter names or symlink target names), staying unverified when no
   global placement can be matched or the match is ambiguous. The folder and
   Git-tree hashing paths stream support files in bounded chunks, skip or reject
-  non-regular targets such as FIFOs, guard reads with no-follow and non-blocking
-  flags, check cancellation and link boundaries (including snapshot capture),
-  and never compute a folder hash for a 40-digit Git tree ID.
+  non-regular targets such as FIFOs, detect Windows junctions from reparse
+  metadata before descending (including Python 3.11), never enumerate outside
+  the skill or revisit a cycle, report uncertain metadata as unverified, guard
+  reads with no-follow and non-blocking flags, check cancellation and link
+  boundaries (including snapshot capture), and never compute a folder hash for
+  a 40-digit Git tree ID.
   `source` URLs and `skillPath` values are never opened, inferred or printed.
   Existing `installer_lockfile` missing, unreadable and bad-JSON behavior is
   unchanged, decoder recursion or integer limits are reported as invalid JSON,
