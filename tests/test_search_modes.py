@@ -167,7 +167,8 @@ def test_fuzzy_text_marks_approximate_hit_and_excerpt_shows_earliest_word(
     make_skill(
         home / ".claude" / "skills" / "multi",
         "multi",
-        "beta comes early, then some filler, then alpha appears later.",
+        "beta comes early, then some filler that makes this description long"
+        " enough to exceed the excerpt width, then alpha appears later.",
     )
     multi = _json(home, "alpha beta")["results"]
     multi_hit = next(hit for hit in multi if hit["name"] == "multi")
