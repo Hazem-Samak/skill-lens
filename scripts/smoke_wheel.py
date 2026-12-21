@@ -18,7 +18,8 @@ Verifies:
    - Both lanes execute full pinned-output parity and installed TUI lifecycle/read-only suites
      outside the repository checkout without copying skill_lens source packages.
    - Installed selections also cover launch routing and the U8 browsing flow, captured-data
-     stability, six-view CLI JSON parity and both terminal sizes.
+     stability, six-view CLI JSON parity, both terminal sizes, and the matrix/changes
+     golden JSON and text snapshots.
    - Exact installed package origins, versions, commands, test/skip counts, and endpoint overlap
      are recorded in machine-readable receipts.
 """
@@ -67,6 +68,10 @@ INSTALLED_TUI_TEST_SUITES: tuple[str, ...] = (
     "tests/test_phase3_gate.py",
     "tests/test_phase4_gate.py",
     "tests/test_report.py",
+    "tests/test_matrix.py::test_matrix_golden_groups_copies_and_cli_json",
+    "tests/test_matrix.py::test_matrix_text_snapshot_pins_wide_table",
+    "tests/test_changes.py::test_changes_golden_all_groups_and_frozen_round_trip",
+    "tests/test_changes.py::test_changes_text_snapshot_separates_informational_findings_from_damage",
     "tests/test_tui_app.py",
     "tests/test_tui_session.py",
     "tests/test_tui_read_only.py",

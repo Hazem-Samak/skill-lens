@@ -29,7 +29,7 @@ Covers:
 9. U9 manifest and selection guards (independent of the production tuples):
    - The 13-module archive manifest equals a hand-maintained expectation and the
      shipped ``skill_lens/tui`` sources
-   - The 16 installed test selections equal a hand-maintained expectation
+   - The 20 installed test selections equal a hand-maintained expectation
    - Every selected node ID exists, and the selected size case covers 100x30
      and 60x24
    - The full selection reaches the lane's own pytest argv with no silencing filter
@@ -100,6 +100,10 @@ EXPECTED_INSTALLED_TEST_SUITES: tuple[str, ...] = (
     "tests/test_phase3_gate.py",
     "tests/test_phase4_gate.py",
     "tests/test_report.py",
+    "tests/test_matrix.py::test_matrix_golden_groups_copies_and_cli_json",
+    "tests/test_matrix.py::test_matrix_text_snapshot_pins_wide_table",
+    "tests/test_changes.py::test_changes_golden_all_groups_and_frozen_round_trip",
+    "tests/test_changes.py::test_changes_text_snapshot_separates_informational_findings_from_damage",
     "tests/test_tui_app.py",
     "tests/test_tui_session.py",
     "tests/test_tui_read_only.py",
@@ -395,7 +399,7 @@ def test_manifest_covers_every_shipped_tui_source_module() -> None:
 
 def test_installed_tui_test_selection_matches_the_hand_maintained_list() -> None:
     """The installed lane keeps every selection, including the issue-#6 report suite
-    at index 4: 16 selections."""
+    at index 4: 20 selections."""
     assert smoke_wheel.INSTALLED_TUI_TEST_SUITES == EXPECTED_INSTALLED_TEST_SUITES, (
         "scripts/smoke_wheel.INSTALLED_TUI_TEST_SUITES drifted from the independent "
         f"U9 expectation: {smoke_wheel.INSTALLED_TUI_TEST_SUITES!r}"
@@ -403,7 +407,7 @@ def test_installed_tui_test_selection_matches_the_hand_maintained_list() -> None
 
 
 def test_every_installed_selection_resolves_to_a_real_test_node() -> None:
-    """All 16 selections must name an existing file and (where given) test function."""
+    """All 20 selections must name an existing file and (where given) test function."""
     assert _selected_node_missing(EXPECTED_INSTALLED_TEST_SUITES) == []
 
 
@@ -578,14 +582,21 @@ def test_installed_extra_output_parity(mock_home: Path, monkeypatch: pytest.Monk
     """Focused in-process output parity check: verifying core command renders
     and goldens remain unchanged with Textual installed.
 
-    Full comprehensive parity across all 20 snapshots and 16 goldens is executed
+    Full comprehensive parity across all 22 snapshots and 18 goldens is executed
     by the installed wheel packaging lanes in CI and smoke_wheel.py.
     """
     assert importlib.util.find_spec("textual") is not None, (
         "This parity gate requires Textual to be installed in the environment"
     )
 
-    from tests import test_fixtures, test_phase3_gate, test_phase4_gate, test_render_snapshots
+    from tests import (
+        test_changes,
+        test_fixtures,
+        test_matrix,
+        test_phase3_gate,
+        test_phase4_gate,
+        test_render_snapshots,
+    )
 
     def _make_home(label: str) -> Path:
         h = (mock_home / label).resolve()
@@ -613,6 +624,12 @@ def test_installed_extra_output_parity(mock_home: Path, monkeypatch: pytest.Monk
         test_render_snapshots.test_search_no_results_snapshot(
             _make_home("snap_search_no_results"), update_snapshots=False
         )
+        test_matrix.test_matrix_text_snapshot_pins_wide_table(
+            _make_home("snap_matrix"), update_snapshots=False
+        )
+        test_changes.test_changes_text_snapshot_separates_informational_findings_from_damage(
+            _make_home("snap_changes"), update_snapshots=False
+        )
 
         test_fixtures.test_golden_installations_match_the_scan(
             "variant_hash_detection", _make_home("golden_scan_1")
@@ -627,12 +644,23 @@ def test_installed_extra_output_parity(mock_home: Path, monkeypatch: pytest.Monk
         test_phase4_gate.test_compare_golden_on_the_acceptance_farm(
             _make_home("golden_compare"), update_goldens=False
         )
+        test_matrix.test_matrix_golden_groups_copies_and_cli_json(
+            _make_home("golden_matrix"), update_goldens=False
+        )
+        test_changes.test_changes_golden_all_groups_and_frozen_round_trip(
+            _make_home("golden_changes"), update_goldens=False
+        )
 
         snapshots = list(SNAPSHOT_DIR.glob("*.txt"))
-        assert len(snapshots) == 20, f"Expected 20 snapshots; found {len(snapshots)}"
+        assert len(snapshots) == 22, f"Expected 22 snapshots; found {len(snapshots)}"
 
-        goldens = list(GOLDEN_DIR.glob("*.json")) + list((GOLDEN_DIR / "phase4").glob("*.json"))
-        assert len(goldens) == 16, f"Expected 16 golden JSON files; found {len(goldens)}"
+        goldens = (
+            list(GOLDEN_DIR.glob("*.json"))
+            + list((GOLDEN_DIR / "phase4").glob("*.json"))
+            + list((GOLDEN_DIR / "matrix").glob("*.json"))
+            + list((GOLDEN_DIR / "changes").glob("*.json"))
+        )
+        assert len(goldens) == 18, f"Expected 18 golden JSON files; found {len(goldens)}"
     finally:
         paths.set_sandbox(None)
 
