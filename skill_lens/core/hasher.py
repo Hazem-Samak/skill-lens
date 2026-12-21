@@ -17,6 +17,7 @@ import hashlib
 import os
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import Protocol
 
 from skill_lens.core.cancellation import check_cancelled
 from skill_lens.core.oscompat import (
@@ -29,6 +30,14 @@ HASH_PREFIX = "sha256:"
 _CHUNK_SIZE = 64 * 1024
 _IGNORED_DIRS = frozenset({".git"})
 _IGNORED_FILES = frozenset({".DS_Store"})
+
+
+class DocumentReadCache(Protocol):
+    """Minimal document cache used while hashing directory skills."""
+
+    def read_document(
+        self, path: Path, *, cancelled: Callable[[], bool] | None = None
+    ) -> bytes: ...
 
 
 class IncompleteTreeError(OSError):
@@ -178,6 +187,7 @@ def hash_directory(
     cancelled: Callable[[], bool] | None = None,
     relative_paths: Sequence[Path] | None = None,
     preloaded_files: Mapping[str, bytes] | None = None,
+    document_cache: DocumentReadCache | None = None,
 ) -> str:
     """Fingerprint an entire skill directory.
 
@@ -186,8 +196,10 @@ def hash_directory(
     caller that already holds a fresh ordered listing may pass it as
     ``relative_paths`` instead of walking the directory a second time. A
     caller that already read a skill document may pass its bytes in
-    ``preloaded_files`` (keyed by path) so that document is not opened again;
-    support files are still streamed one at a time and never retained.
+    ``preloaded_files`` (keyed by path) so that document is not opened again.
+    Skill documents encountered by a parent directory walk are shared through
+    ``document_cache`` by real path; every other support file is streamed one
+    at a time and never retained.
     """
     check_cancelled(cancelled)
     hasher = hashlib.sha256()
@@ -200,6 +212,9 @@ def hash_directory(
         try:
             if preloaded is not None:
                 file_hash = hash_bytes(preloaded)
+            elif document_cache is not None and relative.name.lower() == "skill.md":
+                data = document_cache.read_document(file_path, cancelled=cancelled)
+                file_hash = hash_bytes(data)
             else:
                 file_hash = hash_file(file_path, cancelled=cancelled)
         except IncompleteTreeError:
@@ -217,6 +232,7 @@ def hash_path(
     cancelled: Callable[[], bool] | None = None,
     relative_paths: Sequence[Path] | None = None,
     preloaded_files: Mapping[str, bytes] | None = None,
+    document_cache: DocumentReadCache | None = None,
 ) -> str:
     """Fingerprint a file or a directory, dispatching on the real type."""
     check_cancelled(cancelled)
@@ -226,6 +242,7 @@ def hash_path(
             cancelled=cancelled,
             relative_paths=relative_paths,
             preloaded_files=preloaded_files,
+            document_cache=document_cache,
         )
     if preloaded_files is not None:
         preloaded = preloaded_files.get(str(path))

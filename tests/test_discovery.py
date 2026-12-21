@@ -265,10 +265,15 @@ def test_discover_cancelled_during_hashing(mock_home: Path) -> None:
         parsed_skills.append(p.name)
         return orig_parse_skill(p)
 
-    def tracking_hash_path(p: Path, *, cancelled: object = None) -> str:
+    def tracking_hash_path(p: Path, *args: Any, cancelled: object = None, **kwargs: Any) -> str:
         assert cancelled is not None, "hash_path must receive forwarded cancelled predicate"
         hash_calls.append(p.name)
-        return orig_hash_path(p, cancelled=cancelled)  # type: ignore[arg-type]
+        return orig_hash_path(
+            p,
+            *args,
+            cancelled=cancelled,
+            **kwargs,  # type: ignore[arg-type]
+        )
 
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(discovery_module, "parse_skill", tracking_parse_skill)

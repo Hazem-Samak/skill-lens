@@ -9,7 +9,7 @@ import pytest
 
 import skill_lens.core.discovery as discovery_module
 from skill_lens.core.cancellation import CaptureCancelled
-from skill_lens.core.discovery import discover
+from skill_lens.core.discovery import DiscoveryReadCache, discover
 from skill_lens.core.hasher import IncompleteTreeError, hash_path
 from skill_lens.models.enums import EntryFormat, Evidence, Scope
 from skill_lens.models.parsing import (
@@ -254,7 +254,7 @@ def test_incomplete_tree_status_is_reused_for_aliases(
         parse_calls.append(path)
         return orig_parse(path, *args, **kwargs)
 
-    def failing_hash(path: Path, *, cancelled: Any = None) -> str:
+    def failing_hash(path: Path, *args: Any, **kwargs: Any) -> str:
         hash_calls.append(path)
         raise IncompleteTreeError(path, "denied")
 
@@ -271,6 +271,48 @@ def test_incomplete_tree_status_is_reused_for_aliases(
     assert entry.traversal_error == "denied"
     assert len(entry.hits) == 2
     assert len(entry.entrypoint_paths) == 2
+
+
+def test_parent_hash_shares_skill_documents_but_never_retains_support_bytes(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "parent"
+    make_skill(root, "parent", "Parent.")
+    embedded = root / "embedded"
+    make_skill(embedded, "embedded", "Embedded.")
+    support = root / "support.txt"
+    support.write_text("large-ish support bytes that must not be cached\n", encoding="utf-8")
+    cache = DiscoveryReadCache()
+
+    hash_path(root, document_cache=cache)
+
+    assert cache.peek(root / "SKILL.md") is not None
+    assert cache.peek(embedded / "SKILL.md") is not None
+    assert cache.peek(support) is None
+
+
+def test_ordinary_discovery_reuses_inventory_listing_for_hash_and_runnable_files(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = mock_home
+    skill = home / ".agents" / "skills" / "listed"
+    make_skill(skill, "listed", "Listed.")
+    (skill / "scripts").mkdir()
+    (skill / "scripts" / "run.sh").write_text("echo hi\n", encoding="utf-8")
+    registry = {"a1": _agent("a1", _root("r1", ".agents/skills"))}
+    calls: list[Path] = []
+    orig_iter = discovery_module.iter_files
+
+    def tracking_iter(path: Path, *args: Any, **kwargs: Any) -> list[Path]:
+        calls.append(path)
+        return orig_iter(path, *args, **kwargs)
+
+    monkeypatch.setattr(discovery_module, "iter_files", tracking_iter)
+    index = discover(home, home, registry)
+    assert calls == [skill]
+    (entry,) = index.entries
+    assert entry.content_hash is not None
+    assert entry.runnable_files == ("scripts/run.sh",)
 
 
 # --- Shared roots, policies and diagnostics -------------------------------

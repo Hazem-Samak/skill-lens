@@ -18,7 +18,7 @@ from skill_lens.core.resolver import resolve_skill
 from skill_lens.core.scanner import build_scan_report
 from skill_lens.models.enums import Evidence, HeadlineState, Scope
 from skill_lens.models.matrix import MatrixCell, MatrixReport, MatrixRow, MatrixState
-from skill_lens.registry.loader import load_registry
+from skill_lens.registry.loader import AgentDefinition, AgentRoot, load_registry
 from skill_lens.render import render_matrix
 from tests.fixtures.builders import (
     make_skill,
@@ -418,6 +418,71 @@ def test_matrix_reads_each_skill_document_once_across_shapes_and_aliases(
         assert opens[os.path.realpath(str(document))] == 1, document
     # Support files are streamed once too, but never retained in the cache.
     assert opens[os.path.realpath(str(shared / "support.txt"))] == 1
+
+
+def test_matrix_shares_embedded_document_reads_in_either_discovery_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def make_agent(agent_id: str, path: str) -> AgentDefinition:
+        root = AgentRoot(
+            id=f"{agent_id}_root",
+            kind="global",
+            path=path,
+            scope=Scope.USER,
+            rank=50,
+            rule_id=f"{agent_id}_rule",
+            evidence=Evidence.DOCUMENTED,
+        )
+        return AgentDefinition(
+            id=agent_id,
+            name=agent_id,
+            identity_source="frontmatter_name",
+            collision_policy="Shadow",
+            policy_evidence=Evidence.DOCUMENTED,
+            coexist_policy="shadow",
+            walk_boundary="git_root",
+            unsearched_rule_id=f"{agent_id}_unsearched",
+            roots=(root,),
+        )
+
+    original_open = Path.open
+
+    def tracked_open(opens: Counter[str]) -> Any:
+        def open_path(self: Path, *args: Any, **kwargs: Any) -> Any:
+            opens[os.path.realpath(str(self))] += 1
+            return original_open(self, *args, **kwargs)
+
+        return open_path
+
+    for case, order in enumerate((("claude", "agents"), ("agents", "claude"))):
+        home = tmp_path / f"case-{case}"
+        project = home / "project"
+        (project / ".git").mkdir(parents=True)
+        parent = home / ".agents" / "skills" / "parent"
+        make_skill(parent, "parent", "Parent.", body="parent body\n")
+        embedded = parent / "embedded"
+        make_skill(embedded, "embedded", "Embedded.", body="embedded body\n")
+        symlink(embedded, home / ".claude" / "skills" / "child")
+        registry = {}
+        for agent_id in order:
+            path = ".claude/skills" if agent_id == "claude" else ".agents/skills"
+            registry[agent_id] = make_agent(agent_id, path)
+
+        opens: Counter[str] = Counter()
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "open", tracked_open(opens))
+            report = build_matrix_report(
+                home,
+                project,
+                agent_ids=list(registry),
+                registry=registry,
+            )
+        assert {row.canonical_path for row in report.rows} == {
+            str(parent.resolve()),
+            str(embedded.resolve()),
+        }
+        assert opens[os.path.realpath(str(parent / "SKILL.md"))] == 1
+        assert opens[os.path.realpath(str(embedded / "SKILL.md"))] == 1
 
 
 def test_matrix_caches_controls_and_resolution_per_agent_name(

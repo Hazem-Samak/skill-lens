@@ -1897,7 +1897,16 @@ def _build_entry(
                     limit_bytes=budget.limit_bytes,
                 ) from err
         check_cancelled(cancelled)
+        relative_paths: Sequence[Path] | None = prelisted_paths
+        listing_error: OSError | None = None
+        if not is_file and relative_paths is None:
+            try:
+                relative_paths = iter_files(entrypoint, cancelled=cancelled)
+            except OSError as err:
+                listing_error = err
         try:
+            if listing_error is not None:
+                raise listing_error
             if budget is None:
                 preloaded = (
                     {str(document_path): document_data}
@@ -1905,31 +1914,33 @@ def _build_entry(
                     else None
                 )
                 if preloaded is None:
-                    if prelisted_paths is None:
-                        content_hash = hash_path(entrypoint, cancelled=cancelled)
-                    else:
-                        content_hash = hash_path(
-                            entrypoint,
-                            cancelled=cancelled,
-                            relative_paths=prelisted_paths,
-                        )
-                elif prelisted_paths is None:
                     content_hash = hash_path(
-                        entrypoint, cancelled=cancelled, preloaded_files=preloaded
+                        entrypoint,
+                        cancelled=cancelled,
+                        relative_paths=relative_paths,
+                        document_cache=read_cache,
+                    )
+                elif relative_paths is None:
+                    content_hash = hash_path(
+                        entrypoint,
+                        cancelled=cancelled,
+                        preloaded_files=preloaded,
+                        document_cache=read_cache,
                     )
                 else:
                     content_hash = hash_path(
                         entrypoint,
                         cancelled=cancelled,
-                        relative_paths=prelisted_paths,
+                        relative_paths=relative_paths,
                         preloaded_files=preloaded,
+                        document_cache=read_cache,
                     )
             else:
                 content_hash, fingerprint_bytes = hash_path_bounded(
                     entrypoint,
                     max_bytes=budget.remaining,
                     cancelled=cancelled,
-                    relative_paths=prelisted_paths,
+                    relative_paths=relative_paths,
                 )
         except PayloadLimitExceeded as err:
             consumed = budget.consumed if budget is not None else 0
@@ -1958,7 +1969,7 @@ def _build_entry(
             runnable_files = runnable_file_paths(
                 entrypoint,
                 cancelled=cancelled,
-                relative_paths=prelisted_paths,
+                relative_paths=() if listing_error is not None else relative_paths,
             )
 
     name = _entry_name(entrypoint, is_file, parse)
