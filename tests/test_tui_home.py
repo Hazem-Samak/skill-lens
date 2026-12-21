@@ -1631,6 +1631,197 @@ def test_home_filter_input_minimum_counts_input_padding_and_resizes(
     asyncio.run(_run())
 
 
+def test_home_resize_breakpoint_preserves_cursor_and_deferred_rows_after_accepted_result(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _all_scope_inventory(mock_home)
+    import skill_lens.core.snapshot as snapshot_module
+
+    real_snapshot_why = snapshot_module.snapshot_why
+    calls: list[tuple[str, str]] = []
+    first_started = threading.Event()
+    release_first = threading.Event()
+
+    def gated_why(snapshot: Any, key: str, agent: str) -> Any:
+        calls.append((key, agent))
+        if len(calls) == 1:
+            first_started.set()
+            release_first.wait(10.0)
+        return real_snapshot_why(snapshot, key, agent)
+
+    monkeypatch.setattr("skill_lens.tui.app.snapshot_why", gated_why)
+
+    async def _run() -> None:
+        app = SkillLensApp(home=mock_home, cwd=project)
+        try:
+            async with app.run_test(size=(98, 24)) as pilot:
+                await _wait_ready(pilot, app)
+                await pilot.press("p")  # Problems only -> broken row
+                await pilot.press("a")  # Claude starts the broken lookup
+                await _wait_until(pilot, first_started.is_set, "broken lookup start")
+                broken_key = app.controller.selected_key
+                assert broken_key is not None
+                assert len(calls) == 1
+
+                await pilot.press("p")  # Show all: two newly revealed rows defer
+                await pilot.pause(0.05)
+                names = [row[0] for row in _row_texts(app)]
+                assert names == ["proj", "alpha", "broken"]
+                broken_index = names.index("broken")
+                assert broken_index == 2
+                assert _table(app).cursor_row == broken_index
+                assert app.controller.selected_key == broken_key
+                assert _state_values(app).count("not loaded") == 2
+                assert len(calls) == 1
+
+                # A real accepted delayed result resolves only its own group.
+                release_first.set()
+                await _wait_until(
+                    pilot,
+                    lambda: (
+                        (_state_values(app) or ["", "", ""])[broken_index]
+                        not in {"not loaded", "pending"}
+                    ),
+                    "accepted delayed result applied",
+                )
+                await _wait_reports_idle(pilot, app)
+                await pilot.pause(0.05)
+                assert len(calls) == 1
+                states = _state_values(app) or []
+                assert states.count("not loaded") == 2
+                assert states[broken_index] not in {"not loaded", "pending"}
+                assert _table(app).cursor_row == broken_index
+                assert app.controller.selected_key == broken_key
+
+                # Breakpoint rebuilds must keep the cursor on broken and leave
+                # both deferred lookups untouched at every width transition.
+                for width in (79, 80, 60, 101):
+                    await pilot.resize_terminal(width, 24)
+                    await pilot.pause(0.05)
+                    assert _table(app).cursor_row == broken_index, width
+                    assert app.controller.selected_key == broken_key, width
+                    assert len(calls) == 1, width
+                    states = _state_values(app) or []
+                    assert states.count("not loaded") == 2, width
+                    assert states[broken_index] not in {"not loaded", "pending"}, width
+                await pilot.press("q")
+                assert app.return_code == int(ExitCode.OK)
+        finally:
+            release_first.set()
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize(
+    ("width", "expected_column", "expected_grid"),
+    [(45, True, False), (46, True, False), (47, False, True)],
+)
+def test_home_badge_layout_reserves_scrollbar_cells_at_small_widths(
+    mock_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    width: int,
+    expected_column: bool,
+    expected_grid: bool,
+) -> None:
+    make_skill(
+        mock_home / ".gemini" / "antigravity-cli" / "skills" / "name",
+        "name",
+        "Antigravity skill.",
+    )
+
+    def _input_rows(app: SkillLensApp) -> str:
+        widget = app.query_one("#filter-input", Input)
+        strips = app.screen._compositor.render_strips()
+        start = widget.region.y
+        return "\n".join(strip.text for strip in strips[start : start + widget.region.height])
+
+    async def _run() -> None:
+        app = SkillLensApp(home=mock_home, cwd=mock_home)
+        async with app.run_test(size=(width, 24)) as pilot:
+            await _wait_ready(pilot, app)
+            await pilot.press("a")
+            await _wait_reports_idle(pilot, app)
+            await pilot.press("s")
+            await pilot.press("p")
+            await pilot.press("slash")
+            await pilot.press(*"query")
+            await pilot.pause(0.05)
+            home = app.screen
+            assert isinstance(home, HomeScreen)
+            assert home.has_class("filters-stacked") is True
+            assert home.has_class("filters-badges-column") is expected_column
+            assert home.has_class("filters-badges-grid") is expected_grid
+            rendered = _rendered_text(app)
+            assert "Agent: antigravity" in rendered
+            assert "Scope: User (Global)" in rendered
+            assert "Health: Problems only" in rendered
+            assert "query" in _input_rows(app)
+            await pilot.press("escape")
+            await pilot.press("q")
+            assert app.return_code == int(ExitCode.OK)
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize(
+    ("size", "expected_grid", "expected_agent"),
+    [
+        ((65, 18), True, "Agent: antigravity"),
+        ((83, 18), False, "Agent: antigravity"),
+        ((113, 14), False, "Agent: Antigravity CLI (antigravity)"),
+    ],
+)
+def test_home_badge_and_input_thresholds_reserve_scrollbar_on_short_terminals(
+    mock_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    size: tuple[int, int],
+    expected_grid: bool,
+    expected_agent: str,
+) -> None:
+    make_skill(
+        mock_home / ".gemini" / "antigravity-cli" / "skills" / "name",
+        "name",
+        "Antigravity skill.",
+    )
+
+    def _input_rows(app: SkillLensApp) -> str:
+        widget = app.query_one("#filter-input", Input)
+        strips = app.screen._compositor.render_strips()
+        start = widget.region.y
+        return "\n".join(strip.text for strip in strips[start : start + widget.region.height])
+
+    async def _run() -> None:
+        app = SkillLensApp(home=mock_home, cwd=mock_home)
+        async with app.run_test(size=size) as pilot:
+            await _wait_ready(pilot, app)
+            await pilot.press("a")
+            await _wait_reports_idle(pilot, app)
+            await pilot.press("s")
+            await pilot.press("p")
+            await pilot.press("slash")
+            await pilot.press(*"query")
+            await pilot.pause(0.05)
+            home = app.screen
+            assert isinstance(home, HomeScreen)
+            assert home.has_class("filters-stacked") is True
+            assert home.has_class("filters-badges-grid") is expected_grid
+            assert home.has_class("filters-badges-column") is False
+            assert _agent_widget(app) == expected_agent
+            rendered = _rendered_text(app)
+            assert expected_agent in rendered
+            assert "Scope: User (Global)" in rendered
+            assert "Health: Problems only" in rendered
+            assert app.query_one("#filter-input", Input).content_size.width >= (
+                MIN_FILTER_INPUT_WIDTH
+            )
+            assert "query" in _input_rows(app)
+            await pilot.press("escape")
+            await pilot.press("q")
+            assert app.return_code == int(ExitCode.OK)
+
+    asyncio.run(_run())
+
+
 # ---------------------------------------------------------------------------
 # Why queue: grouping, per-copy states, cache and races
 # ---------------------------------------------------------------------------

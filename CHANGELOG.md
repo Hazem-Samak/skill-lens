@@ -30,8 +30,11 @@ dated evidence below distinguishes those results from the historical records.
   work (late accepted or rejected results never start them). The filter strip shows
   active Agent, Scope and Health badges, stacks above the table independent of
   the table layout whenever the badges would leave fewer than 24 usable input
-  cells (counting input padding), and compacts or wraps badges rather than
-  clipping them. The legend shows visible and total counts, and an empty result
+  cells (counting input padding and one reserved scrollbar cell across every
+  width threshold), and compacts or wraps badges rather than clipping them.
+  Breakpoint layout rebuilds restore the selected cursor immediately, so a
+  resize keeps selection and never releases deferred rows. The legend shows
+  visible and total counts, and an empty result
   names the active restrictions and `Esc` as the reset. Filtering preserves a
   visible selection or selects a visible row or clears the preview and actions;
   successful refreshes retain valid filters and fall back to All agents when an

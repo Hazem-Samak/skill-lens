@@ -764,8 +764,12 @@ class HomeScreen(Screen[None]):
             self.set_class(narrow, "narrow")
             # The rows are taller on a wide screen, so the list has to be rebuilt
             # when the layout changes: a narrow terminal needs the rows back.
+            # Restore the selected cursor immediately: a layout rebuild alone
+            # leaves the cursor at row 0, which would change the selection and
+            # release deferred rows without deliberate user work.
             with contextlib.suppress(NoMatches):
                 self._rebuild_table()
+                self._sync_table_cursor()
         with contextlib.suppress(NoMatches):
             self._update_filter_widgets()
 
@@ -1795,26 +1799,27 @@ class HomeScreen(Screen[None]):
         width = self._width or self.size.width
         # Stack the filter strip independently of the table layout whenever the
         # badges would squeeze the text input below a useful minimum. The input
-        # itself has two cells of horizontal padding, so those count against the
-        # usable query width too.
+        # itself has two cells of horizontal padding, and a short terminal can
+        # gain a one-cell vertical scrollbar; reserve both once here so every
+        # threshold below (horizontal fit, stacked row fit and grid/column
+        # choice) measures the same real usable width.
         full_texts = self._filter_badge_texts(compact_agent=False)
+        available = max(1, width - 5)
         horizontal_needed = (
-            4 + sum(_display_width(text) + 2 for text in full_texts) + 2 + MIN_FILTER_INPUT_WIDTH
+            sum(_display_width(text) + 2 for text in full_texts) + 2 + MIN_FILTER_INPUT_WIDTH
         )
-        stacked = narrow or width < horizontal_needed
+        stacked = narrow or available < horizontal_needed
         badges_grid = False
         badges_column = False
         texts = full_texts
-        if stacked:
-            available = max(1, width - 4)
+        if stacked and sum(_display_width(text) for text in texts) + 2 > available:
+            texts = self._filter_badge_texts(compact_agent=True)
             if sum(_display_width(text) for text in texts) + 2 > available:
-                texts = self._filter_badge_texts(compact_agent=True)
-                if sum(_display_width(text) for text in texts) + 2 > available:
-                    widest_badge = max(_display_width(text) for text in texts)
-                    if widest_badge <= available // 2:
-                        badges_grid = True
-                    else:
-                        badges_column = True
+                widest_badge = max(_display_width(text) for text in texts)
+                if widest_badge <= available // 2:
+                    badges_grid = True
+                else:
+                    badges_column = True
         self.set_class(stacked, "filters-stacked")
         self.set_class(badges_grid, "filters-badges-grid")
         self.set_class(badges_column, "filters-badges-column")

@@ -624,10 +624,15 @@ Detected: Codex, Claude, Antigravity, Pi, Grok, Qoder, Windsurf           0.2.0
   action, so they cannot start deferred work.
 * The filter strip stacks independently of the stacked table/preview layout
   whenever the full badges would leave fewer than 24 usable cells in the text
-  input, counting the input's two cells of horizontal padding. When stacked
-  badges still exceed the available row width, the agent badge compacts to its
-  id and, if needed, the badges wrap into a readable two-row grid (or a column
-  at very narrow widths) instead of clipping Scope or Health.
+  input, counting the input's two cells of horizontal padding and one reserved
+  cell for a possible vertical scrollbar (that one-cell reserve applies once
+  across the horizontal threshold, both stacked row comparisons and the
+  grid/column choice). When stacked badges still exceed the available row
+  width, the agent badge compacts to its id and, if needed, the badges wrap
+  into a readable two-row grid (or a column at very narrow widths) instead of
+  clipping Scope or Health. Breakpoint table rebuilds restore the selected
+  cursor immediately, so a resize preserves the selection and never releases
+  deferred rows or starts resolution work.
 * Filtering preserves the selection while its row stays visible; otherwise it
   selects the first visible row or clears selection, preview and row actions.
   A successful refresh keeps valid text, agent, scope and Problems only filters
