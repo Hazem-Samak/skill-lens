@@ -280,15 +280,21 @@ def test_parent_hash_shares_skill_documents_but_never_retains_support_bytes(
     make_skill(root, "parent", "Parent.")
     embedded = root / "embedded"
     make_skill(embedded, "embedded", "Embedded.")
+    standalone = root / "child.md"
+    standalone.write_text("---\nname: child\ndescription: test\n---\n# child\n", encoding="utf-8")
     support = root / "support.txt"
     support.write_text("large-ish support bytes that must not be cached\n", encoding="utf-8")
+    support_md = root / "notes.md"
+    support_md.write_text("# unrelated markdown notes\n", encoding="utf-8")
     cache = DiscoveryReadCache()
 
     hash_path(root, document_cache=cache)
 
     assert cache.peek(root / "SKILL.md") is not None
     assert cache.peek(embedded / "SKILL.md") is not None
+    assert cache.peek(standalone) is not None
     assert cache.peek(support) is None
+    assert cache.peek(support_md) is None
 
 
 def test_ordinary_discovery_reuses_inventory_listing_for_hash_and_runnable_files(

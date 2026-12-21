@@ -39,6 +39,10 @@ class DocumentReadCache(Protocol):
         self, path: Path, *, cancelled: Callable[[], bool] | None = None
     ) -> bytes: ...
 
+    def read_markdown_document(
+        self, path: Path, *, cancelled: Callable[[], bool] | None = None
+    ) -> bytes: ...
+
 
 class IncompleteTreeError(OSError):
     """Raised when directory traversal or file reading is incomplete."""
@@ -197,9 +201,9 @@ def hash_directory(
     ``relative_paths`` instead of walking the directory a second time. A
     caller that already read a skill document may pass its bytes in
     ``preloaded_files`` (keyed by path) so that document is not opened again.
-    Skill documents encountered by a parent directory walk are shared through
-    ``document_cache`` by real path; every other support file is streamed one
-    at a time and never retained.
+    Skill documents and qualified standalone markdown encountered by a parent
+    directory walk are shared through ``document_cache`` by real path; every
+    other support file is streamed one at a time and never retained.
     """
     check_cancelled(cancelled)
     hasher = hashlib.sha256()
@@ -214,6 +218,9 @@ def hash_directory(
                 file_hash = hash_bytes(preloaded)
             elif document_cache is not None and relative.name.lower() == "skill.md":
                 data = document_cache.read_document(file_path, cancelled=cancelled)
+                file_hash = hash_bytes(data)
+            elif document_cache is not None and relative.suffix.lower() == ".md":
+                data = document_cache.read_markdown_document(file_path, cancelled=cancelled)
                 file_hash = hash_bytes(data)
             else:
                 file_hash = hash_file(file_path, cancelled=cancelled)

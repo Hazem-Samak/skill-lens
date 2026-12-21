@@ -738,7 +738,8 @@ class DiscoveryReadCache:
     Support files are never retained: their fingerprints stream through the
     hasher one file at a time. Caching just the document bytes lets parsing,
     standalone qualification and fingerprinting share one physical read for
-    each canonical skill document, including symlink aliases.
+    each canonical skill document, including symlink aliases and qualified
+    standalone documents encountered while hashing a parent directory.
     """
 
     def __init__(self) -> None:
@@ -774,6 +775,27 @@ class DiscoveryReadCache:
                 chunks.append(chunk)
         data = b"".join(chunks)
         self.store(path, data)
+        return data
+
+    def read_markdown_document(
+        self, path: Path, *, cancelled: Callable[[], bool] | None = None
+    ) -> bytes:
+        """Read a markdown candidate once and retain only qualified standalone docs."""
+        cached = self.peek(path)
+        if cached is not None:
+            return cached
+        chunks: list[bytes] = []
+        with path.open("rb") as handle:
+            while True:
+                check_cancelled(cancelled)
+                chunk = handle.read(64 * 1024)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+        data = b"".join(chunks)
+        parsed = parse_skill_bytes(data, source_path=str(path))
+        if parsed.description and parsed.description.strip():
+            self.store(path, data)
         return data
 
 
