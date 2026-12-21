@@ -136,6 +136,16 @@ def read_link(path: str | os.PathLike[str]) -> str:
     return oscompat.strip_extended_prefix(os.readlink(path))
 
 
+def remove_link(path: Path) -> None:
+    """Remove a link entry without following its target on every platform."""
+    try:
+        path.unlink()
+    except OSError:
+        if not is_link(path):
+            raise
+        path.rmdir()
+
+
 def tree_entries(root: Path) -> list[Path]:
     """Every entry under ``root``, like ``root.rglob("*")``, never inside a folder link.
 

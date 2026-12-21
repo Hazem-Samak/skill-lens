@@ -17,6 +17,66 @@ dated evidence below distinguishes those results from the historical records.
 
 ### Added
 
+- **Advisory scan facts and installer record checks (issue #15).** Every scan
+  row now includes sorted `runnable_files` (common script extensions plus
+  meaningful POSIX execute bits, using the existing inventory exclusions and
+  never executing or following extra links) and bounded `declarations`
+  (`license`, `compatibility`, `metadata`, `allowed-tools`, null when absent)
+  in scan and nested report JSON. Doctor adds informational `runnable_files`
+  and `declarations` findings and checks valid version 3 installer records from
+  `~/.agents/.skill-lock.json` against the shared library using the pinned
+  installer naming, placement and folder-hash algorithm, kept separate from
+  Skill Lens's own content hash. Confirmed edits and missing recorded skills
+  are warnings, unrecorded shared copies are informational, and malformed,
+  colliding, copy-only, unsupported or inconclusive cases are explicitly
+  unverified. Git tree IDs are compared only where exact equivalence can be
+  established; source URLs and `skillPath` values are never printed or opened.
+  Direct shared-library aliases are matched, copy-only checks require the
+  installed global folder name (ignoring frontmatter and symlink target names),
+  support hashing streams in bounded chunks without blocking on FIFOs, and
+  Windows junction metadata is checked before descent so hashing never follows
+  links outside a skill or cycles and reports uncertain metadata as unverified.
+  40-digit Git tree IDs skip folder hashing. Snapshot capture forwards its
+  cancellation predicate into installer hashing. Existing
+  missing/unreadable/bad-JSON lockfile behavior is retained, while an explicit
+  iterative guard rejects JSON nested more than 64 containers deep before
+  decoding (including on Python versions whose decoder accepts it), and decoder
+  recursion or integer limits produce clean invalid-JSON diagnostics instead of
+  crashing.
+- **Changes against a saved report (issue #13).** `skill-lens changes --against
+  <saved-report.json> [--sandbox <dir>] [--cwd <dir>] [--json]` validates the
+  saved Skill Lens report before any discovery walk, computes the current
+  report once, and lists added, removed, changed, newly broken, fixed and agent
+  coverage changes in fixed order. Moves are removed plus added; incomplete
+  observations and missing hashes are reported separately as unverified rather
+  than as edits. Doctor findings compare by code, rule, path and severity,
+  ignoring volatile prose and order while respecting duplicates and keeping
+  informational changes distinct from damage. Incomplete search roots in either
+  report keep affected rows, coverage and finding deltas unverified, using
+  symlink-and-agent alias evidence when an entrypoint lies outside the
+  incomplete root, while preserving unrelated deltas; report metadata and agent
+  names are sanitized for text output. Version, platform and home differences warn before results
+  and in JSON. Older reports without new scan fields and reports with or
+  without compare are accepted; invalid input, including nonstandard JSON
+  constants and decoder limits, exits `2` with clean stderr and no partial
+  output. The command always exits `0` when the comparison ran and has no
+  `--fail-on`.
+- **Agent matrix (issue #14).** `skill-lens matrix [--agent <id>]...
+  [--only-diverged] [--json]` shows every scan copy in scan order against
+  detected agents in registry order, or unique explicit columns. Each cell
+  carries every distinct resolution state with its lookup name, `rule_id` and
+  evidence, marks unreachable cells as `not reachable`, and never borrows a
+  different copy's headline. `--only-diverged` needs at least two reachable
+  agents with unequal state sets. The matrix defers entry building until all
+  listings finish and shares reads of actual discovered documents, including
+  embedded skill documents and qualified standalone files cached before parent
+  hashing in either discovery order, while support Markdown stays streamed and
+  unparsed. Cached and uncached standalone qualification skip incidental
+  Markdown with YAML date/recursion/overflow errors, discard failed cache
+  entries, preserve cancellation, and keep valid standalone and malformed
+  declared documents. It reuses one inventory listing, caches controls and
+  resolutions, and folds into a readable block layout on narrow terminals. Unknown agents exit `2` before any folder walk; there is no
+  `--fail-on`.
 - **Model namespaced coexistence for Oh My Pi (issue #42).** `omp` now uses the
   documented `namespace` coexistence policy: a unique highest-ranked eligible
   copy is `ACTIVE` with `winning_entry` and keeps the bare name, while lower

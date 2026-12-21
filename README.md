@@ -63,10 +63,12 @@ streams are interactive. Use `skill-lens --plain` for command help.
 | `skill-lens diff <skill>` | A unified diff between differing copies. |
 | `skill-lens agents` | Known agents and the evidence for their precedence rules. |
 | `skill-lens compare --agent A --agent B` | Skills two agents effectively share and where their winners or availability differ. |
+| `skill-lens matrix [--agent <id>]... [--only-diverged]` | Every skill copy against every detected agent's state, with proof for each reachable cell. |
+| `skill-lens changes --against <report.json>` | What changed since a saved report: added, removed, changed, Doctor findings and agent coverage. |
 | `skill-lens doctor [--suggest]` | Broken links, metadata problems, budget warnings, and supported next steps. |
 | `skill-lens report` | A shareable inventory and diagnostics report, with an optional agent comparison. |
 
-All eight commands support `--json`. Doctor findings in JSON include a
+Every command supports `--json`. Doctor findings in JSON include a
 nullable `suggestion` field. Suggestions are advice you can act on yourself.
 
 ```sh
@@ -102,6 +104,19 @@ evaluates only the filtered report.
 `search` applies the same **256 MiB** skill-payload limit as TUI capture. Use
 `--max-payload-bytes <bytes>` to raise it or `--max-payload-bytes 0` to disable
 it; a negative value exits `2` before any discovery walk.
+
+`scan --json` also reports per-copy `runnable_files` and `declarations`.
+`runnable_files` lists sorted relative paths from the existing inventory whose
+extension is a common script type (`.sh`, `.py`, `.js`, `.ts`, `.rb` and other
+documented scripting extensions) or whose POSIX execute bit is set; Skill Lens
+never runs them. `declarations` preserves declared `license`, `compatibility`,
+`metadata` and `allowed-tools` values, with `null` when absent. Reports can
+therefore contain declared metadata; these are header values, not a security
+or enforcement claim. Doctor adds informational findings for those facts and
+advisory checks against a valid version 3 installer record: confirmed folder
+hash mismatches and missing recorded skills are warnings, unrecorded shared
+copies are informational, and unsupported or inconclusive cases are explicitly
+unverified.
 
 ## Exit codes and CI use
 

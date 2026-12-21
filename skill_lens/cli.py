@@ -17,12 +17,14 @@ import typer
 
 from skill_lens import __version__
 from skill_lens.core import paths
+from skill_lens.core.changes import BaselineReportError, run_changes
 from skill_lens.core.compare import run_compare, validate_compare_agents
 from skill_lens.core.diff import build_diff_report
 from skill_lens.core.discovery import SearchRefused
 from skill_lens.core.doctor import run_doctor
 from skill_lens.core.exitcodes import ExitCode, FailOn, exit_code_for, fail_on_help
 from skill_lens.core.hasher import IncompleteTreeError
+from skill_lens.core.matrix import run_matrix
 from skill_lens.core.oscompat import expand_user, is_real_console, prepare_streams
 from skill_lens.core.report import run_report
 from skill_lens.core.resolver import resolve_skill
@@ -37,9 +39,11 @@ from skill_lens.render import (
     _safe,
     make_console,
     render_agents,
+    render_changes,
     render_compare,
     render_diff,
     render_doctor,
+    render_matrix,
     render_scan,
     render_search,
     render_why,
@@ -603,6 +607,97 @@ def compare(
         _emit_json(report.to_dict())
         return
     render_compare(report, console)
+
+
+@app.command()
+def matrix(
+    sandbox: Annotated[
+        Path | None,
+        typer.Option("--sandbox", help="Treat this directory as a mock $HOME."),
+    ] = None,
+    cwd: Annotated[
+        Path | None,
+        typer.Option("--cwd", help=_CWD_HELP),
+    ] = None,
+    agent: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--agent",
+            help="Limit columns to this known agent id. Repeatable; registry order is kept.",
+        ),
+    ] = None,
+    only_diverged: Annotated[
+        bool,
+        typer.Option("--only-diverged", help="Keep only rows where two reachable agents differ."),
+    ] = False,
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON."),
+    ] = False,
+) -> None:
+    """Show one state table: every skill copy against every detected agent."""
+    _apply_sandbox(sandbox)
+    home = _effective_home()
+    working_dir = _effective_cwd(cwd, sandbox)
+    if sandbox is not None:
+        _assert_inside_sandbox(working_dir, home)
+    try:
+        report = run_matrix(working_dir, agent_ids=agent, only_diverged=only_diverged)
+    except (KeyError, ValueError) as exc:
+        error_console.print(
+            _safe(f"Error: {exc.args[0]}"),
+            soft_wrap=True,
+            markup=False,
+            highlight=False,
+            emoji=False,
+        )
+        raise typer.Exit(code=int(ExitCode.USAGE)) from None
+    if as_json:
+        _emit_json(report.to_dict())
+        return
+    render_matrix(report, console)
+
+
+@app.command()
+def changes(
+    against: Annotated[
+        Path,
+        typer.Option("--against", help="Saved report JSON file to compare against."),
+    ],
+    sandbox: Annotated[
+        Path | None,
+        typer.Option("--sandbox", help="Treat this directory as a mock $HOME."),
+    ] = None,
+    cwd: Annotated[
+        Path | None,
+        typer.Option("--cwd", help=_CWD_HELP),
+    ] = None,
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON."),
+    ] = False,
+) -> None:
+    """Compare the current machine with a report saved earlier."""
+    _apply_sandbox(sandbox)
+    home = _effective_home()
+    working_dir = _effective_cwd(cwd, sandbox)
+    if sandbox is not None:
+        _assert_inside_sandbox(working_dir, home)
+    try:
+        report = run_changes(against, cwd=working_dir)
+    except (BaselineReportError, KeyError, ValueError) as exc:
+        error_console.print(
+            _safe(f"Error: {exc.args[0]}"),
+            soft_wrap=True,
+            markup=False,
+            highlight=False,
+            emoji=False,
+        )
+        raise typer.Exit(code=int(ExitCode.USAGE)) from None
+    if as_json:
+        _emit_json(report.to_dict())
+        return
+    render_changes(report, console)
 
 
 @app.command()

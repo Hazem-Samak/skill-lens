@@ -8,6 +8,7 @@ from __future__ import annotations
 import builtins
 import datetime
 import io
+import json
 import os
 import shutil
 from dataclasses import dataclass, field, replace
@@ -17,6 +18,7 @@ from typing import Any
 
 import pytest
 
+import skill_lens.core.installer_record as installer_record_module
 from skill_lens.core import paths
 from skill_lens.core.cancellation import CaptureCancelled
 from skill_lens.core.compare import run_compare
@@ -1651,6 +1653,51 @@ def test_cancelled_capture_does_not_publish(
         f"Expected all {total_expected_reads} reads to complete before publication cancellation"
     )
     monkeypatch.undo()
+
+
+def test_snapshot_forwards_cancelled_predicate_to_installer_hashing(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = paths.home()
+    project = home / "project"
+    (project / ".git").mkdir(parents=True)
+    skill = home / ".agents" / "skills" / "deployed"
+    make_skill(skill, "deployed", "Deployed skill.")
+    original_hash = installer_record_module.installer_skill_folder_hash
+    record_hash = original_hash(skill)
+    lock = home / ".agents" / ".skill-lock.json"
+    lock.write_text(
+        json.dumps(
+            {
+                "version": 3,
+                "skills": {
+                    "deployed": {
+                        "sourceType": "local",
+                        "skillFolderHash": record_hash,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    received: list[Any] = []
+
+    def tracking_hash(path: Path, *, cancelled: Any = None) -> str:
+        received.append(cancelled)
+        return original_hash(path, cancelled=cancelled)
+
+    monkeypatch.setattr(installer_record_module, "installer_skill_folder_hash", tracking_hash)
+    predicate_calls = 0
+
+    def cancelled() -> bool:
+        nonlocal predicate_calls
+        predicate_calls += 1
+        return False
+
+    capture_session(generation=1, home=home, cwd=project, cancelled=cancelled)
+    assert len(received) == 2
+    assert all(item is cancelled for item in received)
+    assert predicate_calls > 0
 
 
 def test_cancelled_capture_during_case_insensitive_samefile_fallback(

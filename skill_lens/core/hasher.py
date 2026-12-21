@@ -15,8 +15,9 @@ from __future__ import annotations
 import codecs
 import hashlib
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import Protocol
 
 from skill_lens.core.cancellation import check_cancelled
 from skill_lens.core.oscompat import (
@@ -29,6 +30,12 @@ HASH_PREFIX = "sha256:"
 _CHUNK_SIZE = 64 * 1024
 _IGNORED_DIRS = frozenset({".git"})
 _IGNORED_FILES = frozenset({".DS_Store"})
+
+
+class DocumentReadCache(Protocol):
+    """Minimal cache lookup used while hashing directory skills."""
+
+    def peek(self, path: Path) -> bytes | None: ...
 
 
 class IncompleteTreeError(OSError):
@@ -177,13 +184,20 @@ def hash_directory(
     *,
     cancelled: Callable[[], bool] | None = None,
     relative_paths: Sequence[Path] | None = None,
+    preloaded_files: Mapping[str, bytes] | None = None,
+    document_cache: DocumentReadCache | None = None,
 ) -> str:
     """Fingerprint an entire skill directory.
 
     Combines sorted relative paths with each file's own content hash, so a
     rename, an added file or an edited file all change the fingerprint. A
     caller that already holds a fresh ordered listing may pass it as
-    ``relative_paths`` instead of walking the directory a second time.
+    ``relative_paths`` instead of walking the directory a second time. A
+    caller that already read a skill document may pass its bytes in
+    ``preloaded_files`` (keyed by path) so that document is not opened again.
+    Actual skill documents already cached by real path are reused during a
+    parent directory walk; every other support file (including unrelated
+    Markdown) is streamed one at a time and never parsed or retained.
     """
     check_cancelled(cancelled)
     hasher = hashlib.sha256()
@@ -191,13 +205,24 @@ def hash_directory(
     for relative in paths:
         check_cancelled(cancelled)
         posix = relative.as_posix()
+        file_path = root / relative
+        preloaded = preloaded_files.get(str(file_path)) if preloaded_files is not None else None
         try:
-            file_hash = hash_file(root / relative, cancelled=cancelled)
+            if preloaded is not None:
+                file_hash = hash_bytes(preloaded)
+            elif document_cache is not None and relative.suffix.lower() == ".md":
+                cached = document_cache.peek(file_path)
+                if cached is not None:
+                    file_hash = hash_bytes(cached)
+                else:
+                    file_hash = hash_file(file_path, cancelled=cancelled)
+            else:
+                file_hash = hash_file(file_path, cancelled=cancelled)
         except IncompleteTreeError:
             raise
         except OSError as err:
-            reason = read_error_reason(err, root / relative)
-            raise IncompleteTreeError(path=root / relative, reason=reason) from err
+            reason = read_error_reason(err, file_path)
+            raise IncompleteTreeError(path=file_path, reason=reason) from err
         hasher.update(format_directory_entry(posix, file_hash))
     return HASH_PREFIX + hasher.hexdigest()
 
@@ -207,11 +232,23 @@ def hash_path(
     *,
     cancelled: Callable[[], bool] | None = None,
     relative_paths: Sequence[Path] | None = None,
+    preloaded_files: Mapping[str, bytes] | None = None,
+    document_cache: DocumentReadCache | None = None,
 ) -> str:
     """Fingerprint a file or a directory, dispatching on the real type."""
     check_cancelled(cancelled)
     if path.is_dir():
-        return hash_directory(path, cancelled=cancelled, relative_paths=relative_paths)
+        return hash_directory(
+            path,
+            cancelled=cancelled,
+            relative_paths=relative_paths,
+            preloaded_files=preloaded_files,
+            document_cache=document_cache,
+        )
+    if preloaded_files is not None:
+        preloaded = preloaded_files.get(str(path))
+        if preloaded is not None:
+            return hash_bytes(preloaded)
     return hash_file(path, cancelled=cancelled)
 
 

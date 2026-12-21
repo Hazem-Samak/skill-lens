@@ -175,9 +175,30 @@ Inventories skills across detected agents, separating canonical user skills from
   scope against `user`, `project`, `system`, `plugin` before discovery.
   Unknown, empty or malformed values exit `2` with a literal stderr diagnostic
   and emit no partial JSON.
+- **Advisory facts per row.** Each scan row (and the nested `report --json`
+  scan data) includes `runnable_files` and `declarations`.
+  `runnable_files` is a sorted array of relative forward-slash paths from the
+  existing inventory listing (`iter_files`; `.git/`, `.DS_Store` and `._*`
+  remain excluded). A file counts when its suffix is one of
+  `.sh`, `.py`, `.js`, `.ts`, `.rb`, `.bash`, `.zsh`, `.fish`, `.jsx`, `.mjs`,
+  `.cjs`, `.tsx`, `.pl`, `.php`, `.lua`, `.ps1`, `.bat` or `.cmd`, or when on
+  POSIX a regular non-script file has an execute bit. Symbolic links are
+  classified by extension only (their target mode is not followed); nothing is
+  executed, interpreted or judged safe. Incomplete traversal keeps its
+  existing `traversal_complete`/`error_reason`/health signals and reports no
+  invented inventory.
+  `declarations` is an object with `license`, `compatibility`, `metadata` and
+  `allowed-tools`, preserving the declared value and spelling (strings,
+  booleans, numbers, lists, mappings) and `null` when absent. YAML dates and
+  other unusual scalar types become their stable string form; recursive
+  aliases become `<recursive YAML alias>` and pathological repeated/depth
+  structures become `<declaration truncated>` so conversion is bounded.
+  Reports can contain declared metadata; these values describe what the header
+  says, never whether an agent enforces them or whether a skill is safe.
 - The same filtered report feeds the existing renderer, JSON output,
   `scan_severities` and `--fail-on`; filtering never changes the exit-code
-  policy. Unfiltered text and JSON remain unchanged.
+  policy. Existing keys and unfiltered text are preserved; JSON gains the two
+  documented per-row keys.
 
 ```text
 $ skill-lens scan
@@ -314,6 +335,54 @@ Performs hygiene and ecosystem health diagnostics:
 - ⚠️ TCC permission-blocked search roots.
 - ⚠️ Traversal hazards (e.g. `node_modules/**/SKILL.md`).
 - ℹ️ Symlink farm health and installer lockfile (`~/.agents/.skill-lock.json`) status.
+- ℹ️ Runnable files present: code `runnable_files`, rule `doctor_runnable_files`,
+  evidence `empirical`, suggestion `null`, listing the relative runnable paths
+  from scan facts and stating that Skill Lens never runs them.
+- ℹ️ Declared header metadata: code `declarations`, rule `doctor_declarations`,
+  evidence `empirical`, suggestion `null`, listing only the present standard
+  fields and stating that they are declared values, not enforced or verified.
+- ⚠️ Advisory installer record checks for version 3 global records
+  (`~/.agents/.skill-lock.json`, shared library `~/.agents/skills`), using the
+  pinned writer/hash sources from `vercel-labs/skills` commit
+  `fbf1a44bbc4ba991ba6efdba08580f82dbbb8c75`. The installer's folder algorithm
+  (`path NUL normalized_length NUL content`, sorted UTF-8 paths, CRLF-to-LF in
+  text without NUL, exclusions `metadata.json` files and `.git`, `__pycache__`,
+  `__pypackages__` directories) is kept separate from Skill Lens's
+  `content_hash`; Git tree IDs are compared to observed files only where exact
+  equivalence can be established (SHA-1/SHA-256 tree recomputation), otherwise
+  they report unverified rather than an edit. Findings share rule
+  `doctor_installer_record` and documented evidence:
+  `installer_content_mismatch` (warning, suggestion to reinstall if not
+  edited) for confirmed folder-hash mismatch, `installer_missing_skill`
+  (warning, reinstall/update suggestion) for a recorded shared skill absent
+  from a readable shared library, `installer_unrecorded_skill` (info, null
+  suggestion) for a shared copy absent from a valid record,
+  `installer_record_unverified` (warning) for unexpected record shape/version
+  or an inaccessible shared library, and `installer_skill_unverified`
+  (warning) for malformed/empty entries, sanitized-name collisions, missing or
+  unsupported fingerprints, copy-only placement that cannot prove absence,
+  unreadable copies or Git tree equivalence that cannot be established.
+  Installer naming follows `sanitizeName` (lowercase NFC, runs of disallowed
+  characters collapse to one hyphen, kebab/ASCII rules); record keys are
+  matched to shared folder names and direct shared-library symlink aliases,
+  `--rename` uses the new installed key, aliases do not hide canonical copies,
+  and copy-only installs match only actual global placement folders (not
+  frontmatter names or symlink target names), staying unverified when no
+  global placement can be matched or the match is ambiguous. The folder and
+  Git-tree hashing paths stream support files in bounded chunks, skip or reject
+  non-regular targets such as FIFOs, detect Windows junctions from reparse
+  metadata before descending (including Python 3.11), never enumerate outside
+  the skill or revisit a cycle, report uncertain metadata as unverified, guard
+  reads with no-follow and non-blocking flags, check cancellation and link
+  boundaries (including snapshot capture), and never compute a folder hash for
+  a 40-digit Git tree ID.
+  `source` URLs and `skillPath` values are never opened, inferred or printed.
+  Existing `installer_lockfile` missing, unreadable and bad-JSON behavior is
+  unchanged; JSON nested more than 64 containers deep is rejected by an
+  explicit iterative guard before decoding, independent of the Python JSON
+  decoder's recursion limit, and decoder recursion or integer limits are
+  reported as invalid JSON; a failed/unreadable record or shared library never
+  infers that copies are unrecorded.
 
 - **Advisory suggestions.** Every finding carries a nullable `suggestion`:
   `null` unless the check's own evidence supports a safe next step. Doctor
@@ -399,6 +468,83 @@ given — a pairwise compare section.
   existing file, a directory, or a missing parent directory; nothing is created
   or overwritten. The destination is explicitly user-named and is not clamped
   by `--sandbox`, which governs reads only. No `--fail-on`.
+
+### 9. `skill-lens matrix [--sandbox <dir>] [--cwd <dir>] [--agent <id>]... [--only-diverged] [--json]`
+Shows one state table over one inventory: every scan copy in scan order
+(including plugin copies and duplicate names with their variant labels) against
+either the detected agents in registry order or the unique explicit `--agent`
+ids in registry order (including a known agent with no hits).
+
+- **Cells.** Each cell is computed from the actual resolution candidates for
+  that physical copy, following `search`'s alias handling for several lookup
+  names and unresolved links. A reachable cell lists every distinct state (for
+  example `ACTIVE, SHADOWED`); its JSON `states` array carries each lookup name,
+  state, `rule_id` and evidence proof. An unreachable cell is explicit in JSON
+  (`reachable: false`, `state: null`, `states: []`) and text (`not reachable`).
+  A copy's cell never substitutes another copy's or headline's state.
+- **Divergence.** `--only-diverged` keeps a row only when at least two reachable
+  selected agents have unequal sets of states. Unreachable agents, duplicate
+  aliases with the same states and state ordering never create divergence.
+- **Read sharing.** The matrix path defers entry building until all root
+  listings finish, prefetches only actual discovered skill documents, and
+  shares one physical read across standalone qualification, parsing,
+  fingerprinting, symlink aliases and parent-directory hashing of embedded
+  skill documents and qualified standalone files in either discovery order.
+  Support files, including unrelated Markdown, are streamed and never
+  speculatively YAML-parsed or retained. Cached and uncached standalone
+  qualification both skip incidental Markdown whose frontmatter hits YAML date,
+  recursion or overflow errors, discard failed cache entries, keep cancellation
+  propagating, and still admit valid standalone and malformed declared
+  documents. Ordinary discovery also reuses one inventory listing for hashing
+  and runnable-file classification. Controls and per-agent/per-name
+  resolutions are cached for the pass.
+- **JSON and text.** `MatrixReport` is frozen and canonical JSON, with `home`,
+  `cwd`, `agents`, `only_diverged`, `rows` (name, scope, canonical path, parse
+  status, variant label, cells) and `unreadable`. Text output is safe and folds
+  into a per-skill block layout at narrow widths so wide agent columns stay
+  readable.
+- **Exit codes.** `0` when it ran, including empty results; `2` for a usage
+  error or unknown/empty agent id, decided before any folder walk. No
+  `--fail-on`.
+
+### 10. `skill-lens changes --against <saved-report.json> [--sandbox <dir>] [--cwd <dir>] [--json]`
+Compares the current machine with a report saved earlier and prints six groups
+in fixed order: `added`, `removed`, `changed`, `newly_broken`, `fixed` and
+`agent_coverage`.
+
+- **Baseline validation.** Before discovery, the supplied path must be a
+  readable regular UTF-8 file containing valid JSON shaped like a Skill Lens
+  report. Nested types and identities, including agent ids, unique scan copy
+  paths, scopes, Doctor severity/evidence and compare relations, are checked.
+  Input nested more than 64 containers deep (checked iteratively), malformed
+  JSON, nonstandard JSON constants, decoder recursion or integer limits,
+  non-regular files, unreadable files and unrelated JSON exit `2` on stderr
+  with no partial output. Unknown extra fields
+  are accepted. Older reports without the new scan fields and reports with or
+  without `compare` are accepted. Paths named inside a report are never opened.
+- **Comparison.** The current report is built once through `core/report.py`.
+  Copies match by canonical path (with scan's entrypoint fallback for unresolved
+  links). Moves are `removed` plus `added`. For common copies, two available
+  content hashes that differ make `changed`; missing hashes or incomplete
+  traversal are listed under `unverified` instead of being called edits. Agent
+  sets are compared for common copies and report `lost_agents` and
+  `gained_agents`. An incomplete search root in either report keeps affected
+  added or removed copies, coverage changes and finding deltas under
+  `unverified` instead of asserting them. Alias evidence (a symlink row and an
+  affected reaching agent) identifies copies whose canonical target lies
+  outside the incomplete root; unrelated deltas are preserved.
+- **Doctor findings.** Findings match by stable identity `(code, rule_id, path,
+  severity)` and multiset counts, ignoring message/detail prose, suggestions,
+  timestamps and order. New and fixed informational findings are worded
+  separately from actual errors and warnings in text.
+- **Warnings and JSON.** Version, platform or home differences appear as
+  warnings before results and in `warnings`. Text output replaces control
+  characters in report dates, versions, paths, messages and agent names before
+  display. `ChangesReport` is a frozen model whose canonical JSON has
+  `baseline`, `current`, `warnings`, all six groups and `unverified`; each
+  snapshot records `generated_at`, `skill_lens_version`, `platform` and `home`.
+- **Exit codes.** `0` whenever the comparison ran, including differences or no
+  differences; `2` for bad usage or an invalid baseline. No `--fail-on`.
 
 ---
 

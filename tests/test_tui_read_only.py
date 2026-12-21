@@ -99,6 +99,8 @@ BANNED_PATH_METHODS = frozenset(
 )
 
 WRITE_MODE_CHARS = frozenset({"w", "a", "x", "+"})
+SAFE_READ_ONLY_OPEN_FLAG_NAMES = frozenset({"O_BINARY", "O_CLOEXEC", "O_NOFOLLOW", "O_NONBLOCK"})
+SAFE_READ_ONLY_OPEN_FLAG_ATTRS = frozenset({"O_RDONLY", *SAFE_READ_ONLY_OPEN_FLAG_NAMES})
 
 
 class ReadOnlyASTVisitor(ast.NodeVisitor):
@@ -295,18 +297,55 @@ class ReadOnlyASTVisitor(ast.NodeVisitor):
             if isinstance(expr, ast.BinOp):
                 return contains_banned(expr.left) or contains_banned(expr.right)
             if isinstance(expr, ast.Constant):
-                return bool(isinstance(expr.value, int) and expr.value != 0)
+                return bool(
+                    isinstance(expr.value, int)
+                    and not isinstance(expr.value, bool)
+                    and expr.value != 0
+                )
             return True
 
+        def is_read_only_constant(expr: ast.expr) -> bool:
+            return bool(
+                isinstance(expr, ast.Constant)
+                and isinstance(expr.value, int)
+                and not isinstance(expr.value, bool)
+                and expr.value == 0
+            )
+
+        def is_safe_os_getattr(expr: ast.expr) -> bool:
+            if not (
+                isinstance(expr, ast.Call)
+                and isinstance(expr.func, ast.Name)
+                and expr.func.id == "getattr"
+                and len(expr.args) == 3
+                and not expr.keywords
+            ):
+                return False
+            target, flag_name, default = expr.args
+            return bool(
+                isinstance(target, ast.Name)
+                and target.id in self.os_aliases
+                and isinstance(flag_name, ast.Constant)
+                and isinstance(flag_name.value, str)
+                and flag_name.value in SAFE_READ_ONLY_OPEN_FLAG_NAMES
+                and is_read_only_constant(default)
+            )
+
         def is_clean_read_only(expr: ast.expr) -> bool:
-            if isinstance(expr, ast.Attribute) and expr.attr == "O_RDONLY":
+            if isinstance(expr, ast.Attribute) and expr.attr in SAFE_READ_ONLY_OPEN_FLAG_ATTRS:
                 return True
-            if isinstance(expr, ast.Name) and expr.id == "O_RDONLY":
+            if isinstance(expr, ast.Name) and expr.id in SAFE_READ_ONLY_OPEN_FLAG_ATTRS:
                 return True
-            return bool(isinstance(expr, ast.Constant) and expr.value == 0)
+            if is_read_only_constant(expr):
+                return True
+            if isinstance(expr, ast.Call):
+                return is_safe_os_getattr(expr)
+            if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.BitOr):
+                return is_clean_read_only(expr.left) and is_clean_read_only(expr.right)
+            return False
 
         if not is_clean_read_only(flags_arg):
-            if contains_banned(flags_arg):
+            if contains_banned(flags_arg) or isinstance(flags_arg, ast.Call):
                 self._add_violation(node, "Banned write flags in os.open call")
             else:
                 self._add_violation(node, "Unresolved or non-literal flags in os.open call")
@@ -526,6 +565,26 @@ MUTATION_CASES: list[tuple[str, str, str]] = [
         "import os\nos.open('x', os.O_WRONLY | os.O_CREAT)",
         "Banned write flags in os.open call",
     ),
+    (
+        "os_open_getattr_wronly",
+        "import os\nos.open('x', os.O_RDONLY | getattr(os, 'O_WRONLY', 0))",
+        "Banned write flags in os.open call",
+    ),
+    (
+        "os_open_getattr_trunc",
+        "import os\nos.open('x', os.O_RDONLY | getattr(os, 'O_TRUNC', 0))",
+        "Banned write flags in os.open call",
+    ),
+    (
+        "os_open_dynamic_getattr_name",
+        "import os\nos.open('x', os.O_RDONLY | getattr(os, flag_name, 0))",
+        "Banned write flags in os.open call",
+    ),
+    (
+        "os_open_safe_getattr_bad_default",
+        "import os\nos.open('x', os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 1))",
+        "Banned write flags in os.open call",
+    ),
     # Category 4: Open write and unresolved modes
     ("builtin_open_w", "open('x', 'w')", "Banned write mode 'w'"),
     ("builtin_open_kw_w", "open('x', mode='w')", "Banned write mode 'w'"),
@@ -684,6 +743,13 @@ MUTATION_CASES: list[tuple[str, str, str]] = [
 VALID_READ_SNIPPETS: list[str] = [
     "import os\nos.open('data.md', os.O_RDONLY)",
     "import os\nos.open('data.md', 0)",
+    (
+        "import os\n"
+        "os.open('data.md', os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | "
+        "getattr(os, 'O_NONBLOCK', 0))"
+    ),
+    "import os\nos.open('data.md', os.O_RDONLY | getattr(os, 'O_BINARY', 0))",
+    ("import os as my_os\nmy_os.open('data.md', my_os.O_RDONLY | getattr(my_os, 'O_CLOEXEC', 0))"),
     "open('x')",
     "open('x', 'r')",
     "open('x', mode='r')",

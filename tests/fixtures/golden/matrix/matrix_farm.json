@@ -1,0 +1,289 @@
+{
+  "agents": [
+    "claude",
+    "codex",
+    "omp",
+    "pi"
+  ],
+  "cwd": "project",
+  "home": ".",
+  "only_diverged": false,
+  "rows": [
+    {
+      "canonical_path": "project/.claude/skills/deploy",
+      "cells": [
+        {
+          "agent": "claude",
+          "reachable": true,
+          "state": "SHADOWED",
+          "states": [
+            {
+              "evidence": "documented",
+              "name": "deploy",
+              "rule_id": "claude_personal_beats_project",
+              "state": "SHADOWED"
+            }
+          ]
+        },
+        {
+          "agent": "codex",
+          "reachable": false,
+          "state": null,
+          "states": []
+        },
+        {
+          "agent": "omp",
+          "reachable": false,
+          "state": null,
+          "states": []
+        },
+        {
+          "agent": "pi",
+          "reachable": false,
+          "state": null,
+          "states": []
+        }
+      ],
+      "name": "deploy",
+      "parse_status": "valid",
+      "scope": "project",
+      "variant_label": "A"
+    },
+    {
+      "canonical_path": "project/.agents/skills/project-only",
+      "cells": [
+        {
+          "agent": "claude",
+          "reachable": false,
+          "state": null,
+          "states": []
+        },
+        {
+          "agent": "codex",
+          "reachable": true,
+          "state": "ACTIVE",
+          "states": [
+            {
+              "evidence": "empirical",
+              "name": "project-only",
+              "rule_id": "codex_project_ancestor_walk",
+              "state": "ACTIVE"
+            }
+          ]
+        },
+        {
+          "agent": "omp",
+          "reachable": true,
+          "state": "ACTIVE",
+          "states": [
+            {
+              "evidence": "documented",
+              "name": "project-only",
+              "rule_id": "omp_documented_project_agents",
+              "state": "ACTIVE"
+            }
+          ]
+        },
+        {
+          "agent": "pi",
+          "reachable": true,
+          "state": "ACTIVE",
+          "states": [
+            {
+              "evidence": "inferred",
+              "name": "project-only",
+              "rule_id": "pi_project_shadow",
+              "state": "ACTIVE"
+            }
+          ]
+        }
+      ],
+      "name": "project-only",
+      "parse_status": "valid",
+      "scope": "project",
+      "variant_label": "A"
+    },
+    {
+      "canonical_path": ".claude/skills/claude-only",
+      "cells": [
+        {
+          "agent": "claude",
+          "reachable": true,
+          "state": "ACTIVE",
+          "states": [
+            {
+              "evidence": "documented",
+              "name": "claude-only",
+              "rule_id": "claude_personal_beats_project",
+              "state": "ACTIVE"
+            }
+          ]
+        },
+        {
+          "agent": "codex",
+          "reachable": false,
+          "state": null,
+          "states": []
+        },
+        {
+          "agent": "omp",
+          "reachable": false,
+          "state": null,
+          "states": []
+        },
+        {
+          "agent": "pi",
+          "reachable": false,
+          "state": null,
+          "states": []
+        }
+      ],
+      "name": "claude-only",
+      "parse_status": "valid",
+      "scope": "user",
+      "variant_label": "A"
+    },
+    {
+      "canonical_path": ".claude/skills/deploy",
+      "cells": [
+        {
+          "agent": "claude",
+          "reachable": true,
+          "state": "ACTIVE",
+          "states": [
+            {
+              "evidence": "documented",
+              "name": "deploy",
+              "rule_id": "claude_personal_beats_project",
+              "state": "ACTIVE"
+            }
+          ]
+        },
+        {
+          "agent": "codex",
+          "reachable": false,
+          "state": null,
+          "states": []
+        },
+        {
+          "agent": "omp",
+          "reachable": false,
+          "state": null,
+          "states": []
+        },
+        {
+          "agent": "pi",
+          "reachable": false,
+          "state": null,
+          "states": []
+        }
+      ],
+      "name": "deploy",
+      "parse_status": "valid",
+      "scope": "user",
+      "variant_label": "B"
+    },
+    {
+      "canonical_path": ".agents/skills/shared",
+      "cells": [
+        {
+          "agent": "claude",
+          "reachable": true,
+          "state": "ACTIVE",
+          "states": [
+            {
+              "evidence": "documented",
+              "name": "shared",
+              "rule_id": "claude_personal_beats_project",
+              "state": "ACTIVE"
+            }
+          ]
+        },
+        {
+          "agent": "codex",
+          "reachable": true,
+          "state": "ACTIVE",
+          "states": [
+            {
+              "evidence": "documented",
+              "name": "shared",
+              "rule_id": "codex_global_skills",
+              "state": "ACTIVE"
+            }
+          ]
+        },
+        {
+          "agent": "omp",
+          "reachable": true,
+          "state": "ACTIVE",
+          "states": [
+            {
+              "evidence": "documented",
+              "name": "shared",
+              "rule_id": "omp_documented_shared",
+              "state": "ACTIVE"
+            }
+          ]
+        },
+        {
+          "agent": "pi",
+          "reachable": true,
+          "state": "ACTIVE",
+          "states": [
+            {
+              "evidence": "documented",
+              "name": "shared",
+              "rule_id": "pi_global_symlink_farm",
+              "state": "ACTIVE"
+            }
+          ]
+        }
+      ],
+      "name": "shared",
+      "parse_status": "valid",
+      "scope": "user",
+      "variant_label": "A"
+    },
+    {
+      "canonical_path": ".codex/.tmp/plugins/plug/skills/plugskill",
+      "cells": [
+        {
+          "agent": "claude",
+          "reachable": false,
+          "state": null,
+          "states": []
+        },
+        {
+          "agent": "codex",
+          "reachable": true,
+          "state": "ACTIVE",
+          "states": [
+            {
+              "evidence": "empirical",
+              "name": "plugskill",
+              "rule_id": "codex_plugin_skills",
+              "state": "ACTIVE"
+            }
+          ]
+        },
+        {
+          "agent": "omp",
+          "reachable": false,
+          "state": null,
+          "states": []
+        },
+        {
+          "agent": "pi",
+          "reachable": false,
+          "state": null,
+          "states": []
+        }
+      ],
+      "name": "plugskill",
+      "parse_status": "valid",
+      "scope": "plugin",
+      "variant_label": "A"
+    }
+  ],
+  "unreadable": []
+}

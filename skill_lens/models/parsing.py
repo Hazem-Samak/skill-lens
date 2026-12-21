@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
@@ -30,14 +31,51 @@ ERR_DANGLING_SYMLINK = "dangling_symlink"
 ERR_PERMISSION_DENIED = "permission_denied"
 
 
-def _jsonable(value: Any) -> Any:
-    """Coerce YAML values into JSON-serializable primitives."""
-    if value is None or isinstance(value, (bool, int, float, str)):
+def _jsonable(
+    value: Any,
+    *,
+    _active: set[int] | None = None,
+    _budget: list[int] | None = None,
+    _depth: int = 0,
+) -> Any:
+    """Coerce YAML values into bounded JSON-serializable primitives.
+
+    Recursive aliases and pathologically deep or repeated structures become a
+    stable marker instead of recursing forever or expanding without bound.
+    """
+    active = _active if _active is not None else set()
+    budget = _budget if _budget is not None else [0]
+    if budget[0] >= 1000 or _depth > 20:
+        return "<declaration truncated>"
+    budget[0] += 1
+    if value is None or isinstance(value, (bool, int, str)):
         return value
-    if isinstance(value, (list, tuple)):
-        return [_jsonable(item) for item in value]
-    if isinstance(value, dict):
-        return {str(key): _jsonable(item) for key, item in value.items()}
+    if isinstance(value, float):
+        return value if math.isfinite(value) else str(value)
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value).decode("utf-8", "replace")
+    if isinstance(value, (list, tuple, dict, set, frozenset)):
+        oid = id(value)
+        if oid in active:
+            return "<recursive YAML alias>"
+        active.add(oid)
+        try:
+            if isinstance(value, (list, tuple)):
+                return [
+                    _jsonable(item, _active=active, _budget=budget, _depth=_depth + 1)
+                    for item in value
+                ]
+            if isinstance(value, dict):
+                return {
+                    str(key): _jsonable(item, _active=active, _budget=budget, _depth=_depth + 1)
+                    for key, item in value.items()
+                }
+            converted = [
+                _jsonable(item, _active=active, _budget=budget, _depth=_depth + 1) for item in value
+            ]
+            return sorted(converted, key=str)
+        finally:
+            active.discard(oid)
     return str(value)
 
 

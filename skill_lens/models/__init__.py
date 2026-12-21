@@ -10,6 +10,15 @@ import json
 from typing import Any
 
 from skill_lens.models.agents import AgentSummary, agents_payload
+from skill_lens.models.changes import (
+    AgentCoverageChange,
+    ChangesReport,
+    ChangesSnapshot,
+    ContentChange,
+    CopyPresence,
+    FindingChange,
+    UnverifiedChange,
+)
 from skill_lens.models.compare import CompareEntry, CompareReport
 from skill_lens.models.diff import (
     DiffChange,
@@ -33,6 +42,7 @@ from skill_lens.models.enums import (
     Visibility,
 )
 from skill_lens.models.installation import SkillInstallation
+from skill_lens.models.matrix import MatrixCell, MatrixReport, MatrixRow, MatrixState
 from skill_lens.models.parsing import (
     CanonicalResult,
     CanonicalStatus,
@@ -43,14 +53,19 @@ from skill_lens.models.resolution import CandidateResolution, ResolutionReport
 from skill_lens.models.search import LookupState, MatchField, SearchHit, SearchReport
 
 __all__ = [
+    "AgentCoverageChange",
     "AgentSummary",
     "CandidateResolution",
+    "ChangesReport",
+    "ChangesSnapshot",
     "CanonicalResult",
     "CanonicalStatus",
     "Collision",
     "CompareEntry",
     "CompareRelation",
     "CompareReport",
+    "ContentChange",
+    "CopyPresence",
     "DiffChange",
     "DiffCopy",
     "DiffFile",
@@ -59,11 +74,16 @@ __all__ = [
     "DoctorFinding",
     "DoctorReport",
     "Evidence",
+    "FindingChange",
     "HeadlineState",
     "InvocationPolicy",
     "LoadabilityStatus",
     "LookupState",
     "MatchField",
+    "MatrixCell",
+    "MatrixReport",
+    "MatrixRow",
+    "MatrixState",
     "ParseResult",
     "ParseStatus",
     "PermissionEffect",
@@ -75,6 +95,7 @@ __all__ = [
     "SearchReport",
     "Severity",
     "SkillInstallation",
+    "UnverifiedChange",
     "Visibility",
     "agents_payload",
     "dumps",

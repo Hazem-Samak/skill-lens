@@ -7,9 +7,11 @@ it into terminal output. Descriptions are escaped with
 
 from __future__ import annotations
 
+import os
 import sys
 from collections.abc import Sequence
 from dataclasses import replace
+from pathlib import Path
 
 from rich import box
 from rich.cells import cell_len
@@ -24,10 +26,12 @@ from skill_lens.core import paths
 from skill_lens.core.oscompat import needs_modern_windows_console
 from skill_lens.core.scanner import ScanReport
 from skill_lens.core.search import refit
+from skill_lens.models.changes import ChangesReport, FindingChange
 from skill_lens.models.compare import CompareReport
 from skill_lens.models.diff import DiffCopy, DiffFile, DiffReport
 from skill_lens.models.doctor import DoctorReport
 from skill_lens.models.enums import Severity
+from skill_lens.models.matrix import MatrixReport
 from skill_lens.models.resolution import ResolutionReport
 from skill_lens.models.search import LookupState, SearchHit, SearchReport
 from skill_lens.presentation import (
@@ -503,6 +507,220 @@ def render_compare(report: CompareReport, console: Console | None = None) -> Non
 
     for note in report.notes:
         console.print(f"[yellow]Note:[/yellow] {escape(_safe(note))}", emoji=False)
+
+
+def render_matrix(report: MatrixReport, console: Console | None = None) -> None:
+    """Render one agent matrix with explicit unreachable markers.
+
+    Every skill name, path, agent id and state goes through ``Text`` and the
+    shared safe-text filter, so skill-derived text cannot inject markup or
+    terminal control sequences. Columns fold at narrow widths; an unreachable
+    cell is always the literal ``not reachable`` rather than a blank.
+    """
+    console = console or make_console()
+    header = Text()
+    header.append("Copies: ", style="bold")
+    header.append(str(len(report.rows)))
+    header.append("   Columns: ", style="bold")
+    header.append(_safe(", ".join(report.agents)) if report.agents else "none")
+    if report.only_diverged:
+        header.append("\nOnly rows where at least two reachable agents differ.")
+    console.print(
+        Panel(
+            header,
+            title=Text("Skill Lens: Agent Matrix"),
+            expand=False,
+            box=box.SQUARE,
+        )
+    )
+    console.print()
+
+    if not report.rows:
+        message = "No diverged skill copies." if report.only_diverged else "No skill copies found."
+        console.print(Text(message, style="dim"))
+    elif console.width < 7 * (len(report.agents) + 1):
+        for row in report.rows:
+            heading = Text()
+            heading.append(_safe(row.name), style="bold")
+            if row.variant_label:
+                heading.append(_safe(f" [Variant {row.variant_label}]"), style="dim")
+            console.print(heading)
+            console.print(Text(_safe(f"  {_short(row.canonical_path)}"), style="dim"))
+            for cell in row.cells:
+                line = Text(f"  {cell.agent}: ")
+                line.append(
+                    _safe(cell.state_text),
+                    style="dim" if not cell.reachable else "",
+                )
+                console.print(line)
+            console.print()
+    else:
+        table = Table(show_header=True, header_style="bold", box=box.SQUARE)
+        table.add_column("Skill", no_wrap=False, overflow="fold")
+        for agent_id in report.agents:
+            table.add_column(_safe(agent_id), no_wrap=False, overflow="fold", min_width=1)
+        for row in report.rows:
+            skill = Text()
+            skill.append(_safe(row.name))
+            if row.variant_label:
+                skill.append(_safe(f" [Variant {row.variant_label}]"), style="dim")
+            skill.append("\n")
+            skill.append(_safe(_short(row.canonical_path)), style="dim")
+            cells = [
+                Text(_safe(cell.state_text))
+                if cell.reachable
+                else Text(_safe(cell.state_text), style="dim")
+                for cell in row.cells
+            ]
+            table.add_row(skill, *cells)
+        console.print(table)
+
+    if report.unreadable:
+        console.print(Text("Unreadable roots:", style="yellow"))
+        for item in report.unreadable:
+            line = Text("  ! ", style="yellow")
+            line.append(_safe(f"{item['path']} ({item['detail']})"))
+            console.print(line)
+
+
+def _changes_short(path: str) -> str:
+    """Collapse home lexically for report-derived paths without touching disk."""
+    if path == "~" or path.startswith("~/"):
+        return path
+    root = paths.home()
+    roots = (root, Path(os.path.realpath(str(root))))
+    target = Path(path)
+    for candidate in roots:
+        try:
+            relative = target.relative_to(candidate)
+        except ValueError:
+            continue
+        return "~" if relative == Path(".") else f"~/{relative.as_posix()}"
+    return path
+
+
+def _finding_line(finding: FindingChange) -> Text:
+    line = Text("  ")
+    line.append(_safe(_changes_short(finding.path or finding.code)))
+    line.append("  ")
+    line.append(_safe(finding.message))
+    return line
+
+
+def render_changes(report: ChangesReport, console: Console | None = None) -> None:
+    """Render a saved-report comparison in a fixed, safe group order."""
+    console = console or make_console()
+    console.print(
+        Text(
+            f"Compared with the report saved on {_safe(report.baseline.generated_at)} "
+            f"(skill-lens {_safe(report.baseline.skill_lens_version)}).",
+            style="bold",
+        )
+    )
+    for warning in report.warnings:
+        line = Text("Warning: ", style="yellow")
+        line.append(_safe(warning))
+        console.print(line)
+    console.print()
+
+    if not report.has_differences and not report.unverified:
+        console.print(Text("No differences compared with the saved report.", style="green"))
+        return
+    if not report.has_differences:
+        console.print(
+            Text("No proven differences; some comparisons could not be verified.", style="yellow")
+        )
+        console.print()
+    console.print(
+        Text(
+            f"Added {len(report.added)}  Removed {len(report.removed)}  "
+            f"Changed {len(report.changed)}  Findings added {len(report.newly_broken)}  "
+            f"Findings cleared {len(report.fixed)}  Agent coverage {len(report.agent_coverage)}"
+        )
+    )
+    console.print()
+
+    if report.added:
+        console.print(Text(f"Added ({len(report.added)})", style="bold"))
+        for added_item in report.added:
+            line = Text(f"  {_safe(_changes_short(added_item.canonical_path))}")
+            if added_item.agents:
+                line.append(_safe(f"  reached by: {', '.join(added_item.agents)}"), style="dim")
+            console.print(line)
+        console.print()
+    if report.removed:
+        console.print(Text(f"Removed ({len(report.removed)})", style="bold"))
+        for removed_item in report.removed:
+            line = Text(f"  {_safe(_changes_short(removed_item.canonical_path))}")
+            if removed_item.agents:
+                line.append(
+                    _safe(f"  previously reached by: {', '.join(removed_item.agents)}"),
+                    style="dim",
+                )
+            console.print(line)
+        console.print()
+    if report.changed:
+        console.print(Text(f"Changed ({len(report.changed)})", style="bold"))
+        for changed_item in report.changed:
+            console.print(
+                Text(
+                    f"  {_safe(_changes_short(changed_item.canonical_path))}  "
+                    "contents differ from the saved report"
+                )
+            )
+        console.print()
+
+    damage_new = [finding for finding in report.newly_broken if finding.severity != "info"]
+    info_new = [finding for finding in report.newly_broken if finding.severity == "info"]
+    if damage_new:
+        console.print(Text(f"Newly broken ({len(damage_new)})", style="bold"))
+        for finding in damage_new:
+            console.print(_finding_line(finding))
+        console.print()
+    if info_new:
+        console.print(Text(f"New informational findings ({len(info_new)})", style="bold"))
+        for finding in info_new:
+            console.print(_finding_line(finding))
+        console.print()
+
+    damage_fixed = [finding for finding in report.fixed if finding.severity != "info"]
+    info_fixed = [finding for finding in report.fixed if finding.severity == "info"]
+    if damage_fixed:
+        console.print(Text(f"Fixed ({len(damage_fixed)})", style="bold"))
+        for finding in damage_fixed:
+            console.print(_finding_line(finding))
+        console.print()
+    if info_fixed:
+        console.print(Text(f"Informational findings cleared ({len(info_fixed)})", style="bold"))
+        for finding in info_fixed:
+            console.print(_finding_line(finding))
+        console.print()
+
+    if report.agent_coverage:
+        console.print(Text(f"Agent coverage ({len(report.agent_coverage)})", style="bold"))
+        for coverage_item in report.agent_coverage:
+            pieces: list[str] = []
+            if coverage_item.lost_agents:
+                pieces.append(f"lost: {', '.join(coverage_item.lost_agents)}")
+            if coverage_item.gained_agents:
+                pieces.append(f"gained: {', '.join(coverage_item.gained_agents)}")
+            console.print(
+                Text(
+                    f"  {_safe(_changes_short(coverage_item.canonical_path))}  "
+                    f"{_safe('; '.join(pieces))}"
+                )
+            )
+        console.print()
+
+    if report.unverified:
+        console.print(Text(f"Could not verify ({len(report.unverified)})", style="bold"))
+        for unverified_item in report.unverified:
+            console.print(
+                Text(
+                    f"  {_safe(_changes_short(unverified_item.canonical_path))}: "
+                    f"{_safe(unverified_item.reason)}"
+                )
+            )
 
 
 def _widest_line(cell: Text) -> int:

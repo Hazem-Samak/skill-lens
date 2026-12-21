@@ -655,6 +655,7 @@ def capture_session(
         index=index_1,
         registry=registry_dict,
         resolved_controls=resolved_controls_map,
+        cancelled=cancelled,
     )
     check_cancelled(cancelled)
     display_paths, same_locations = _collect_display_paths_and_locations(
@@ -745,6 +746,7 @@ def capture_session(
             traversal_complete=True,
             traversal_error=None,
             payload_bytes=sum(len(cf.data) for cf in captured),
+            runnable_files=expected.runnable_files,
         )
 
     check_cancelled(cancelled)
@@ -784,6 +786,7 @@ def capture_session(
             or e1.hits != e2.hits
             or e1.entrypoint_paths != e2.entrypoint_paths
             or e1.variant_label != e2.variant_label
+            or e1.runnable_files != e2.runnable_files
         ):
             raise SnapshotChanged("Files changed while scanning. Press r to retry.")
 
@@ -820,6 +823,7 @@ def capture_session(
         index=index_2,
         registry=registry_dict,
         resolved_controls=resolved_controls_map,
+        cancelled=cancelled,
     )
     if doctor_report.to_dict() != doctor_2.to_dict() or doctor_report.findings != doctor_2.findings:
         raise SnapshotChanged("Files changed while scanning. Press r to retry.")

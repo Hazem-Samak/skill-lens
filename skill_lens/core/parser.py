@@ -33,6 +33,7 @@ from skill_lens.models.parsing import (
 
 FRONTMATTER_DELIM = "---"
 _SKILL_FILENAMES = ("SKILL.md", "skill.md")
+_YAML_PARSE_ERRORS = (yaml.YAMLError, ValueError, RecursionError, OverflowError)
 
 
 class _TextReader(Protocol):
@@ -146,7 +147,7 @@ def _parse_skill_text(raw: str, *, source_path: str) -> ParseResult:
 
     try:
         loaded = yaml.safe_load(frontmatter_text)
-    except yaml.YAMLError:
+    except _YAML_PARSE_ERRORS:
         return ParseResult(
             status=ParseStatus.MALFORMED_YAML,
             directory_name=directory_name,
@@ -248,7 +249,7 @@ def frontmatter_has_description(frontmatter_text: str | _TextReader) -> bool:
     """
     try:
         loaded = yaml.safe_load(frontmatter_text)
-    except yaml.YAMLError:
+    except _YAML_PARSE_ERRORS:
         return False
     if not isinstance(loaded, dict):
         return False

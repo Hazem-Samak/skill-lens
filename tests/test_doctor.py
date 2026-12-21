@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 
 import skill_lens.core.doctor as doctor_module
+from skill_lens.cli import app
 from skill_lens.core.cancellation import CaptureCancelled
 from skill_lens.core.discovery import (
     DiscoveredEntry,
@@ -22,7 +23,12 @@ from skill_lens.core.discovery import (
     _merge_entries,
 )
 from skill_lens.core.doctor import CODEX_CONTEXT_BUDGET_CHARS, build_doctor_report
-from skill_lens.core.system import ERR_NOT_JSON, live_discovery, read_json_guarded
+from skill_lens.core.system import (
+    ERR_NOT_JSON,
+    MAX_JSON_DEPTH,
+    live_discovery,
+    read_json_guarded,
+)
 from skill_lens.models import dumps
 from skill_lens.models.doctor import DoctorFinding, DoctorReport
 from skill_lens.models.enums import Evidence, ParseStatus, Scope, Severity
@@ -35,7 +41,10 @@ from skill_lens.models.parsing import (
 )
 from tests.fixtures.builders import make_skill, symlink, write_text
 from tests.fixtures.oshelpers import deny_read, restore_read, toml_text
+from tests.fixtures.plain_runner import PlainRunner
 from tests.fixtures.scenarios import build_scenario, teardown_scenario
+
+runner = PlainRunner()
 
 
 def _codes(report: DoctorReport) -> list[str]:
@@ -872,6 +881,37 @@ def test_non_utf8_lock_reports_invalid_json(mock_home: Path) -> None:
     assert finding.severity is Severity.WARNING
     assert finding.detail == ERR_NOT_JSON
     assert not report.healthy
+
+
+def test_doctor_json_reports_invalid_lockfile_when_decoder_hits_limits(
+    mock_home: Path,
+) -> None:
+    home = mock_home.resolve()
+    lock = home / ".agents" / ".skill-lock.json"
+    lock.parent.mkdir(parents=True)
+    cases = (
+        "[" * 12000 + "0" + "]" * 12000,
+        # Below Python's default recursion limit: the explicit depth guard
+        # must reject it on every Python version.
+        "[" * 200 + "0" + "]" * 200,
+        "[" * (MAX_JSON_DEPTH + 1) + "0" + "]" * (MAX_JSON_DEPTH + 1),
+        '{"skills": ' + "9" * 5000 + "}",
+        '{"skills": NaN}',
+    )
+    for body in cases:
+        lock.write_text(body, encoding="utf-8")
+        result = runner.invoke(
+            app,
+            ["doctor", "--json", "--sandbox", str(home), "--cwd", str(home)],
+        )
+        assert result.exit_code == 0, result.stderr
+        payload = json.loads(result.stdout)
+        lock_findings = [
+            finding for finding in payload["findings"] if finding["code"] == "installer_lockfile"
+        ]
+        assert len(lock_findings) == 1
+        assert lock_findings[0]["detail"] == "not_json"
+        assert lock_findings[0]["severity"] == "warning"
 
 
 # --- Report shape ------------------------------------------------------------
