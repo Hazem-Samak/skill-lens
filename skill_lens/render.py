@@ -810,10 +810,11 @@ def render_search(report: SearchReport, console: Console | None = None) -> None:
             if hit.frontmatter_name is not None:
                 skill.append(_safe(f" ({hit.frontmatter_name})"), style="dim")
             fourth = _state_cell(report, hit)
+            match_label = f"{hit.match.value} (fuzzy)" if hit.fuzzy else hit.match.value
             rows.append(
                 (
                     skill,
-                    Text(hit.match.value),
+                    Text(match_label, style="yellow" if hit.fuzzy else ""),
                     Text(SCOPE_LABEL.get(hit.scope, hit.scope.value)),
                     fourth,
                     hit.snippet,

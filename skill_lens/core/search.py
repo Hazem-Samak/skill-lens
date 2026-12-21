@@ -12,7 +12,9 @@ here writes anything either.
 
 from __future__ import annotations
 
+import heapq
 import re
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 
@@ -258,6 +260,299 @@ def _match(
     return None
 
 
+# --- issue #17: all-word and one-edit fuzzy matching -----------------------
+
+_Event = tuple[int, int, bool, str]
+
+
+def _query_terms(normalised: str) -> tuple[str, ...]:
+    """Whitespace-separated folded terms for the default all-word mode."""
+    return tuple(normalised.casefold().split())
+
+
+def _iter_substring_occurrences(text: str, term: str) -> Iterator[_Event]:
+    """Stream exact folded substring occurrences without storing all positions."""
+    if not term:
+        return
+    overlap = ""
+    folded_before = 0
+    chunk_size = max(_FOLD_CHUNK, len(term) * 2)
+    for raw_start in range(0, len(text), chunk_size):
+        folded_chunk = text[raw_start : raw_start + chunk_size].casefold()
+        haystack = overlap + folded_chunk
+        base = folded_before - len(overlap)
+        scan_from = 0
+        while True:
+            pos = haystack.find(term, scan_from)
+            if pos < 0:
+                break
+            end = pos + len(term)
+            if end > len(overlap):
+                yield (base + pos, base + end, False, term)
+            scan_from = pos + 1
+        keep = min(len(term) - 1, len(haystack))
+        overlap = haystack[-keep:] if keep else ""
+        folded_before += len(folded_chunk)
+
+
+def _one_insertion_match(shorter: str, longer: str) -> bool:
+    """True when ``longer`` is ``shorter`` plus exactly one inserted character."""
+    short_index = 0
+    long_index = 0
+    skipped = False
+    while short_index < len(shorter) and long_index < len(longer):
+        if shorter[short_index] == longer[long_index]:
+            short_index += 1
+            long_index += 1
+        elif skipped:
+            return False
+        else:
+            skipped = True
+            long_index += 1
+    return True
+
+
+def _one_edit_match(query: str, token: str) -> bool:
+    """One insertion, deletion, substitution or adjacent swap; exact is excluded."""
+    if query == token:
+        return False
+    query_len = len(query)
+    token_len = len(token)
+    if query_len == token_len:
+        index = 0
+        while index < query_len and query[index] == token[index]:
+            index += 1
+        if index == query_len:
+            return False
+        if query[index + 1 :] == token[index + 1 :]:
+            return True
+        return (
+            index + 1 < query_len
+            and query[index] == token[index + 1]
+            and query[index + 1] == token[index]
+            and query[index + 2 :] == token[index + 2 :]
+        )
+    if query_len + 1 == token_len:
+        return _one_insertion_match(query, token)
+    if token_len + 1 == query_len:
+        return _one_insertion_match(token, query)
+    return False
+
+
+def _iter_fuzzy_tokens(text: str, term: str) -> Iterator[_Event]:
+    """Stream complete folded alphanumeric tokens one edit from ``term``.
+
+    Only a bounded carry (at most ``len(term) + 1`` characters) is kept while
+    scanning chunks, so a long body or a huge unbroken token costs constant
+    memory. Tokens that are too long to be one edit away are discarded early.
+    """
+    max_len = len(term) + 1
+    token_chars: list[str] = []
+    token_start = 0
+    token_len = 0
+    too_long = False
+    position = 0
+
+    def finish(end: int) -> _Event | None:
+        nonlocal token_len, too_long, token_chars
+        if token_len and not too_long and token_len <= max_len:
+            token = "".join(token_chars)
+            result: _Event | None = (
+                (token_start, end, True, token) if _one_edit_match(term, token) else None
+            )
+        else:
+            result = None
+        token_len = 0
+        too_long = False
+        token_chars = []
+        return result
+
+    for raw_start in range(0, len(text), _FOLD_CHUNK):
+        folded_chunk = text[raw_start : raw_start + _FOLD_CHUNK].casefold()
+        for character in folded_chunk:
+            if character.isalnum():
+                if token_len == 0:
+                    token_start = position
+                token_len += 1
+                if token_len <= max_len:
+                    token_chars.append(character)
+                else:
+                    too_long = True
+                    token_chars.clear()
+            elif token_len:
+                event = finish(position)
+                if event is not None:
+                    yield event
+            position += 1
+    if token_len:
+        event = finish(position)
+        if event is not None:
+            yield event
+
+
+def _iter_term_occurrences(text: str, term: str, *, fuzzy: bool) -> Iterator[_Event]:
+    """Exact occurrences followed in start order by one-edit token occurrences."""
+    exact = _iter_substring_occurrences(text, term)
+    if not fuzzy:
+        yield from exact
+        return
+    fuzzy_iterator = _iter_fuzzy_tokens(text, term)
+    exact_event = next(exact, None)
+    fuzzy_event = next(fuzzy_iterator, None)
+    while exact_event is not None or fuzzy_event is not None:
+        if fuzzy_event is None or (
+            exact_event is not None
+            and (exact_event[0], exact_event[1], exact_event[2])
+            <= (fuzzy_event[0], fuzzy_event[1], fuzzy_event[2])
+        ):
+            assert exact_event is not None
+            yield exact_event
+            exact_event = next(exact, None)
+        else:
+            yield fuzzy_event
+            fuzzy_event = next(fuzzy_iterator, None)
+
+
+def _scan_events(
+    generators: list[Iterator[_Event]],
+) -> tuple[int | None, str, list[bool]]:
+    """Minimal covering span, earliest text and which terms produced events."""
+    count = len(generators)
+    heap: list[tuple[int, int, int, bool, str]] = []
+    for index, generator in enumerate(generators):
+        item = next(generator, None)
+        if item is not None:
+            heapq.heappush(heap, (item[0], item[1], index, item[2], item[3]))
+    latest: list[tuple[int, int] | None] = [None] * count
+    seen = 0
+    best_span: int | None = None
+    earliest_key: tuple[int, int, int, bool] | None = None
+    earliest_needle = ""
+    while heap:
+        start, end, term_index, approximate, needle = heapq.heappop(heap)
+        event_key = (start, end, term_index, approximate)
+        if earliest_key is None or event_key < earliest_key:
+            earliest_key = event_key
+            earliest_needle = needle
+        if latest[term_index] is None:
+            seen += 1
+        latest[term_index] = (start, end)
+        if seen == count:
+            left = min(position[0] for position in latest if position is not None)
+            right = max(position[1] for position in latest if position is not None)
+            span = right - left
+            if best_span is None or span < best_span:
+                best_span = span
+        next_item = next(generators[term_index], None)
+        if next_item is not None:
+            heapq.heappush(
+                heap,
+                (next_item[0], next_item[1], term_index, next_item[2], next_item[3]),
+            )
+    return best_span, earliest_needle, [position is not None for position in latest]
+
+
+def _match_terms_field(
+    text: str,
+    terms: tuple[str, ...],
+    *,
+    fuzzy: bool,
+) -> tuple[bool, int, str] | None:
+    """Match every term within one field.
+
+    Returns ``(approximate, minimal_span, earliest_needle)``; exact substring
+    matches always win inside the field and fuzzy token matches are considered
+    only when an exact all-term match does not exist.
+    """
+    if not text:
+        return None
+    exact_span, exact_needle, exact_seen = _scan_events(
+        [_iter_substring_occurrences(text, term) for term in terms]
+    )
+    if exact_span is not None:
+        return False, exact_span, exact_needle
+    if not fuzzy:
+        return None
+    generators = [
+        _iter_term_occurrences(text, term, fuzzy=True) if seen else _iter_fuzzy_tokens(text, term)
+        for term, seen in zip(terms, exact_seen, strict=True)
+    ]
+    approximate_span, approximate_needle, _ = _scan_events(generators)
+    if approximate_span is not None:
+        return True, approximate_span, approximate_needle
+    return None
+
+
+def _match_aliases_new(
+    aliases: tuple[str, ...],
+    terms: tuple[str, ...],
+    *,
+    fuzzy: bool,
+) -> tuple[bool, int, int, tuple[str, ...], str] | None:
+    """Match all terms inside one alias; prefer exact, then shortest span."""
+    single = len(terms) == 1
+    term = terms[0]
+    exact: list[tuple[int, int, str, str]] = []
+    approximate: list[tuple[int, int, str, str]] = []
+    for order, alias in enumerate(aliases):
+        folded_alias = alias.casefold()
+        if single and term in folded_alias:
+            closeness = 0 if folded_alias == term else 1 if folded_alias.startswith(term) else 2
+            exact.append((closeness, order, alias, term))
+            continue
+        found = _match_terms_field(alias, terms, fuzzy=fuzzy)
+        if found is None:
+            continue
+        is_approximate, span, needle = found
+        if not is_approximate:
+            if single:
+                closeness = 0 if folded_alias == term else 1 if folded_alias.startswith(term) else 2
+                exact.append((closeness, order, alias, needle))
+            else:
+                exact.append((span, order, alias, needle))
+        elif fuzzy:
+            approximate.append((span, order, alias, needle))
+    if exact:
+        if single:
+            best_closeness = min(item[0] for item in exact)
+            matched = tuple(item[2] for item in exact if item[0] == best_closeness)
+            return (False, best_closeness, 0, matched, term)
+        best_span = min(item[0] for item in exact)
+        matched = tuple(item[2] for item in exact if item[0] == best_span)
+        return (False, 0, best_span, matched, exact[0][3])
+    if approximate:
+        best_span = min(item[0] for item in approximate)
+        matched = tuple(item[2] for item in approximate if item[0] == best_span)
+        return (True, 0, best_span, matched, approximate[0][3])
+    return None
+
+
+def _match_new(
+    row: ScanEntry,
+    entry: DiscoveredEntry | None,
+    terms: tuple[str, ...],
+    aliases: tuple[str, ...],
+    *,
+    fuzzy: bool,
+) -> tuple[MatchField, bool, int, int, tuple[str, ...], str] | None:
+    """New-mode match: field tier, exact-before-fuzzy, shortest span."""
+    name_result = _match_aliases_new(aliases, terms, fuzzy=fuzzy)
+    if name_result is not None:
+        approximate, closeness, span, matched_names, _ = name_result
+        return MatchField.NAME, approximate, closeness, span, matched_names, ""
+    description = row.description or ""
+    description_result = _match_terms_field(description, terms, fuzzy=fuzzy)
+    if description_result is not None:
+        approximate, span, needle = description_result
+        return MatchField.DESCRIPTION, approximate, 0, span, (), needle
+    body = entry.parse.body if entry is not None and entry.parse is not None else ""
+    body_result = _match_terms_field(body, terms, fuzzy=fuzzy)
+    if body_result is not None:
+        approximate, span, needle = body_result
+        return MatchField.BODY, approximate, 0, span, (), needle
+    return None
+
+
 def _copy_state(report: ResolutionReport, key: str) -> str:
     """This copy's state in one resolution report (the TUI's Home rule).
 
@@ -363,9 +658,16 @@ def build_search_report(
     agent_id: str | None = None,
     index: DiscoveryIndex | None = None,
     registry: dict[str, AgentDefinition] | None = None,
+    phrase: bool = False,
+    fuzzy: bool = False,
 ) -> SearchReport:
     """Search one discovery pass and rank the matching copies."""
-    needle = normalise_query(query).casefold()
+    if phrase and fuzzy:
+        raise ValueError("--phrase cannot be combined with --fuzzy")
+    normalised = normalise_query(query)
+    needle = normalised.casefold()
+    terms = _query_terms(normalised)
+    legacy_mode = phrase or (len(terms) == 1 and not fuzzy)
     agents = registry if registry is not None else load_registry()
     agent = _require_agent(agent_id, agents) if agent_id is not None else None
     discovery = index if index is not None else discover(home, cwd, agents)
@@ -373,23 +675,43 @@ def build_search_report(
     scan = build_scan_report(home, cwd, index=discovery, registry=agents)
     entries = {canonical_key(entry): entry for entry in discovery.entries}
 
-    ranked: list[tuple[int, int, int, SearchHit, tuple[str, ...]]] = []
+    ranked: list[tuple[int, int, int, int, int, SearchHit, tuple[str, ...]]] = []
     for position, row in enumerate(scan.skills):
         if agent_id is not None and agent_id not in row.agents:
             continue
         entry = entries.get(row.canonical_path)
         selected = (agent_id,) if agent_id is not None else row.agents
-        found = _match(row, entry, needle, _alias_names(row, entry, selected, agents))
-        if found is None:
-            continue
-        matched, closeness, matched_names = found
+        aliases = _alias_names(row, entry, selected, agents)
+        if legacy_mode:
+            found = _match(row, entry, needle, aliases)
+            if found is None:
+                continue
+            matched, closeness, matched_names = found
+            approximate = False
+            span = 0
+            snippet_needle = needle
+            order_key = (MATCH_RANK[matched], 0, closeness, 0, position)
+            hit_matched_words: tuple[str, ...] = ()
+        else:
+            new_found = _match_new(row, entry, terms, aliases, fuzzy=fuzzy)
+            if new_found is None:
+                continue
+            matched, approximate, closeness, span, matched_names, snippet_needle = new_found
+            order_key = (
+                MATCH_RANK[matched],
+                1 if approximate else 0,
+                closeness,
+                span,
+                position,
+            )
+            hit_matched_words = terms
         if matched is MatchField.NAME:
             excerpt = snippet(row.description, "")
         elif matched is MatchField.DESCRIPTION:
-            excerpt = snippet(row.description, needle)
+            excerpt = snippet(row.description, snippet_needle)
         else:
             body = entry.parse.body if entry is not None and entry.parse is not None else ""
-            excerpt = snippet(body, needle)
+            excerpt = snippet(body, snippet_needle)
         hit = SearchHit(
             name=row.name,
             match=matched,
@@ -400,9 +722,11 @@ def build_search_report(
             parse_status=row.parse_status,
             frontmatter_name=_frontmatter_name(entry, row.name),
             variant_label=row.variant_label,
+            matched_words=hit_matched_words,
+            fuzzy=approximate if not legacy_mode else False,
         )
-        ranked.append((MATCH_RANK[matched], closeness, position, hit, matched_names))
-    ranked.sort(key=lambda item: item[:3])
+        ranked.append((*order_key, hit, matched_names))
+    ranked.sort(key=lambda item: item[:5])
     hits = [(hit, matched_names) for *_order, hit, matched_names in ranked]
 
     controls_cache: dict[str, ResolvedAgentControls] = {}
@@ -445,6 +769,8 @@ def run_search(
     index: DiscoveryIndex | None = None,
     registry: dict[str, AgentDefinition] | None = None,
     max_payload_bytes: int | None = None,
+    phrase: bool = False,
+    fuzzy: bool = False,
 ) -> SearchReport:
     """Search the live machine (used by the CLI).
 
@@ -453,6 +779,8 @@ def run_search(
     payload budget the TUI capture uses; the CLI passes its production default,
     while an injected ``index`` is already-discovered data and is not rewalked.
     """
+    if phrase and fuzzy:
+        raise ValueError("--phrase cannot be combined with --fuzzy")
     normalised = normalise_query(query)
     agents = registry if registry is not None else load_registry()
     if agent_id is not None:
@@ -469,6 +797,8 @@ def run_search(
         agent_id=agent_id,
         index=chosen,
         registry=agents,
+        phrase=phrase,
+        fuzzy=fuzzy,
     )
 
 

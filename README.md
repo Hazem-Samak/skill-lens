@@ -58,7 +58,7 @@ streams are interactive. Use `skill-lens --plain` for command help.
 | Command | What it shows |
 | --- | --- |
 | `skill-lens scan [--agent <id>]... [--scope <scope>]...` | Skills across detected agents, grouped by scope; optional repeatable filters. |
-| `skill-lens search <words> [--agent <id>] [--max-payload-bytes <bytes>]` | Matches in skill names, descriptions, and text, ranked in that order. |
+| `skill-lens search <words> [--agent <id>] [--phrase] [--fuzzy] [--max-payload-bytes <bytes>]` | Matches all words in any order in names, descriptions, or text, ranked in that order; `--phrase` keeps whole-phrase matching and `--fuzzy` allows one small typo per word. |
 | `skill-lens why <skill> [--agent <id>]` | Which copy an agent uses and the evidence behind that choice; omit `--agent` to explain every reaching agent in one pass. |
 | `skill-lens diff <skill>` | A unified diff between differing copies. |
 | `skill-lens agents` | Known agents and the evidence for their precedence rules. |
@@ -104,6 +104,14 @@ evaluates only the filtered report.
 `search` applies the same **256 MiB** skill-payload limit as TUI capture. Use
 `--max-payload-bytes <bytes>` to raise it or `--max-payload-bytes 0` to disable
 it; a negative value exits `2` before any discovery walk.
+
+By default, `search` needs every word of the query in one field of a skill
+(name, description, or body), in any order. `--phrase` keeps the old exact
+phrase behavior, and `--fuzzy` allows one insertion, deletion, substitution or
+adjacent swap per word against complete word tokens, marking approximate hits
+`(fuzzy)`. Combining `--phrase` and `--fuzzy` exits `2` before discovery.
+Single-word queries and `--phrase` keep their old JSON keys; new modes add
+optional `matched_words` and `fuzzy` metadata to hit objects.
 
 `scan --json` also reports per-copy `runnable_files` and `declarations`.
 `runnable_files` lists sorted relative paths from the existing inventory whose

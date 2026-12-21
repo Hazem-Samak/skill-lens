@@ -408,22 +408,37 @@ Performs hygiene and ecosystem health diagnostics:
   byte-identical to `--json`. Default text output is unchanged. Suggestions are
   advice only: Doctor never edits a skill, runs a command or performs a repair.
 
-### 7. `skill-lens search <query> [--agent <agent_id>] [--max-payload-bytes <bytes>] [--cwd <dir>] [--sandbox <dir>] [--json]`
+### 7. `skill-lens search <query> [--agent <agent_id>] [--phrase] [--fuzzy] [--max-payload-bytes <bytes>] [--cwd <dir>] [--sandbox <dir>] [--json]`
 Answers "which of my skills can help with X?" over one discovery pass (no skill file is read again).
 
 - **Rows.** Exactly the `scan` rows: one per skill copy, same scopes, agents and order.
   Plugin and system skills are searched and keep their scope.
-- **Matching.** Case-insensitive (`casefold`) substring of the stripped query, as one
-  phrase; no fuzzy, regex or semantic matching. Searched fields, in rank order: name
-  (folder name, and the frontmatter `name` when it differs), description, then the
-  `SKILL.md` body after the frontmatter. Other files in a skill directory are not
-  searched. A copy appears once, in the tier of the first field that matched.
-- **Order.** Name > description > body; inside the name tier, exact name, then prefix,
-  then other name matches; ties keep `scan` order.
+- **Matching.** Case-insensitive (`casefold`) substring matching. By default, every
+  whitespace-separated query word must appear inside one field of a copy, including
+  within one single name alias; word order is free and missing words never match.
+  `--phrase` keeps the legacy whole-phrase query exactly, while single-word queries
+  without `--fuzzy` keep legacy behavior and JSON keys. With `--fuzzy`, each query
+  word may also match one complete alphanumeric word token by one insertion, deletion,
+  substitution or adjacent swap; two edits and prefixes of longer tokens do not match.
+  `--phrase` with `--fuzzy` exits `2` before any discovery walk. No regex or semantic
+  matching. Searched fields, in rank order: name (folder name, and the frontmatter
+  `name` when it differs), description, then the `SKILL.md` body after the frontmatter.
+  Other files in a skill directory are not searched. A copy appears once, in the tier
+  of the first field that matched.
+- **Order.** Name > description > body. Within a field, exact matches rank before
+  approximate fuzzy matches, then the shortest covering span wins, with ties keeping
+  `scan` order. Single-word legacy name matches keep exact, prefix, then other name
+  closeness. The chosen name alias follows the actual matched alias for state.
 - **Excerpt.** One cleaned line (control characters removed, whitespace collapsed) of at
-  most 80 characters around the match, or the description for a name match. A casefold
-  that expands earlier characters (`ß` becomes `ss`) is mapped back to the original
-  offsets, so the match stays in the excerpt.
+  most 80 characters around the earliest matched text (the earliest matched term or
+  approximate token), or the description for a name match. A casefold that expands
+  earlier characters (`ß` becomes `ss`) is mapped back to the original offsets, so the
+  match stays in the excerpt.
+- **Fuzzy metadata.** Approximate hits show `(fuzzy)` in the text Match column. In new
+  modes only, JSON hit objects add optional `matched_words` and `fuzzy` keys; legacy
+  single-word and `--phrase` JSON objects keep exactly their old keys. Matching remains
+  chunked and deterministic with bounded memory and no edit matrices or full occurrence
+  arrays.
 - **`--agent`.** Keeps only copies that agent reaches and adds the selected agent's
   resolution state. When the query matched a name that is one of that agent's usable
   aliases, the state is that alias's state, so it agrees with `why`; a
@@ -445,9 +460,9 @@ Answers "which of my skills can help with X?" over one discovery pass (no skill 
   is refused on stderr with exit `2` and no partial output. The other line-oriented
   commands keep their existing, unbounded discovery behaviour.
 - **Exit codes.** `0` whenever the search ran, including zero results; `2` for an empty
-  query, an unknown agent (both rejected before any filesystem walk), an invalid
-  `--max-payload-bytes`, or an oversized inventory refused before reading it. No
-  `--fail-on`.
+  query, an unknown agent, the conflicting `--phrase --fuzzy` pair (all rejected before
+  any filesystem walk), an invalid `--max-payload-bytes`, or an oversized inventory
+  refused before reading it. No `--fail-on`.
 
 ### 8. `skill-lens report [--sandbox <dir>] [--cwd <dir>] [--format md] [--json] [--output <file>] [--agent <id> --agent <id>]`
 Exports one shareable diagnostic document: the detected agents, the known-agent

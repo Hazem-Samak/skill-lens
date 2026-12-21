@@ -729,6 +729,17 @@ def search(
         str | None,
         typer.Option("--agent", help="Only skills this agent can reach, with its state."),
     ] = None,
+    phrase: Annotated[
+        bool,
+        typer.Option("--phrase", help="Match the query as one exact case-insensitive phrase."),
+    ] = False,
+    fuzzy: Annotated[
+        bool,
+        typer.Option(
+            "--fuzzy",
+            help="Allow one insertion, deletion, substitution or adjacent swap per word.",
+        ),
+    ] = False,
     max_payload_bytes: Annotated[
         int | None,
         typer.Option(
@@ -753,6 +764,15 @@ def search(
     ] = False,
 ) -> None:
     """Find skills by name, description or SKILL.md text, ranked in that order."""
+    if phrase and fuzzy:
+        error_console.print(
+            "Error: --phrase cannot be combined with --fuzzy.",
+            soft_wrap=True,
+            markup=False,
+            highlight=False,
+            emoji=False,
+        )
+        raise typer.Exit(code=int(ExitCode.USAGE))
     payload_limit = DEFAULT_MAX_SNAPSHOT_BYTES if max_payload_bytes is None else max_payload_bytes
     if payload_limit < 0:
         error_console.print(
@@ -774,6 +794,8 @@ def search(
             cwd=working_dir,
             agent_id=agent,
             max_payload_bytes=payload_limit,
+            phrase=phrase,
+            fuzzy=fuzzy,
         )
     except SearchRefused as exc:
         error_console.print(

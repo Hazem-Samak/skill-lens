@@ -134,7 +134,15 @@ def test_matching_ignores_case_and_keeps_phrases_whole(mock_home: Path) -> None:
     assert [h.name for h in build_search_report("plan database", home, home).results] == [
         "db-migrate"
     ]
-    assert build_search_report("database plan", home, home).results == ()
+    # Default multi-word queries match words in any order; --phrase keeps the
+    # legacy whole-phrase behavior.
+    assert [h.name for h in build_search_report("database plan", home, home).results] == [
+        "db-migrate"
+    ]
+    assert build_search_report("database plan", home, home, phrase=True).results == ()
+    assert [
+        h.name for h in build_search_report("plan database", home, home, phrase=True).results
+    ] == ["db-migrate"]
 
 
 def test_a_frontmatter_name_is_searched_in_the_name_tier(mock_home: Path) -> None:

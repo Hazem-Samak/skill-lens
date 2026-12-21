@@ -39,3 +39,18 @@ Prove the rest of each rendered output is unchanged after removing the prefix, i
 - Add positive and negative tests in temporary homes with set_test_home. Check failure paths, Windows and Unix behavior and installed-package parity. Read and explain snapshot and golden changes before updating them. Prove each new guard fails when the protected behavior is broken in isolation and passes after restoration. Update relevant specifications, help, README and the unreleased changelog.
 - Run pytest --cov=skill_lens (at least 90%), mypy, ruff check ., ruff format --check . and git diff --check. Report the exact revision, results and limitations. Use normal fast-forward pushes to this branch only.
 - Review the implementation and its callers independently, reproduce defects and return them for correction. Open one PR against main only after acceptance. Recheck the published diff, discussion, cross-platform CI, packaging and compatibility with the other phases. No merge, release or issue closure.
+
+## Implementation measurements
+
+Measured on the same synthetic inventory shape (83 shared folders and 600 Codex plugin folders; each helper description plus 1,024 repetitions of `x ` followed by `release notes`) on Linux, Python 3.12, three fresh-discovery runs per query, median shown. Each run is a fresh CLI process (`python -m skill_lens.cli search ... --sandbox <home> --json`) using this checkout's local virtual environment; peak RSS is the child process maximum. Absolute memory is higher than the baseline environment's 27,300 KiB because of this environment's Python/dependency layout, so compare the shape and repeatability rather than the absolute RSS.
+
+| Query | Mode | Results | Median time | Median peak RSS |
+| --- | --- | ---: | ---: | ---: |
+| `release notes` | default all-word | 683 | 1.598 s | 42,792 KiB |
+| `notes release` | default all-word | 683 | 1.582 s | 42,792 KiB |
+| `release plan` | default all-word miss | 0 | 1.042 s | 41,440 KiB |
+| `relese` | default exact miss | 0 | 1.024 s | 41,492 KiB |
+| `relese --fuzzy` | fuzzy hit | 683 | 1.983 s | 42,796 KiB |
+| `relaaze --fuzzy` | fuzzy two-edit miss | 0 | 1.387 s | 41,500 KiB |
+
+Reordered default words cost the same as the legacy phrase for hits (1.58 s vs 1.60 s), fuzzy hit adds about 0.4 s over exact hit on this fixture, and peak RSS stays flat between 41.4 and 42.8 MiB across hit and miss paths. The full per-run measurements are in `/tmp/opencode/bench_search_p2_results.json` (disposable harness not committed).

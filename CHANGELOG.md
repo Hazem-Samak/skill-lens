@@ -54,6 +54,21 @@ dated evidence below distinguishes those results from the historical records.
   blocks, and a missing skill exits zero with a clear message or an empty
   `reports` array. Explicit `--agent` output, errors and sandbox behavior are
   unchanged.
+- **All-word and fuzzy search (issue #17).** `skill-lens search` now requires
+  every whitespace-separated query word within one field (name alias,
+  description or body) in any order, keeping case-folded substring matching and
+  existing phrase hits. `--phrase` preserves the exact legacy whole-phrase
+  behavior and JSON keys; `--fuzzy` allows one insertion, deletion,
+  substitution or adjacent swap per word against complete word tokens, marks
+  approximate text hits `(fuzzy)` and adds optional `matched_words`/`fuzzy`
+  metadata in new modes only. Ranking stays name, description, body; within a
+  field exact matches beat approximate ones, then the shortest covering span
+  with stable scan ties. Single-word legacy behavior, snippets, ordering,
+  payload refusal and the 256 MiB limit are preserved, the Home slash filter is
+  unchanged, and `--phrase` with `--fuzzy` exits `2` before discovery. Matching
+  is streaming and chunked without edit matrices or full position arrays;
+  measurements are recorded in the plan and the CLI specification documents
+  the modes.
 - **Changes against a saved report (issue #13).** `skill-lens changes --against
   <saved-report.json> [--sandbox <dir>] [--cwd <dir>] [--json]` validates the
   saved Skill Lens report before any discovery walk, computes the current

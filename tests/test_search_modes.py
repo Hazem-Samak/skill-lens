@@ -1,0 +1,257 @@
+"""Issue #17: all-word default search, --phrase compatibility and --fuzzy tokens."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+import skill_lens.core.search as search_module
+from skill_lens.cli import app
+from skill_lens.core.search import SNIPPET_WIDTH, build_search_report, run_search
+from tests.fixtures.builders import make_skill, symlink
+from tests.fixtures.plain_runner import PlainRunner
+
+runner = PlainRunner()
+
+
+def _search(home: Path, *args: str):
+    return runner.invoke(app, ["search", *args, "--sandbox", str(home)])
+
+
+def _json(home: Path, *args: str) -> dict:
+    result = _search(home, *args, "--json")
+    assert result.exit_code == 0, result.stdout + result.stderr
+    return json.loads(result.stdout)
+
+
+def test_default_words_any_order_and_missing_or_mixed_fields(mock_home: Path) -> None:
+    home = mock_home.resolve()
+    claude = home / ".claude" / "skills"
+    make_skill(claude / "alpha", "alpha", "First word only.")
+    make_skill(claude / "beta", "beta", "Second word only.")
+    make_skill(claude / "mixed", "alpha-beta", "Has alpha in name.")
+    make_skill(
+        claude / "body",
+        "body",
+        "Other.",
+        body="Remote notes describe the release process.\n",
+    )
+
+    names = [hit.name for hit in build_search_report("release notes", home, home).results]
+    assert names == ["body"]
+    assert build_search_report("remote release", home, home).results[0].name == "body"
+    assert build_search_report("remote missing", home, home).results == ()
+    # One term in the name and one only in the description is not one field.
+    assert build_search_report("alpha only", home, home).results == ()
+    # Missing one word never matches.
+    assert build_search_report("release silence", home, home).results == ()
+
+
+def test_phrase_and_single_word_keep_legacy_keys_and_ordering(mock_home: Path) -> None:
+    home = mock_home.resolve()
+    claude = home / ".claude" / "skills"
+    make_skill(claude / "db", "db", "Plan DATABASE moves.")
+    make_skill(claude / "db-notes", "db-notes", "Notes.", body="Run plan database checks.\n")
+
+    legacy_keys = {
+        "agent",
+        "counts",
+        "cwd",
+        "home",
+        "query",
+        "results",
+        "total",
+        "unreadable",
+    }
+    hit_keys = {
+        "agents",
+        "canonical_path",
+        "frontmatter_name",
+        "match",
+        "name",
+        "parse_status",
+        "scope",
+        "snippet",
+        "state",
+        "states",
+        "variant_label",
+    }
+    single = _json(home, "database")
+    assert set(single) == legacy_keys
+    assert set(single["results"][0]) == hit_keys
+
+    phrase = _json(home, "plan database", "--phrase")
+    assert set(phrase) == legacy_keys
+    assert [hit["name"] for hit in phrase["results"]] == ["db", "db-notes"]
+    assert all(set(hit) == hit_keys for hit in phrase["results"])
+    reversed_phrase = _json(home, "database plan", "--phrase")
+    assert reversed_phrase["results"] == []
+
+    default = _json(home, "database plan")
+    assert [hit["name"] for hit in default["results"]] == ["db", "db-notes"]
+    for hit in default["results"]:
+        assert hit["matched_words"] == ["database", "plan"]
+        assert hit["fuzzy"] is False
+
+
+def test_ranking_exact_before_fuzzy_shortest_span_and_stable_ties(mock_home: Path) -> None:
+    home = mock_home.resolve()
+    claude = home / ".claude" / "skills"
+    make_skill(claude / "close", "close", "alpha beta close.")
+    make_skill(claude / "far", "far", "alpha one two three beta far.")
+    make_skill(claude / "tie-b", "tie-b", "alpha beta tie.")
+    make_skill(claude / "tie-a", "tie-a", "alpha beta tie.")
+    make_skill(claude / "exact-desc", "exact-desc", "relese exact.")
+    make_skill(claude / "fuzzy-desc", "fuzzy-desc", "release fuzzy.")
+    make_skill(claude / "exact-name", "relese", "A name exact.")
+    make_skill(claude / "fuzzy-name", "release", "A name fuzzy.")
+
+    ordered = [hit.name for hit in build_search_report("beta alpha", home, home).results]
+    assert ordered == ["close", "tie-a", "tie-b", "far"]
+
+    fuzzy_names = [
+        hit.name for hit in build_search_report("relese", home, home, fuzzy=True).results
+    ]
+    # Name tier beats description tier; exact beats approximate inside a field.
+    assert fuzzy_names[:2] == ["exact-name", "fuzzy-name"]
+    assert fuzzy_names[2:] == ["exact-desc", "fuzzy-desc"]
+
+
+def test_fuzzy_all_four_edits_and_two_edit_misses(mock_home: Path) -> None:
+    home = mock_home.resolve()
+    claude = home / ".claude" / "skills"
+    make_skill(claude / "one-target", "one-target", "Read release notes.")
+    hits = {
+        edit: _json(home, query, "--fuzzy")
+        for edit, query in {
+            "insertion": "relese",
+            "deletion": "releasse",
+            "substitution": "releasa",
+            "swap": "reelase",
+        }.items()
+    }
+    for edit, payload in hits.items():
+        assert [hit["name"] for hit in payload["results"]] == ["one-target"], edit
+        assert payload["results"][0]["fuzzy"] is True
+        assert payload["results"][0]["matched_words"] == [payload["query"].casefold()]
+    for miss in ("relaaze", "relesing", "prerelease", "zzzz"):
+        assert _json(home, miss, "--fuzzy")["results"] == [], miss
+
+    # Complete word tokens only: a prefix of a longer token does not count.
+    make_skill(claude / "long-token", "long-token", "Only prerelease here.")
+    assert [hit["name"] for hit in _json(home, "relese", "--fuzzy")["results"]] == ["one-target"]
+
+
+def test_fuzzy_text_marks_approximate_hit_and_excerpt_shows_earliest_word(
+    mock_home: Path,
+) -> None:
+    home = mock_home.resolve()
+    make_skill(
+        home / ".claude" / "skills" / "notes",
+        "notes",
+        "First release candidate for the release notes.",
+    )
+    result = _search(home, "relese", "--fuzzy")
+    assert result.exit_code == 0
+    assert "(fuzzy)" in result.stdout
+    assert "release" in result.stdout.lower()
+    hit = _json(home, "relese", "--fuzzy")["results"][0]
+    assert hit["fuzzy"] is True
+    assert hit["matched_words"] == ["relese"]
+    assert "release" in hit["snippet"].lower()
+    assert len(hit["snippet"]) <= SNIPPET_WIDTH
+
+    # Multi-word earliest matched text, not the whole query phrase.
+    make_skill(
+        home / ".claude" / "skills" / "multi",
+        "multi",
+        "beta comes early, then some filler, then alpha appears later.",
+    )
+    multi = _json(home, "alpha beta")["results"]
+    multi_hit = next(hit for hit in multi if hit["name"] == "multi")
+    assert "beta" in multi_hit["snippet"]
+    assert len(multi_hit["snippet"]) <= SNIPPET_WIDTH
+
+
+def test_alias_split_and_actual_matching_alias_state(mock_home: Path) -> None:
+    home = mock_home.resolve()
+    claude = home / ".claude" / "skills"
+    make_skill(claude / "alpha-one", "alpha-one", "Alpha only.")
+    split_canonical = home / ".agents" / "skills" / "shared-copy"
+    make_skill(split_canonical, "shared-copy", "Shared copy.")
+    symlink(split_canonical, claude / "alpha-alias")
+    symlink(split_canonical, claude / "beta-alias")
+    both_canonical = home / ".agents" / "skills" / "both-copy"
+    make_skill(both_canonical, "both-copy", "Shared both.")
+    symlink(both_canonical, claude / "alpha-beta-both")
+    # Terms split across two different aliases are not a single-alias name hit.
+    split = _json(home, "alpha beta")
+    assert "shared-copy" not in {hit["name"] for hit in split["results"]}
+    # Both terms inside one alias match that copy, with the selected state.
+    matched = _json(home, "alpha beta", "--agent", "claude")
+    assert [hit["name"] for hit in matched["results"]] == ["alpha-beta-both"]
+    assert matched["results"][0]["state"] not in (None, "unknown")
+
+
+def test_unicode_casefold_and_chunk_boundaries_and_repeatability(mock_home: Path) -> None:
+    home = mock_home.resolve()
+    claude = home / ".claude" / "skills"
+    make_skill(claude / "german", "german", "Read Straße notes.")
+    # Token and phrase straddle the 8192-character folding chunk boundary.
+    boundary = "x" * 8189 + " release notes tail"
+    make_skill(claude / "boundary", "boundary", "Boundary.", body=boundary)
+    make_skill(claude / "expanding", "expanding", "Prefix " + "ß" * 3000 + " release notes.")
+
+    assert [h.name for h in build_search_report("strasse", home, home).results] == ["german"]
+    fuzzy_german = build_search_report("strase", home, home, fuzzy=True).results
+    assert [h.name for h in fuzzy_german] == ["german"]
+    assert "Straße" in fuzzy_german[0].snippet
+
+    chunked = build_search_report("notes release", home, home).results
+    assert "boundary" in {hit.name for hit in chunked}
+    chunked_fuzzy = build_search_report("relese", home, home, fuzzy=True).results
+    assert "boundary" in {hit.name for hit in chunked_fuzzy}
+    assert [
+        h.name
+        for h in build_search_report("release notes", home, home).results
+        if h.name == "expanding"
+    ] == ["expanding"]
+
+    first = _json(home, "release notes")
+    second = _json(home, "release notes")
+    assert first == second
+
+
+def test_phrase_with_fuzzy_is_rejected_before_discovery(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def forbid(*args, **kwargs):
+        raise AssertionError("discovery must not run for conflicting flags")
+
+    monkeypatch.setattr(search_module, "discover", forbid)
+    monkeypatch.setattr(search_module, "live_discovery", forbid)
+    result = _search(mock_home, "release notes", "--phrase", "--fuzzy")
+    assert result.exit_code == 2
+    assert "--phrase cannot be combined with --fuzzy" in result.stderr
+    with pytest.raises(ValueError, match="--phrase cannot be combined"):
+        run_search("release notes", mock_home, phrase=True, fuzzy=True)
+    with pytest.raises(ValueError, match="--phrase cannot be combined"):
+        build_search_report("release notes", mock_home, mock_home, phrase=True, fuzzy=True)
+
+
+def test_default_multiword_and_fuzzy_still_refuse_oversized_inventory(
+    mock_home: Path,
+) -> None:
+    make_skill(
+        mock_home / ".claude" / "skills" / "huge",
+        "huge",
+        "Huge.",
+        body="release notes " * 100,
+    )
+    result = _search(mock_home, "notes release", "--max-payload-bytes", "10", "--json")
+    assert result.exit_code == 2
+    assert "max-payload-bytes" in result.stderr
+    fuzzy = _search(mock_home, "relese", "--fuzzy", "--max-payload-bytes", "10")
+    assert fuzzy.exit_code == 2
