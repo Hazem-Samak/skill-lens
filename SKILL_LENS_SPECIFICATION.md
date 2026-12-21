@@ -429,6 +429,38 @@ ids in registry order (including a known agent with no hits).
   error or unknown/empty agent id, decided before any folder walk. No
   `--fail-on`.
 
+### 10. `skill-lens changes --against <saved-report.json> [--sandbox <dir>] [--cwd <dir>] [--json]`
+Compares the current machine with a report saved earlier and prints six groups
+in fixed order: `added`, `removed`, `changed`, `newly_broken`, `fixed` and
+`agent_coverage`.
+
+- **Baseline validation.** Before discovery, the supplied path must be a
+  readable regular UTF-8 file containing valid JSON shaped like a Skill Lens
+  report. Nested types and identities, including agent ids, unique scan copy
+  paths, scopes, Doctor severity/evidence and compare relations, are checked.
+  Deeply nested input, malformed JSON, non-regular files, unreadable files and
+  unrelated JSON exit `2` on stderr with no partial output. Unknown extra fields
+  are accepted. Older reports without the new scan fields and reports with or
+  without `compare` are accepted. Paths named inside a report are never opened.
+- **Comparison.** The current report is built once through `core/report.py`.
+  Copies match by canonical path (with scan's entrypoint fallback for unresolved
+  links). Moves are `removed` plus `added`. For common copies, two available
+  content hashes that differ make `changed`; missing hashes or incomplete
+  traversal are listed under `unverified` instead of being called edits. Agent
+  sets are compared for common copies and report `lost_agents` and
+  `gained_agents`.
+- **Doctor findings.** Findings match by stable identity `(code, rule_id, path,
+  severity)` and multiset counts, ignoring message/detail prose, suggestions,
+  timestamps and order. New and fixed informational findings are worded
+  separately from actual errors and warnings in text.
+- **Warnings and JSON.** Version, platform or home differences appear as
+  warnings before results and in `warnings`. `ChangesReport` is a frozen model
+  whose canonical JSON has `baseline`, `current`, `warnings`, all six groups
+  and `unverified`; each snapshot records `generated_at`,
+  `skill_lens_version`, `platform` and `home`.
+- **Exit codes.** `0` whenever the comparison ran, including differences or no
+  differences; `2` for bad usage or an invalid baseline. No `--fail-on`.
+
 ---
 
 ## 7. Implementation Roadmap & Acceptance Gates

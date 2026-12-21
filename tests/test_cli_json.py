@@ -26,6 +26,7 @@ import skill_lens.cli as cli
 from skill_lens.cli import app
 from skill_lens.core.compare import run_compare as core_run_compare
 from skill_lens.core.doctor import run_doctor as core_run_doctor
+from skill_lens.core.report import build_report as core_build_report
 from skill_lens.models import dumps as canonical_dumps
 from skill_lens.models.agents import agents_payload as model_agents_payload
 from tests.fixtures.builders import write_skill
@@ -361,6 +362,38 @@ def test_report_json_bytes_are_canonical(mock_home: Path, monkeypatch: pytest.Mo
     assert _tree(home) == before
 
 
+def test_changes_json_bytes_are_canonical(mock_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = mock_home.resolve()
+    _build_farm(home)
+    baseline = core_build_report(home, home)
+    saved = home / "saved.json"
+    saved.write_text(canonical_dumps(baseline.to_dict()), encoding="utf-8")
+    write_skill(
+        home / ".claude" / "skills" / "shortcodes",
+        _document("shortcodes", ADVERSARIAL_TEXT, "changed body\n"),
+    )
+    before = _tree(home)
+    result, expected, payload = _invoke_capturing(
+        monkeypatch,
+        [
+            "changes",
+            "--against",
+            str(saved),
+            "--sandbox",
+            str(home),
+            "--cwd",
+            str(home),
+            "--json",
+        ],
+    )
+    assert payload["changed"]
+    assert result.stdout_bytes == expected
+    assert result.stderr_bytes == b""
+    assert b"\r" not in result.stdout_bytes
+    assert result.stdout_bytes.endswith(b"\n") and not result.stdout_bytes.endswith(b"\n\n")
+    assert _tree(home) == before
+
+
 def test_matrix_json_bytes_are_canonical(mock_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     home = mock_home.resolve()
     _build_farm(home)
@@ -591,7 +624,7 @@ def test_all_cli_error_console_prints_disable_emoji_markup_and_highlight() -> No
         and isinstance(node.func.value, ast.Name)
         and node.func.value.id == "error_console"
     ]
-    assert len(calls) == 17, f"expected 17 CLI error_console.print calls, visited {len(calls)}"
+    assert len(calls) == 18, f"expected 18 CLI error_console.print calls, visited {len(calls)}"
     failures: list[str] = []
     for call in calls:
         keywords = {kw.arg: kw.value for kw in call.keywords if kw.arg is not None}

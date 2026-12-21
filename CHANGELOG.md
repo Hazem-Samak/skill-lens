@@ -17,6 +17,19 @@ dated evidence below distinguishes those results from the historical records.
 
 ### Added
 
+- **Changes against a saved report (issue #13).** `skill-lens changes --against
+  <saved-report.json> [--sandbox <dir>] [--cwd <dir>] [--json]` validates the
+  saved Skill Lens report before any discovery walk, computes the current
+  report once, and lists added, removed, changed, newly broken, fixed and agent
+  coverage changes in fixed order. Moves are removed plus added; incomplete
+  observations and missing hashes are reported separately as unverified rather
+  than as edits. Doctor findings compare by code, rule, path and severity,
+  ignoring volatile prose and order while respecting duplicates and keeping
+  informational changes distinct from damage. Version, platform and home
+  differences warn before results and in JSON. Older reports without new scan
+  fields and reports with or without compare are accepted; invalid input exits
+  `2` with clean stderr and no partial output. The command always exits `0` when
+  the comparison ran and has no `--fail-on`.
 - **Agent matrix (issue #14).** `skill-lens matrix [--agent <id>]...
   [--only-diverged] [--json]` shows every scan copy in scan order against
   detected agents in registry order, or unique explicit columns. Each cell

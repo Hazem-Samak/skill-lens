@@ -17,6 +17,7 @@ import typer
 
 from skill_lens import __version__
 from skill_lens.core import paths
+from skill_lens.core.changes import BaselineReportError, run_changes
 from skill_lens.core.compare import run_compare, validate_compare_agents
 from skill_lens.core.diff import build_diff_report
 from skill_lens.core.discovery import SearchRefused
@@ -38,6 +39,7 @@ from skill_lens.render import (
     _safe,
     make_console,
     render_agents,
+    render_changes,
     render_compare,
     render_diff,
     render_doctor,
@@ -654,6 +656,48 @@ def matrix(
         _emit_json(report.to_dict())
         return
     render_matrix(report, console)
+
+
+@app.command()
+def changes(
+    against: Annotated[
+        Path,
+        typer.Option("--against", help="Saved report JSON file to compare against."),
+    ],
+    sandbox: Annotated[
+        Path | None,
+        typer.Option("--sandbox", help="Treat this directory as a mock $HOME."),
+    ] = None,
+    cwd: Annotated[
+        Path | None,
+        typer.Option("--cwd", help=_CWD_HELP),
+    ] = None,
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON."),
+    ] = False,
+) -> None:
+    """Compare the current machine with a report saved earlier."""
+    _apply_sandbox(sandbox)
+    home = _effective_home()
+    working_dir = _effective_cwd(cwd, sandbox)
+    if sandbox is not None:
+        _assert_inside_sandbox(working_dir, home)
+    try:
+        report = run_changes(against, cwd=working_dir)
+    except (BaselineReportError, KeyError, ValueError) as exc:
+        error_console.print(
+            _safe(f"Error: {exc.args[0]}"),
+            soft_wrap=True,
+            markup=False,
+            highlight=False,
+            emoji=False,
+        )
+        raise typer.Exit(code=int(ExitCode.USAGE)) from None
+    if as_json:
+        _emit_json(report.to_dict())
+        return
+    render_changes(report, console)
 
 
 @app.command()

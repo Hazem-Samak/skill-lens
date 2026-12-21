@@ -1,0 +1,118 @@
+{
+  "added": [
+    {
+      "agents": [
+        "claude",
+        "opencode"
+      ],
+      "canonical_path": ".claude/skills/added",
+      "content_hash": "sha256:b83ddea6e950e8ce37659727a3b3db7d885f8dfc65b96745e918b746d8920362",
+      "name": "added",
+      "parse_status": "valid",
+      "scope": "user"
+    },
+    {
+      "agents": [
+        "claude",
+        "opencode"
+      ],
+      "canonical_path": ".claude/skills/dup",
+      "content_hash": "sha256:583727cbb2a0a234a30b7ac0f33c89aabdb3a62bbb56f28bfb0ff0b44a3ff5d9",
+      "name": "dup",
+      "parse_status": "valid",
+      "scope": "user"
+    },
+    {
+      "agents": [
+        "claude",
+        "opencode"
+      ],
+      "canonical_path": ".claude/skills/new-broken",
+      "content_hash": "sha256:6463a85daee74d074f994fc1b94a651853d66bd19407d3c6cc602e30a6ea85e1",
+      "name": "new-broken",
+      "parse_status": "missing_description",
+      "scope": "user"
+    }
+  ],
+  "agent_coverage": [
+    {
+      "canonical_path": ".agents/skills/coverage",
+      "gained_agents": [
+        "claude"
+      ],
+      "lost_agents": [],
+      "name": "coverage"
+    }
+  ],
+  "baseline": {
+    "generated_at": "2026-11-19T14:20:00+00:00",
+    "home": ".",
+    "platform": "TestPlatform-1.0",
+    "skill_lens_version": "0.3.0"
+  },
+  "changed": [
+    {
+      "after_hash": "sha256:31bb0a0e19274a54457125cebd7098719d951f3badb04e2481a351fdb3a0b7a5",
+      "before_hash": "sha256:c2be51053105a624e75bb6477ce449a2dcf532888f3ea54d483f48eac7d33384",
+      "canonical_path": ".claude/skills/edited",
+      "name": "edited",
+      "scope": "user"
+    },
+    {
+      "after_hash": "sha256:a7ae0bc889df42b305507fd117357e8d78b51db64c08b52253f945786c1ae11e",
+      "before_hash": "sha256:3a9579eff2ec4c4ed1657a617596877088a786e4b6adb07ad9f80f0dfec89e37",
+      "canonical_path": ".claude/skills/fixed-broken",
+      "name": "fixed-broken",
+      "scope": "user"
+    }
+  ],
+  "current": {
+    "generated_at": "2026-11-26T09:00:00+00:00",
+    "home": ".",
+    "platform": "TestPlatform-1.0",
+    "skill_lens_version": "0.3.0"
+  },
+  "fixed": [
+    {
+      "code": "malformed_frontmatter",
+      "evidence": "empirical",
+      "message": "'~/.claude/skills/fixed-broken' is missing the standard 'description' field -- portable agents will skip 'fixed-broken' (accepted at runtime by claude, opencode).",
+      "path": "~/.claude/skills/fixed-broken",
+      "rule_id": "doctor_frontmatter",
+      "severity": "error"
+    }
+  ],
+  "newly_broken": [
+    {
+      "code": "malformed_frontmatter",
+      "evidence": "empirical",
+      "message": "'~/.claude/skills/new-broken' is missing the standard 'description' field -- portable agents will skip 'new-broken' (accepted at runtime by claude, opencode).",
+      "path": "~/.claude/skills/new-broken",
+      "rule_id": "doctor_frontmatter",
+      "severity": "error"
+    },
+    {
+      "code": "symlink_farm",
+      "evidence": "empirical",
+      "message": "1 skills are shared through symlink farms (1 links point into one library) -- that is the installer's normal layout, not a defect.",
+      "path": null,
+      "rule_id": "doctor_symlink_farm",
+      "severity": "info"
+    }
+  ],
+  "removed": [
+    {
+      "agents": [
+        "claude",
+        "opencode"
+      ],
+      "canonical_path": ".claude/skills/removed",
+      "content_hash": "sha256:983054b36ae3941e404c3fe32f5e1036b82b8a688d87456568a79ac49a1d5f49",
+      "name": "removed",
+      "parse_status": "valid",
+      "scope": "user"
+    }
+  ],
+  "unverified": [],
+  "warnings": []
+}
