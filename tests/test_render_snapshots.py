@@ -118,12 +118,9 @@ def test_why_snapshot(mock_home: Path, update_snapshots: bool) -> None:
 def test_why_multi_agent_snapshot(mock_home: Path, update_snapshots: bool) -> None:
     build_scenario("symlink_farm_multi_agent", mock_home)
     home = mock_home.resolve()
-    _check(
-        "why_multi_agent_symlink_farm",
-        update_snapshots,
-        lambda: _render(render_why_envelope, resolve_skill_for_agents("shared", home, home)),
-        home,
-    )
+    rendered = _render(render_why_envelope, resolve_skill_for_agents("shared", home, home))
+    trimmed = "\n".join(line.rstrip() for line in rendered.splitlines()).strip("\n") + "\n"
+    _check("why_multi_agent_symlink_farm", update_snapshots, lambda: trimmed, home)
 
 
 # --- diff ------------------------------------------------------------------

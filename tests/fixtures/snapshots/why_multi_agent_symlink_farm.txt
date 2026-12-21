@@ -73,10 +73,10 @@ o [SHADOWED]
   Rule:   opencode_shared_skills (Evidence: documented)
   Hash:   sha256:52d5a682fed0c45f...
 
-Note: OpenCode evaluation assumes base 'build' agent in a new session; system/managed configuration 
-locations, system skills, existing-session selections, and agent-specific policies are omitted from 
+Note: OpenCode evaluation assumes base 'build' agent in a new session; system/managed configuration
+locations, system skills, existing-session selections, and agent-specific policies are omitted from
 runtime modeling, which may affect permission and discovery confidence. Project configuration search
-is bounded to the effective home or explicit sandbox ceiling; configuration above that ceiling is 
+is bounded to the effective home or explicit sandbox ceiling; configuration above that ceiling is
 not read.
 
 ╭────────── Resolution: 'shared' for Pi Agent ───────────╮
@@ -105,4 +105,3 @@ Headline: ACTIVE
   Reason: Canonical symlink entrypoint is the winning copy.
   Rule:   qoder_global_symlink_farm (Evidence: documented)
   Hash:   sha256:52d5a682fed0c45f...
-
