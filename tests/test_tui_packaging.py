@@ -582,7 +582,7 @@ def test_installed_extra_output_parity(mock_home: Path, monkeypatch: pytest.Monk
     """Focused in-process output parity check: verifying core command renders
     and goldens remain unchanged with Textual installed.
 
-    Full comprehensive parity across all 22 snapshots and 18 goldens is executed
+    Full comprehensive parity across all 23 snapshots and 19 goldens is executed
     by the installed wheel packaging lanes in CI and smoke_wheel.py.
     """
     assert importlib.util.find_spec("textual") is not None, (
@@ -596,6 +596,7 @@ def test_installed_extra_output_parity(mock_home: Path, monkeypatch: pytest.Monk
         test_phase3_gate,
         test_phase4_gate,
         test_render_snapshots,
+        test_why_agents,
     )
 
     def _make_home(label: str) -> Path:
@@ -653,6 +654,9 @@ def test_installed_extra_output_parity(mock_home: Path, monkeypatch: pytest.Monk
         test_changes.test_changes_golden_all_groups_and_frozen_round_trip(
             _make_home("golden_changes"), update_goldens=False
         )
+        test_why_agents.test_why_multi_agent_golden_matches_cli_json(
+            _make_home("golden_why_multi"), update_goldens=False
+        )
 
         snapshots = list(SNAPSHOT_DIR.glob("*.txt"))
         assert len(snapshots) == 23, f"Expected 23 snapshots; found {len(snapshots)}"
@@ -662,8 +666,9 @@ def test_installed_extra_output_parity(mock_home: Path, monkeypatch: pytest.Monk
             + list((GOLDEN_DIR / "phase4").glob("*.json"))
             + list((GOLDEN_DIR / "matrix").glob("*.json"))
             + list((GOLDEN_DIR / "changes").glob("*.json"))
+            + list((GOLDEN_DIR / "why").glob("*.json"))
         )
-        assert len(goldens) == 18, f"Expected 18 golden JSON files; found {len(goldens)}"
+        assert len(goldens) == 19, f"Expected 19 golden JSON files; found {len(goldens)}"
     finally:
         paths.set_sandbox(None)
 

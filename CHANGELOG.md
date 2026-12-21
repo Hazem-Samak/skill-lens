@@ -52,8 +52,11 @@ dated evidence below distinguishes those results from the historical records.
   identical to the explicit `--agent` invocation; JSON returns a frozen
   `skill_name`/`cwd`/`reports` envelope, text reuses the existing detailed
   blocks, and a missing skill exits zero with a clear message or an empty
-  `reports` array. Explicit `--agent` output, errors and sandbox behavior are
-  unchanged.
+  `reports` array. Configuration controls are read only for agents that reach
+  the skill, so malformed or unresolvable Codex config for an unrelated agent
+  cannot break the command; a reached Codex agent keeps the existing
+  malformed-config and unresolvable-path diagnostics. Explicit `--agent` output,
+  errors and sandbox behavior are unchanged.
 - **All-word and fuzzy search (issue #17).** `skill-lens search` now requires
   every whitespace-separated query word within one field (name alias,
   description or body) in any order, keeping case-folded substring matching and

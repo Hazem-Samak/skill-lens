@@ -1015,15 +1015,27 @@ def resolve_skill_for_agents(
 
     One discovery walk, candidate lookup and registry are shared across all
     agents; each report is identical to calling :func:`resolve_skill`
-    explicitly for that agent. Agents whose only candidates sit in unsearched
-    roots are omitted, so an unrelated unsearched row never appears. A missing
-    skill returns an envelope with an empty ``reports`` tuple.
+    explicitly for that agent. Only agents with a searched candidate matching
+    ``name`` have their configuration controls read. Agents whose only
+    candidates sit in unsearched roots are omitted, so an unrelated unsearched
+    row never appears. A missing skill returns an envelope with an empty
+    ``reports`` tuple.
     """
     agents: dict[str, AgentDefinition] = dict(registry if registry is not None else load_registry())
     discovery = index if index is not None else discover(home, cwd, agents)
     candidate_lookup = build_candidate_lookup(discovery.entries)
+    eligible_agents: set[str] = set()
+    for slot in candidate_lookup.slots_for(name):
+        if not isinstance(slot, SearchedCandidateSlot):
+            continue
+        agent = agents.get(slot.agent_id)
+        if agent is None:
+            continue
+        if name not in slot.identity_names(agent.identity_source):
+            continue
+        eligible_agents.add(slot.agent_id)
     reports: list[ResolutionReport] = []
-    for agent_id in sorted(agents):
+    for agent_id in sorted(eligible_agents):
         agent = agents[agent_id]
         report = resolve_skill(
             name,

@@ -3,19 +3,49 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
 
 import skill_lens.core.resolver as resolver_module
 from skill_lens.cli import app
+from skill_lens.core.config import decode_codex_config_with_status, resolve_agent_controls
 from skill_lens.models.resolution import WhyEnvelope
 from skill_lens.registry.loader import load_registry
 from tests.fixtures.builders import make_skill
+from tests.fixtures.oshelpers import toml_text
 from tests.fixtures.plain_runner import PlainRunner
 from tests.fixtures.scenarios import build_scenario
 
 runner = PlainRunner()
+GOLDEN_DIR = Path(__file__).parent / "fixtures" / "golden" / "why"
+
+
+def _normalize(value: object, home: Path) -> object:
+    if isinstance(value, dict):
+        return {key: _normalize(item, home) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_normalize(item, home) for item in value]
+    if isinstance(value, str):
+        for root in (str(home), str(home.resolve())):
+            if value == root:
+                return "."
+            prefix = root + os.sep
+            if value.startswith(prefix):
+                return Path(value).relative_to(root).as_posix()
+    return value
+
+
+def _write_codex_config(home: Path, config_kind: str) -> None:
+    if config_kind == "deep":
+        text = "unrelated = " + "[" * 600 + "1" + "]" * 600 + "\n"
+    else:
+        path_value = toml_text(home / ".codex" / "skills" / "ship") + "\\u0000bad"
+        text = f'[[skills.config]]\npath = "{path_value}"\nenabled = false\n'
+    config_path = home / ".codex" / "config.toml"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text(text, encoding="utf-8")
 
 
 def _invoke(home: Path, *args: str, cwd: Path | None = None):
@@ -171,3 +201,107 @@ def test_envelope_round_trip_and_registry_order() -> None:
     envelope = WhyEnvelope("x", "/tmp/cwd", ())
     assert envelope.to_dict() == {"skill_name": "x", "cwd": "/tmp/cwd", "reports": []}
     assert WhyEnvelope.from_dict(envelope.to_dict()) == envelope
+
+
+@pytest.mark.parametrize("config_kind", ["deep", "nul"])
+def test_multi_agent_skips_unrelated_codex_config_errors(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch, config_kind: str
+) -> None:
+    home = mock_home.resolve()
+    make_skill(home / ".claude" / "skills" / "ship", "ship", "Claude ship.")
+    _write_codex_config(home, config_kind)
+    resolved_agents: list[str] = []
+    real_resolve_controls = resolver_module.resolve_agent_controls
+
+    def tracking_resolve_controls(agent, home_path, cwd, *args, **kwargs):
+        resolved_agents.append(agent.id)
+        return real_resolve_controls(agent, home_path, cwd, *args, **kwargs)
+
+    monkeypatch.setattr(resolver_module, "resolve_agent_controls", tracking_resolve_controls)
+
+    result = _invoke(home, "ship", "--json")
+    assert result.exit_code == 0, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    agent_ids = [report["agent"] for report in payload["reports"]]
+    assert "claude" in agent_ids
+    assert "codex" not in agent_ids
+    assert agent_ids == sorted(agent_ids)
+    assert set(resolved_agents) == set(agent_ids)
+    for report in payload["reports"]:
+        explicit = _invoke(home, "ship", "--agent", report["agent"], "--json")
+        assert explicit.exit_code == 0, explicit.stdout + explicit.stderr
+        assert json.loads(explicit.stdout) == report
+    assert "unrelated =" not in result.stdout
+    assert "\\u0000" not in result.stdout
+
+    resolved_agents.clear()
+    missing = _invoke(home, "missing", "--json")
+    assert missing.exit_code == 0, missing.stdout + missing.stderr
+    assert json.loads(missing.stdout)["reports"] == []
+    assert resolved_agents == []
+
+
+@pytest.mark.parametrize("config_kind", ["deep", "nul"])
+def test_multi_agent_reached_codex_config_errors_match_explicit(
+    mock_home: Path, config_kind: str
+) -> None:
+    home = mock_home.resolve()
+    make_skill(home / ".codex" / "skills" / "ship", "ship", "Codex ship.")
+    _write_codex_config(home, config_kind)
+    controls = resolve_agent_controls(load_registry()["codex"], home, home)
+    if config_kind == "deep":
+        assert controls.errors
+        assert any("malformed" in note for note in controls.notes)
+    else:
+        assert "Unresolvable path in Codex config is unsupported" in controls.unsupported_controls
+        assert any("could not be resolved" in note for note in controls.notes)
+
+    result = _invoke(home, "ship", "--json")
+    assert result.exit_code == 0, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    assert [report["agent"] for report in payload["reports"]] == ["codex"]
+    for report in payload["reports"]:
+        explicit = _invoke(home, "ship", "--agent", report["agent"], "--json")
+        assert explicit.exit_code == 0, explicit.stdout + explicit.stderr
+        assert json.loads(explicit.stdout) == report
+    codex_report = payload["reports"][0]
+    assert [candidate["permission"] for candidate in codex_report["candidates"]] == ["unknown"]
+    expected_note = (
+        "is malformed; configuration confidence is unknown."
+        if config_kind == "deep"
+        else "Path in Codex config could not be resolved"
+    )
+    assert any(expected_note in note for note in codex_report["notes"])
+    assert "unrelated =" not in result.stdout
+    assert "\\u0000" not in result.stdout
+
+
+def test_codex_config_decoder_treats_excessive_nesting_as_malformed() -> None:
+    data = b"unrelated = " + b"[" * 600 + b"1" + b"]" * 600 + b"\n"
+    assert decode_codex_config_with_status(data) == ({}, [], "malformed")
+
+
+def test_why_multi_agent_golden_matches_cli_json(mock_home: Path, update_goldens: bool) -> None:
+    build_scenario("symlink_farm_multi_agent", mock_home)
+    home = mock_home.resolve()
+    envelope = resolver_module.resolve_skill_for_agents("shared", home, home)
+    normalized = _normalize(envelope.to_dict(), home)
+    path = GOLDEN_DIR / "why_multi_agent_symlink_farm.json"
+    if update_goldens:
+        GOLDEN_DIR.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(normalized, sort_keys=True, indent=2), encoding="utf-8")
+    assert path.exists(), "run --update-goldens after reviewing the why JSON"
+    text = path.read_text(encoding="utf-8")
+    expected = json.loads(text)
+    assert normalized == expected
+    assert text == json.dumps(expected, sort_keys=True, indent=2)
+    assert str(home) not in text
+    agent_ids = [report["agent"] for report in expected["reports"]]
+    assert agent_ids == sorted(agent_ids)
+    assert len(agent_ids) >= 2
+
+    result = _invoke(home, "shared", "--json")
+    assert result.exit_code == 0, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    assert _normalize(payload, home) == expected
+    assert WhyEnvelope.from_dict(payload) == envelope

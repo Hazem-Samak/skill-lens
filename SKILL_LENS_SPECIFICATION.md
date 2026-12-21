@@ -232,7 +232,11 @@ one discovery walk, one candidate lookup and one registry load, resolves the
 skill through the existing resolver for every agent whose own roots genuinely
 reach it (honoring controls, lookup names, aliases, disabled, malformed and
 ambiguous candidates), orders the reports by agent ID, and omits agents whose
-only candidates are unsearched. Unrelated unsearched copies never add a report.
+only candidates are unsearched. Only agents with a matching searched candidate
+have their configuration controls read, so malformed or unresolvable config for
+an unrelated agent cannot break the command; a reached Codex agent keeps the
+existing malformed-config and unresolvable-path diagnostics. Unrelated
+unsearched copies never add a report.
 The JSON envelope has exactly `skill_name`, `cwd` and `reports`; each report is
 identical to the corresponding explicit `--agent` JSON object. Detailed text
 blocks reuse the existing renderer in agent-ID order. A missing or wholly

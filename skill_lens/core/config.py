@@ -217,7 +217,7 @@ def decode_codex_config_with_status(
         # is the same TOML, not a malformed one.
         text = data.decode("utf-8-sig")
         parsed = tomllib.loads(text)
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError, RecursionError):
         return {}, [], "malformed"
     if not isinstance(parsed, dict):
         return {}, [], "malformed"
@@ -907,7 +907,7 @@ def resolve_agent_controls(
                     add_codex_path(norm)
                     try:
                         add_codex_path(_resolve_config_path(Path(norm)))
-                    except (OSError, RuntimeError):
+                    except (OSError, RuntimeError, ValueError):
                         unsupported_msg = "Unresolvable path in Codex config is unsupported"
                         if unsupported_msg not in unsupported:
                             unsupported.append(unsupported_msg)
