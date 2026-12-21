@@ -69,6 +69,19 @@ dated evidence below distinguishes those results from the historical records.
   is streaming and chunked without edit matrices or full position arrays;
   measurements are recorded in the plan and the CLI specification documents
   the modes.
+- **Plain-language scan and Doctor overviews (issue #25).** Ordinary text
+  output for `scan` and `doctor` now begins with at most two short sentences
+  from pure presentation helpers over the existing `ScanSummary` and
+  `DoctorReport`: `Found 3 skill copies across 2 agents.`, singular and zero
+  forms, a `Showing ... for the active filters.` form for filtered scans, a
+  second unreadable-root sentence that avoids implying complete access, and
+  Doctor error/warning counts with informational notes (clean runs say
+  `No problems found.`). JSON output, other commands, suggestions, wrapping,
+  exit thresholds and the rest of the rendered output after the prefix are
+  unchanged. The full-screen Home title reuses the same captured-inventory
+  scan summary, distinct from filter counts, with automatic refresh on a new
+  capture and narrow-terminal wrapping; scan/Doctor snapshots change only by
+  the two-line summary prefix.
 - **Changes against a saved report (issue #13).** `skill-lens changes --against
   <saved-report.json> [--sandbox <dir>] [--cwd <dir>] [--json]` validates the
   saved Skill Lens report before any discovery walk, computes the current

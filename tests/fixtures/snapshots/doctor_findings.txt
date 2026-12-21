@@ -1,3 +1,5 @@
+2 errors need attention. There is 1 informational note.
+
 ╭─────── Skill Lens: Doctor ────────╮
 │ Home: ~                           │
 │ Cwd: ~                            │

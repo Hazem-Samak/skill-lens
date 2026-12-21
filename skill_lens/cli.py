@@ -427,7 +427,7 @@ def scan(
     if as_json:
         _emit_json(report.to_dict())
     else:
-        render_scan(report, console)
+        render_scan(report, console, filtered=bool(agent or scope))
     _finish(scan_severities(report), fail_on)
 
 

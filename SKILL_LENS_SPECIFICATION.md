@@ -143,7 +143,14 @@ unexpected internal fault; the TUI uses it as specified in its plan.
 
 ### 1. `skill-lens scan [--agent <agent_id>]... [--scope <scope>]... [--sandbox <dir>] [--cwd <dir>] [--json] [--fail-on <level>]`
 Inventories skills across detected agents, separating canonical user skills from plugins.
-`--agent` and `--scope` are repeatable filters:
+Ordinary text begins with at most two short plain-English sentences over the
+existing `ScanSummary`: `Found 3 skill copies across 2 agents.` (with correct
+singular and zero forms). When `--agent` or `--scope` is active the first
+sentence starts `Showing ... for the active filters.` instead of implying the
+whole home; when roots were unreadable a second sentence states how many roots
+were unreadable and that totals may be incomplete. JSON output is unchanged.
+The full-screen Home header shows the same captured-inventory summary, distinct
+from filter counts. `--agent` and `--scope` are repeatable filters:
 
 - Repeating `--agent` keeps skills reachable by any selected agent (a union;
   duplicates have no extra effect). Reachable means any discovery hit for that
@@ -339,7 +346,14 @@ Unified syntax diff between the differing variants that share one name.
 > **not** added to `pyproject.toml`.
 
 ### 6. `skill-lens doctor [--json] [--suggest]`
-Performs hygiene and ecosystem health diagnostics:
+Performs hygiene and ecosystem health diagnostics. Ordinary text begins with at
+most two short plain-English sentences over the existing `DoctorReport` counts:
+errors and warnings that need attention (for example `1 error and 2 warnings
+need attention.`), followed when present by `There are 3 informational notes.`
+(or singular `There is 1 informational note.`); a clean run says `No problems
+found.` and an info-only run keeps that sentence plus the informational-note
+sentence. JSON output is unchanged, and the summary prefix does not alter the
+rest of the rendered output, suggestions, wrapping or exit thresholds.
 - ❌ Dangling symlinks and symlink cycles.
 - ❌ Malformed frontmatter (invalid YAML or missing required `description`).
 - ⚠️ Codex Context Budget: Warns if total skill descriptions exceed ~8,000 characters, causing Codex to silently omit skills.

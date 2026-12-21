@@ -68,6 +68,12 @@ streams are interactive. Use `skill-lens --plain` for command help.
 | `skill-lens doctor [--suggest]` | Broken links, metadata problems, budget warnings, and supported next steps. |
 | `skill-lens report` | A shareable inventory and diagnostics report, with an optional agent comparison. |
 
+Ordinary `scan` and `doctor` text output starts with a short plain-English
+overview (for example `Found 3 skill copies across 2 agents.` or `1 error and 2
+warnings need attention.`); filtered or unreadable scan views say so honestly,
+a clean Doctor run says `No problems found.`, and JSON output is unchanged.
+The full-screen Home header shows the same captured-inventory overview.
+
 Every command supports `--json`. Doctor findings in JSON include a
 nullable `suggestion` field. Suggestions are advice you can act on yourself.
 

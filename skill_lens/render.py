@@ -49,12 +49,14 @@ from skill_lens.presentation import (
     copy_body,
     copy_heading,
     copy_truncation_notice,
+    doctor_summary_text,
     file_notice,
     needs_listing,
     no_differences_message,
     not_found_message,
     report_truncation_notice,
     safe_display_text,
+    scan_summary_text,
     unified_text,
 )
 from skill_lens.registry.loader import AgentDefinition
@@ -103,9 +105,18 @@ def _short(path: str) -> str:
     return paths.display(_safe(path))
 
 
-def render_scan(report: ScanReport, console: Console | None = None) -> None:
-    """Render a scan report as a summary panel plus a table."""
+def render_scan(
+    report: ScanReport,
+    console: Console | None = None,
+    *,
+    filtered: bool = False,
+) -> None:
+    """Render a scan report as an overview line, summary panel and table."""
     console = console or make_console()
+    console.print(
+        Text(scan_summary_text(report.summary, unreadable=report.unreadable, filtered=filtered))
+    )
+    console.print()
     summary = report.summary
     agents = ", ".join(summary.detected_agents) or "none"
     body = (
@@ -444,6 +455,8 @@ def render_doctor(
     hint from the finding, never a new diagnosis or a repair command.
     """
     console = console or make_console()
+    console.print(Text(doctor_summary_text(report)))
+    console.print()
     counts = report.counts_by_severity()
     verdict = (
         "No problems found."

@@ -1,3 +1,5 @@
+No problems found. There is 1 informational note.
+
 ╭─ Skill Lens: Doctor ─╮
 │ Home: ~              │
 │ Cwd: ~               │
