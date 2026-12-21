@@ -17,6 +17,23 @@ dated evidence below distinguishes those results from the historical records.
 
 ### Added
 
+- **Home scope and health filters (issue #43).** The full-screen Home list now
+  cycles captured scopes with `s` through All scopes, User (Global), Project,
+  System and Plugin while keeping the table's existing Global wording, and
+  toggles Problems only with `p`. Problems uses the structured parse status and
+  captured health condition to include malformed, missing-description,
+  unreadable and broken rows without treating a healthy shadowed copy as broken.
+  All four filters (text, agent, scope and Problems only) intersect strictly in
+  memory over the captured snapshot, without rediscovery, disk reads or new
+  resolution work. The filter strip shows active Agent, Scope and Health badges,
+  the legend shows visible and total counts, and an empty result names the
+  active restrictions and `Esc` as the reset. Filtering preserves a visible
+  selection or selects a visible row or clears the preview and actions;
+  successful refreshes retain valid filters and fall back to All agents when an
+  agent vanished, failed refreshes retain rows and filters, and Doctor jumps
+  reveal hidden targets by clearing all filters. `Esc` leaves unfiltered raw
+  JSON first, then clears every filter and restores table focus; key hints, Help
+  and `FULL_SCREEN_TUI.md` document the new keys.
 - **Advisory scan facts and installer record checks (issue #15).** Every scan
   row now includes sorted `runnable_files` (common script extensions plus
   meaningful POSIX execute bits, using the existing inventory exclusions and

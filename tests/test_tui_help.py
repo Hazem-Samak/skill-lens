@@ -491,6 +491,57 @@ def test_home_filter_typing_is_literal_and_f1_preserves_text_and_cursor(
     asyncio.run(_run())
 
 
+def test_home_help_documents_scope_problem_filters_and_active_restrictions(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    build_scenario("claude_personal_beats_project", mock_home)
+
+    async def _run() -> None:
+        app = SkillLensApp(home=mock_home, cwd=mock_home / "project")
+        async with app.run_test(size=(100, 30)) as pilot:
+            await _wait_ready(pilot, app)
+            home = app.screen
+            assert isinstance(home, HomeScreen)
+            ordinary = {row.keys: row.action for row in home.help_context().rows}
+            assert "All scopes, User (Global), Project, System, Plugin" in ordinary["s"]
+            assert "Problems only" in ordinary["p"]
+            assert "healthy shadowed copy is not a problem" in ordinary["p"]
+            assert "Clear all filters" in ordinary["Esc"]
+
+            await pilot.press("s")
+            await pilot.press("p")
+            await pilot.press("question_mark")
+            await pilot.pause()
+            assert isinstance(app.screen, HelpScreen)
+            text = _help_text(app)
+            assert "s — Cycle the scope filter" in text
+            assert "p — Toggle Problems only" in text
+            assert "Clear all filters" in text
+            notes = home.help_context().notes
+            assert "Scope filter: User (Global)." in notes
+            assert "Health filter: Problems only." in notes
+            await pilot.press("escape")
+            await pilot.pause()
+            assert isinstance(app.screen, HomeScreen)
+            assert str(home.query_one("#scope-filter", Static).content) == "Scope: User (Global)"
+            assert str(home.query_one("#health-filter", Static).content) == "Health: Problems only"
+
+            await pilot.press("slash")
+            await pilot.press("f1")
+            await pilot.pause()
+            input_help = _help_text(app)
+            assert "Clear all filters (text, agent, scope and Problems only)" in input_help
+            assert "q, r, R, h, d, g, c, J, y, s, p and ?" in input_help
+            await pilot.press("f1")
+            await pilot.pause()
+            assert app.query_one("#filter-input", Input).has_focus
+            assert str(home.query_one("#scope-filter", Static).content) == "Scope: User (Global)"
+            assert str(home.query_one("#health-filter", Static).content) == "Health: Problems only"
+            await pilot.press("q")
+
+    asyncio.run(_run())
+
+
 def test_plain_question_mark_opens_help_only_outside_the_filter_input(
     mock_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2155,8 +2206,8 @@ def test_every_help_mode_branch_names_copy_truthfully(
     """Ordinary, JSON-document, JSON-explanation and both Compare sub-modes."""
     build_scenario("claude_personal_beats_project", mock_home)
     filter_sentence = (
-        "Edits the filter literally. q, r, R, h, d, g, c, J, y and ? are characters"
-        " here; use F1 for Help."
+        "Edits the filter literally. q, r, R, h, d, g, c, J, y, s, p and ? are"
+        " characters here; use F1 for Help."
     )
 
     async def _run() -> None:

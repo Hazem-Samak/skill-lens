@@ -509,10 +509,14 @@ def test_doctor_first_visit_stays_frozen_after_synthetic_tree_changes(
             home = app.screen
             assert isinstance(home, HomeScreen)
             await pilot.press("a")
+            await pilot.press("s", "s")
+            await pilot.press("p")
             await pilot.press("slash")
             await pilot.press(*"no-match")
             await pilot.press("enter")
             assert home._agent_id is not None
+            assert str(home.query_one("#scope-filter", Static).content) == "Scope: Project"
+            assert str(home.query_one("#health-filter", Static).content) == "Health: Problems only"
             assert home.query_one("#skill-table", DataTable).row_count == 0
             snapshot = app.controller.current
             assert snapshot is not None
@@ -551,6 +555,8 @@ def test_doctor_first_visit_stays_frozen_after_synthetic_tree_changes(
             assert all(row.name != "new" for row in home._rows)
             assert home.query_one("#filter-input", Input).value == ""
             assert home._agent_id is None
+            assert str(home.query_one("#scope-filter", Static).content) == "Scope: All scopes"
+            assert str(home.query_one("#health-filter", Static).content) == "Health: All skills"
             await pilot.press("q")
 
     asyncio.run(_run())

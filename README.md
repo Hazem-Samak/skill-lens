@@ -35,7 +35,9 @@ uv tool install 'skill-lens-cli[tui]'
 skill-lens
 ```
 
-Press `/` to filter by name, description, or skill text. Press Enter to see
+Press `/` to filter by name, description, or skill text. On Home, `a` cycles
+agents, `s` cycles scopes (User (Global), Project, System, Plugin) and `p`
+toggles Problems only; `Esc` clears all filters. Press Enter to see
 why an agent picks a skill, `d` to compare its copies, `h` for Doctor, and
 `?` for the available keys. Press `r` to refresh the captured inventory.
 `y` copies the focused content through the terminal clipboard (OSC 52).

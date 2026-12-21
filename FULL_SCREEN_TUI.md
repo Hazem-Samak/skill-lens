@@ -478,6 +478,8 @@ Home (Skill list)
 | `←` / `→` on the focused agent strip | Choose the previous / next detail agent |
 | `/` | Filter the current list (on Home: name, frontmatter name, description and `SKILL.md` text) |
 | `a` | Cycle the agent filter |
+| `s` | On Home, cycle the scope filter: All scopes, User (Global), Project, System, Plugin |
+| `p` | On Home, toggle Problems only (malformed, missing-description, unreadable and broken rows; a healthy shadowed copy is not a problem) |
 | `d` | Open diff for the selected skill |
 | `h` | Open Doctor |
 | `g` | Open Agents |
@@ -490,7 +492,7 @@ Home (Skill list)
 | `F1` | Toggle the Help overlay (app-level priority; works even while typing) |
 | `q` / `Ctrl-C` | Quit |
 
-**Implemented (development, U1–U8):** Home (`Enter`, `/`, `a`, `Tab`,
+**Implemented (development, U1–U8):** Home (`Enter`, `/`, `a`, `s`, `p`, `Tab`,
 `g`, `c`), the Agents and Compare screens, the Why detail screen (`←`/`→`,
 `Tab`, `Esc`/`Backspace`) and, since U5, `d` and `J`. `d` opens one Diff over
 Home (focused, nonempty skill table) or over an
@@ -588,6 +590,29 @@ Detected: Codex, Claude, Antigravity, Pi, Grok, Qoder, Windsurf           0.2.0
   gain a per-agent resolution mark, produced by calling `resolve_skill()` for
   that *one* agent — never for all ten at once (which would also blow the startup
   budget in [§9](#9-data-flow-and-performance)).
+* `s` cycles the captured scope filter in fixed order: All scopes, User (Global),
+  Project, System and Plugin. The table keeps its existing `Global` wording for
+  the user scope; the filter matches the captured `Scope` value, not the label.
+  Empty scopes remain in the cycle and show a named empty-state restriction.
+* `p` toggles Problems only. It includes rows whose structured parse status is
+  malformed, missing-description or unreadable and rows whose captured health
+  condition is broken. A healthy shadowed copy is not a problem. It uses the
+  captured parse and condition fields, never display-label text matching.
+* All four filters (text, agent, scope and Problems only) intersect over the
+  captured rows. The filter strip shows Agent, Scope and Health badges (active
+  ones highlighted), the legend shows the visible and total skill counts, and
+  the empty message names the active restrictions and `Esc` as the reset. Scope
+  and health filters never rediscover, read disk or start new resolution work;
+  with an agent selected they only reuse or narrow the existing display.
+* Filtering preserves the selection while its row stays visible; otherwise it
+  selects the first visible row or clears selection, preview and row actions.
+  A successful refresh keeps valid text, agent, scope and Problems only filters
+  (a vanished agent falls back to All agents); a failed refresh keeps the old
+  captured rows, filters and selection. Doctor jumps clear all Home filters so
+  the requested captured row is always revealed. `Esc` leaves raw JSON first
+  (the raw JSON view is always the full unfiltered scan), then clears all filters
+  and restores focus to the skill table. Typed `s`, `p`, `R` and other command
+  letters remain literal in the focused filter input.
 
 ### 8.4 Skill detail (the `why` view, made navigable)
 
