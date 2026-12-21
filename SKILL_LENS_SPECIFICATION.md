@@ -486,9 +486,13 @@ ids in registry order (including a known agent with no hits).
   fingerprinting, symlink aliases and parent-directory hashing of embedded
   skill documents and qualified standalone files in either discovery order.
   Support files, including unrelated Markdown, are streamed and never
-  speculatively YAML-parsed or retained. Ordinary discovery also reuses one
-  inventory listing for hashing and runnable-file classification. Controls and
-  per-agent/per-name resolutions are cached for the pass.
+  speculatively YAML-parsed or retained. Cached and uncached standalone
+  qualification both skip incidental Markdown whose frontmatter hits YAML date,
+  recursion or overflow errors, discard failed cache entries, keep cancellation
+  propagating, and still admit valid standalone and malformed declared
+  documents. Ordinary discovery also reuses one inventory listing for hashing
+  and runnable-file classification. Controls and per-agent/per-name
+  resolutions are cached for the pass.
 - **JSON and text.** `MatrixReport` is frozen and canonical JSON, with `home`,
   `cwd`, `agents`, `only_diverged`, `rows` (name, scope, canonical path, parse
   status, variant label, cells) and `unreadable`. Text output is safe and folds

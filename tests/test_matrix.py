@@ -613,6 +613,80 @@ def test_matrix_streams_invalid_and_deep_support_markdown_without_parsing(
     assert payload["rows"][0]["name"] == "parent"
 
 
+def test_matrix_cli_cached_qualification_skips_incidental_invalid_yaml(
+    mock_home: Path,
+) -> None:
+    home = mock_home.resolve()
+    project = home / "project"
+    (project / ".git").mkdir(parents=True)
+    make_skill(home / ".claude" / "skills" / "deploy", "deploy", "Deploy.")
+    pi_root = home / ".pi" / "agent" / "skills"
+    pi_root.mkdir(parents=True)
+    (pi_root / "README.md").write_text("---\ndate: 2026-02-29\n---\n# Notes\n", encoding="utf-8")
+    (pi_root / "deep-notes.md").write_text(
+        "---\ndescription: support doc only\nmetadata: "
+        + "[" * 2000
+        + "]" * 2000
+        + "\n---\n# Deep notes\n",
+        encoding="utf-8",
+    )
+    for command in (["scan"], ["matrix"], ["matrix", "--agent", "claude"]):
+        result = runner.invoke(
+            app,
+            [
+                *command,
+                "--sandbox",
+                str(home),
+                "--cwd",
+                str(project),
+                "--json",
+            ],
+        )
+        assert result.exit_code == 0, (command, result.stderr)
+        payload = json.loads(result.stdout)
+        rows = payload["rows"] if "rows" in payload else payload["skills"]
+        assert [row["name"] for row in rows] == ["deploy"]
+
+
+def test_matrix_cli_keeps_valid_standalone_and_malformed_declared_documents(
+    mock_home: Path,
+) -> None:
+    home = mock_home.resolve()
+    project = home / "project"
+    (project / ".git").mkdir(parents=True)
+    make_skill(home / ".claude" / "skills" / "deploy", "deploy", "Deploy.")
+    pi_root = home / ".pi" / "agent" / "skills"
+    pi_root.mkdir(parents=True)
+    (pi_root / "valid.md").write_text(
+        "---\nname: valid\ndescription: Valid standalone.\n---\n# Valid\n",
+        encoding="utf-8",
+    )
+    (pi_root / "SKILL.md").write_text(
+        "---\ndate: 2026-02-29\n---\n# Malformed declared document\n",
+        encoding="utf-8",
+    )
+    for command in (["scan"], ["matrix"], ["matrix", "--agent", "claude"]):
+        result = runner.invoke(
+            app,
+            [
+                *command,
+                "--sandbox",
+                str(home),
+                "--cwd",
+                str(project),
+                "--json",
+            ],
+        )
+        assert result.exit_code == 0, (command, result.stderr)
+        payload = json.loads(result.stdout)
+        rows = payload["rows"] if "rows" in payload else payload["skills"]
+        by_name = {row["name"]: row for row in rows}
+        assert set(by_name) == {"SKILL", "deploy", "valid"}
+        assert by_name["valid"]["parse_status"] == "valid"
+        assert by_name["SKILL"]["parse_status"] == "malformed_yaml"
+        assert by_name["deploy"]["parse_status"] == "valid"
+
+
 def test_matrix_bounds_support_markdown_memory_and_cache(mock_home: Path) -> None:
     home = mock_home.resolve()
     parent = home / ".claude" / "skills" / "parent"

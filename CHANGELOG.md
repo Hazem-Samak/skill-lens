@@ -67,8 +67,11 @@ dated evidence below distinguishes those results from the historical records.
   listings finish and shares reads of actual discovered documents, including
   embedded skill documents and qualified standalone files cached before parent
   hashing in either discovery order, while support Markdown stays streamed and
-  unparsed. It reuses one inventory listing, caches controls and resolutions,
-  and folds into a readable block layout on narrow terminals. Unknown agents exit `2` before any folder walk; there is no
+  unparsed. Cached and uncached standalone qualification skip incidental
+  Markdown with YAML date/recursion/overflow errors, discard failed cache
+  entries, preserve cancellation, and keep valid standalone and malformed
+  declared documents. It reuses one inventory listing, caches controls and
+  resolutions, and folds into a readable block layout on narrow terminals. Unknown agents exit `2` before any folder walk; there is no
   `--fail-on`.
 - **Model namespaced coexistence for Oh My Pi (issue #42).** `omp` now uses the
   documented `namespace` coexistence policy: a unique highest-ranked eligible

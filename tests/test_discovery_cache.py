@@ -301,6 +301,80 @@ def test_parent_hash_uses_only_cached_documents_and_never_retains_support_bytes(
     assert cache.peek(support_md) is None
 
 
+@pytest.mark.parametrize(
+    "error",
+    [ValueError("date is out of range"), RecursionError("deep yaml"), OverflowError("huge")],
+)
+@pytest.mark.parametrize("use_cache", [False, True])
+def test_standalone_qualification_catches_parse_errors_and_discards_cache(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+    use_cache: bool,
+) -> None:
+    document = tmp_path / "README.md"
+    document.write_text("---\ndescription: test\n---\n", encoding="utf-8")
+    cache = DiscoveryReadCache() if use_cache else None
+    if cache is not None:
+        cache.store(document, b"---\ndescription: test\n---\n")
+
+    def failing_parse(*_args: Any, **_kwargs: Any) -> Any:
+        raise error
+
+    if use_cache:
+        monkeypatch.setattr(discovery_module, "parse_skill_bytes", failing_parse)
+    else:
+        monkeypatch.setattr(discovery_module, "parse_skill", failing_parse)
+    assert (
+        discovery_module._is_declared_or_qualified_standalone_md(document, read_cache=cache)
+        is False
+    )
+    if cache is not None:
+        assert cache.peek(document) is None
+
+
+def test_standalone_qualification_discards_incidental_yaml_errors_from_cache(
+    tmp_path: Path,
+) -> None:
+    document = tmp_path / "README.md"
+    document.write_text("---\ndate: 2026-02-29\n---\n# Notes\n", encoding="utf-8")
+    cache = DiscoveryReadCache()
+    assert (
+        discovery_module._is_declared_or_qualified_standalone_md(document, read_cache=cache)
+        is False
+    )
+    assert cache.peek(document) is None
+
+
+@pytest.mark.parametrize("use_cache", [False, True])
+def test_standalone_qualification_does_not_hide_cancellation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_cache: bool
+) -> None:
+    document = tmp_path / "README.md"
+    document.write_text("---\ndescription: test\n---\n", encoding="utf-8")
+    cache = DiscoveryReadCache() if use_cache else None
+
+    def cancelled_parse(*_args: Any, **_kwargs: Any) -> Any:
+        raise CaptureCancelled()
+
+    if use_cache:
+        assert cache is not None
+        cache.store(document, b"---\ndescription: test\n---\n")
+        monkeypatch.setattr(discovery_module, "parse_skill_bytes", cancelled_parse)
+    else:
+        monkeypatch.setattr(discovery_module, "parse_skill", cancelled_parse)
+    with pytest.raises(CaptureCancelled):
+        discovery_module._is_declared_or_qualified_standalone_md(document, read_cache=cache)
+
+    other = tmp_path / "other.md"
+    other.write_text("---\ndescription: test\n---\n", encoding="utf-8")
+    cache = DiscoveryReadCache()
+    with pytest.raises(CaptureCancelled):
+        discovery_module._is_declared_or_qualified_standalone_md(
+            other, read_cache=cache, cancelled=lambda: True
+        )
+
+
 def test_ordinary_discovery_reuses_inventory_listing_for_hash_and_runnable_files(
     mock_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

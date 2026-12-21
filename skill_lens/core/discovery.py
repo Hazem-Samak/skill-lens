@@ -59,6 +59,7 @@ MAX_PI_WALK_DEPTH = 16
 #: is far more than a qualification check needs; the point is that a multi-megabyte
 #: README can never be read in full just to be skipped.
 MAX_STANDALONE_QUALIFICATION_BYTES = 1024 * 1024
+_QUALIFICATION_ERRORS = (OSError, UnicodeDecodeError, ValueError, RecursionError, OverflowError)
 
 _MIB = 1024 * 1024
 
@@ -813,11 +814,19 @@ def _qualified_standalone_prefix_cached(
     if cached is not None:
         try:
             text = cached.decode("utf-8")
-        except UnicodeDecodeError:
+            qualified = _qualified_prefix_text(
+                text.replace("\r\n", "\n").replace("\r", "\n"),
+                False,
+                path,
+                max_bytes,
+                strict,
+            )
+        except _QUALIFICATION_ERRORS:
+            cache.discard(path)
             return False
-        return _qualified_prefix_text(
-            text.replace("\r\n", "\n").replace("\r", "\n"), False, path, max_bytes, strict
-        )
+        if not qualified:
+            cache.discard(path)
+        return qualified
     try:
         with path.open("rb") as handle:
             data = bytearray()
@@ -852,7 +861,7 @@ def _qualified_standalone_prefix_cached(
             elif qualified:
                 cache.store(path, raw)
             return qualified
-    except OSError:
+    except _QUALIFICATION_ERRORS:
         return False
 
 
@@ -919,7 +928,14 @@ def _qualified_standalone_prefix_capture(
             handle.seek(0)
             stream = _HeaderReplayStream(handle, fence_line_index, cancelled)
             return frontmatter_has_description(stream)
-    except (OSError, _QualificationRejected):
+    except (
+        OSError,
+        UnicodeDecodeError,
+        ValueError,
+        RecursionError,
+        OverflowError,
+        _QualificationRejected,
+    ):
         return False
 
 
@@ -948,7 +964,10 @@ def _qualified_standalone_prefix(
     if read is None:
         return False
     text, truncated = read
-    return _qualified_prefix_text(text, truncated, path, max_bytes, strict)
+    try:
+        return _qualified_prefix_text(text, truncated, path, max_bytes, strict)
+    except (ValueError, RecursionError, OverflowError):
+        return False
 
 
 def _is_declared_or_qualified_standalone_md(
@@ -996,9 +1015,10 @@ def _is_declared_or_qualified_standalone_md(
     if read_cache is not None:
         try:
             data = read_cache.read_document(path, cancelled=cancelled)
-        except OSError:
+            cached_parse = parse_skill_bytes(data, source_path=str(path))
+        except _QUALIFICATION_ERRORS:
+            read_cache.discard(path)
             return False
-        cached_parse = parse_skill_bytes(data, source_path=str(path))
         qualified = bool(cached_parse.description and cached_parse.description.strip())
         if not qualified:
             read_cache.discard(path)
@@ -1006,7 +1026,7 @@ def _is_declared_or_qualified_standalone_md(
     try:
         parse = parse_skill(path)
         return bool(parse and parse.description and parse.description.strip())
-    except (OSError, UnicodeDecodeError, ValueError):
+    except _QUALIFICATION_ERRORS:
         return False
 
 
