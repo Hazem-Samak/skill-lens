@@ -362,14 +362,19 @@ Performs hygiene and ecosystem health diagnostics:
   (warning) for malformed/empty entries, sanitized-name collisions, missing or
   unsupported fingerprints, copy-only placement that cannot prove absence,
   unreadable copies or Git tree equivalence that cannot be established.
-  Installer naming follows `sanitizeName` (lowercase NFC, kebab/ASCII rules);
-  record keys are matched to shared folder names, `--rename` uses the new
-  installed key, aliases do not hide canonical copies, and copy-only installs
-  search observed copies without claiming missing when placement is unknown.
+  Installer naming follows `sanitizeName` (lowercase NFC, runs of disallowed
+  characters collapse to one hyphen, kebab/ASCII rules); record keys are
+  matched to shared folder names and direct shared-library symlink aliases,
+  `--rename` uses the new installed key, aliases do not hide canonical copies,
+  and copy-only installs match only global placements, staying unverified when
+  no global placement can be matched. The folder and Git-tree hashing paths
+  stream support files in bounded chunks, check cancellation and link
+  boundaries, and never compute a folder hash for a 40-digit Git tree ID.
   `source` URLs and `skillPath` values are never opened, inferred or printed.
   Existing `installer_lockfile` missing, unreadable and bad-JSON behavior is
-  unchanged, and a failed/unreadable record or shared library never infers
-  that copies are unrecorded.
+  unchanged, decoder recursion or integer limits are reported as invalid JSON,
+  and a failed/unreadable record or shared library never infers that copies are
+  unrecorded.
 
 - **Advisory suggestions.** Every finding carries a nullable `suggestion`:
   `null` unless the check's own evidence supports a safe next step. Doctor
@@ -472,10 +477,13 @@ ids in registry order (including a known agent with no hits).
 - **Divergence.** `--only-diverged` keeps a row only when at least two reachable
   selected agents have unequal sets of states. Unreachable agents, duplicate
   aliases with the same states and state ordering never create divergence.
-- **Read sharing.** The matrix path shares one physical read of each canonical
-  skill document across standalone qualification, parsing, fingerprinting and
-  symlink aliases; support files are streamed and never all retained. Controls
-  and per-agent/per-name resolutions are cached for the pass.
+- **Read sharing.** The matrix path shares one physical read of each skill
+  document across standalone qualification, parsing, fingerprinting, symlink
+  aliases and parent-directory hashing of embedded documents in either
+  discovery order; support files are streamed and never all retained. Ordinary
+  discovery also reuses one inventory listing for hashing and runnable-file
+  classification. Controls and per-agent/per-name resolutions are cached for
+  the pass.
 - **JSON and text.** `MatrixReport` is frozen and canonical JSON, with `home`,
   `cwd`, `agents`, `only_diverged`, `rows` (name, scope, canonical path, parse
   status, variant label, cells) and `unreadable`. Text output is safe and folds
@@ -494,7 +502,8 @@ in fixed order: `added`, `removed`, `changed`, `newly_broken`, `fixed` and
   readable regular UTF-8 file containing valid JSON shaped like a Skill Lens
   report. Nested types and identities, including agent ids, unique scan copy
   paths, scopes, Doctor severity/evidence and compare relations, are checked.
-  Deeply nested input, malformed JSON, non-regular files, unreadable files and
+  Deeply nested input, malformed JSON, nonstandard JSON constants, decoder
+  recursion or integer limits, non-regular files, unreadable files and
   unrelated JSON exit `2` on stderr with no partial output. Unknown extra fields
   are accepted. Older reports without the new scan fields and reports with or
   without `compare` are accepted. Paths named inside a report are never opened.
@@ -504,16 +513,19 @@ in fixed order: `added`, `removed`, `changed`, `newly_broken`, `fixed` and
   content hashes that differ make `changed`; missing hashes or incomplete
   traversal are listed under `unverified` instead of being called edits. Agent
   sets are compared for common copies and report `lost_agents` and
-  `gained_agents`.
+  `gained_agents`. An incomplete search root in either report keeps affected
+  added or removed copies, coverage changes and finding deltas under
+  `unverified` instead of asserting them; unrelated deltas are preserved.
 - **Doctor findings.** Findings match by stable identity `(code, rule_id, path,
   severity)` and multiset counts, ignoring message/detail prose, suggestions,
   timestamps and order. New and fixed informational findings are worded
   separately from actual errors and warnings in text.
 - **Warnings and JSON.** Version, platform or home differences appear as
-  warnings before results and in `warnings`. `ChangesReport` is a frozen model
-  whose canonical JSON has `baseline`, `current`, `warnings`, all six groups
-  and `unverified`; each snapshot records `generated_at`,
-  `skill_lens_version`, `platform` and `home`.
+  warnings before results and in `warnings`. Text output replaces control
+  characters in report dates, versions, paths, messages and agent names before
+  display. `ChangesReport` is a frozen model whose canonical JSON has
+  `baseline`, `current`, `warnings`, all six groups and `unverified`; each
+  snapshot records `generated_at`, `skill_lens_version`, `platform` and `home`.
 - **Exit codes.** `0` whenever the comparison ran, including differences or no
   differences; `2` for bad usage or an invalid baseline. No `--fail-on`.
 

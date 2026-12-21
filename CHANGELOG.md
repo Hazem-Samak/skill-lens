@@ -31,7 +31,11 @@ dated evidence below distinguishes those results from the historical records.
   colliding, copy-only, unsupported or inconclusive cases are explicitly
   unverified. Git tree IDs are compared only where exact equivalence can be
   established; source URLs and `skillPath` values are never printed or opened.
-  Existing missing/unreadable/bad-JSON lockfile behavior is retained.
+  Direct shared-library aliases are matched, copy-only checks stay within
+  global placements, support hashing streams in bounded chunks and 40-digit
+  Git tree IDs skip folder hashing. Existing missing/unreadable/bad-JSON
+  lockfile behavior is retained, while decoder recursion or integer limits
+  produce clean invalid-JSON diagnostics instead of crashing.
 - **Changes against a saved report (issue #13).** `skill-lens changes --against
   <saved-report.json> [--sandbox <dir>] [--cwd <dir>] [--json]` validates the
   saved Skill Lens report before any discovery walk, computes the current
@@ -40,20 +44,25 @@ dated evidence below distinguishes those results from the historical records.
   observations and missing hashes are reported separately as unverified rather
   than as edits. Doctor findings compare by code, rule, path and severity,
   ignoring volatile prose and order while respecting duplicates and keeping
-  informational changes distinct from damage. Version, platform and home
-  differences warn before results and in JSON. Older reports without new scan
-  fields and reports with or without compare are accepted; invalid input exits
-  `2` with clean stderr and no partial output. The command always exits `0` when
-  the comparison ran and has no `--fail-on`.
+  informational changes distinct from damage. Incomplete search roots in either
+  report keep affected rows, coverage and finding deltas unverified while
+  preserving unrelated deltas; report metadata and agent names are sanitized
+  for text output. Version, platform and home differences warn before results
+  and in JSON. Older reports without new scan fields and reports with or
+  without compare are accepted; invalid input, including nonstandard JSON
+  constants and decoder limits, exits `2` with clean stderr and no partial
+  output. The command always exits `0` when the comparison ran and has no
+  `--fail-on`.
 - **Agent matrix (issue #14).** `skill-lens matrix [--agent <id>]...
   [--only-diverged] [--json]` shows every scan copy in scan order against
   detected agents in registry order, or unique explicit columns. Each cell
   carries every distinct resolution state with its lookup name, `rule_id` and
   evidence, marks unreachable cells as `not reachable`, and never borrows a
   different copy's headline. `--only-diverged` needs at least two reachable
-  agents with unequal state sets. The matrix shares skill-document reads, caches
-  controls and resolutions, and folds into a readable block layout on narrow
-  terminals. Unknown agents exit `2` before any folder walk; there is no
+  agents with unequal state sets. The matrix shares skill-document reads,
+  including embedded documents encountered during parent hashing in either
+  discovery order, reuses one inventory listing, caches controls and
+  resolutions, and folds into a readable block layout on narrow terminals. Unknown agents exit `2` before any folder walk; there is no
   `--fail-on`.
 - **Model namespaced coexistence for Oh My Pi (issue #42).** `omp` now uses the
   documented `namespace` coexistence policy: a unique highest-ranked eligible
