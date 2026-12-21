@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import tracemalloc
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,7 @@ from rich.console import Console
 
 import skill_lens.core.matrix as matrix_module
 from skill_lens.cli import app
+from skill_lens.core.discovery import DiscoveryReadCache, discover
 from skill_lens.core.matrix import build_matrix_report, validate_matrix_agents
 from skill_lens.core.resolver import resolve_skill
 from skill_lens.core.scanner import build_scan_report
@@ -567,6 +569,75 @@ def test_matrix_shares_qualified_standalone_document_reads_in_either_order(
         }
         assert opens[os.path.realpath(str(child_doc))] == 1
         assert opens[os.path.realpath(str(parent / "SKILL.md"))] == 1
+
+
+def test_matrix_streams_invalid_and_deep_support_markdown_without_parsing(
+    mock_home: Path,
+) -> None:
+    home = mock_home.resolve()
+    project = home / "project"
+    (project / ".git").mkdir(parents=True)
+    parent = home / ".claude" / "skills" / "parent"
+    make_skill(parent, "parent", "Parent.")
+    references = parent / "references"
+    references.mkdir()
+    (references / "dated-notes.md").write_text(
+        "---\ndate: 2026-02-29\n---\n# Notes\n", encoding="utf-8"
+    )
+    (references / "deep-metadata.md").write_text(
+        "---\ndescription: support doc only\nmetadata: "
+        + "[" * 2000
+        + "]" * 2000
+        + "\n---\n# Deep\n",
+        encoding="utf-8",
+    )
+    scan_result = runner.invoke(
+        app,
+        ["scan", "--sandbox", str(home), "--cwd", str(project), "--json"],
+    )
+    assert scan_result.exit_code == 0, scan_result.stderr
+    result = runner.invoke(
+        app,
+        [
+            "matrix",
+            "--sandbox",
+            str(home),
+            "--cwd",
+            str(project),
+            "--json",
+        ],
+    )
+    assert result.exit_code == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert len(payload["rows"]) == 1
+    assert payload["rows"][0]["name"] == "parent"
+
+
+def test_matrix_bounds_support_markdown_memory_and_cache(mock_home: Path) -> None:
+    home = mock_home.resolve()
+    parent = home / ".claude" / "skills" / "parent"
+    make_skill(parent, "parent", "Parent.")
+    references = parent / "references"
+    references.mkdir()
+    notes = []
+    for index in range(10):
+        note = references / f"note-{index}.md"
+        note.write_bytes(b"---\ndescription: support doc only\n---\n" + b"x" * (1024 * 1024))
+        notes.append(note)
+
+    tracemalloc.start()
+    report = build_matrix_report(home, home)
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert len(report.rows) == 1
+    assert report.rows[0].name == "parent"
+    assert peak < 5 * 1024 * 1024
+
+    cache = DiscoveryReadCache()
+    index = discover(home, home, load_registry(), read_cache=cache)
+    assert [entry.name for entry in index.entries] == ["parent"]
+    assert cache.peek(parent / "SKILL.md") is not None
+    assert all(cache.peek(note) is None for note in notes)
 
 
 def test_matrix_caches_controls_and_resolution_per_agent_name(

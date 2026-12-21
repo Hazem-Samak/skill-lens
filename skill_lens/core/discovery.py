@@ -735,11 +735,11 @@ def _is_skill_dir(path: Path) -> bool:
 class DiscoveryReadCache:
     """Per-discovery cache for skill-document bytes only.
 
-    Support files are never retained: their fingerprints stream through the
-    hasher one file at a time. Caching just the document bytes lets parsing,
-    standalone qualification and fingerprinting share one physical read for
-    each canonical skill document, including symlink aliases and qualified
-    standalone documents encountered while hashing a parent directory.
+    Support files are never retained or speculatively parsed: their
+    fingerprints stream through the hasher one file at a time. Caching just
+    actual discovered skill-document bytes lets parsing, standalone
+    qualification and fingerprinting share one physical read for each canonical
+    skill document, including symlink aliases and qualified standalone files.
     """
 
     def __init__(self) -> None:
@@ -775,27 +775,6 @@ class DiscoveryReadCache:
                 chunks.append(chunk)
         data = b"".join(chunks)
         self.store(path, data)
-        return data
-
-    def read_markdown_document(
-        self, path: Path, *, cancelled: Callable[[], bool] | None = None
-    ) -> bytes:
-        """Read a markdown candidate once and retain only qualified standalone docs."""
-        cached = self.peek(path)
-        if cached is not None:
-            return cached
-        chunks: list[bytes] = []
-        with path.open("rb") as handle:
-            while True:
-                check_cancelled(cancelled)
-                chunk = handle.read(64 * 1024)
-                if not chunk:
-                    break
-                chunks.append(chunk)
-        data = b"".join(chunks)
-        parsed = parse_skill_bytes(data, source_path=str(path))
-        if parsed.description and parsed.description.strip():
-            self.store(path, data)
         return data
 
 
@@ -1528,6 +1507,26 @@ class _PayloadBudget:
             raise SkillPayloadTooLarge(total_bytes=self.consumed, limit_bytes=self.limit_bytes)
 
 
+def _prefetch_pending_documents(
+    pending: list[_PendingEntry],
+    read_cache: DiscoveryReadCache,
+    *,
+    cancelled: Callable[[], bool] | None = None,
+) -> None:
+    """Cache bytes for actual discovered skill documents before building entries."""
+    for item in pending:
+        check_cancelled(cancelled)
+        if item.canonical.status is not CanonicalStatus.OK:
+            continue
+        document = find_skill_document(item.entrypoint)
+        if document is None:
+            continue
+        try:
+            read_cache.read_document(document, cancelled=cancelled)
+        except OSError:
+            continue
+
+
 def discover(
     home: Path,
     cwd: Path,
@@ -1574,6 +1573,12 @@ def discover(
         _PayloadBudget(capture_limit)
         if capture_mode and capture_limit is not None and capture_limit > 0
         else None
+    )
+    deferred_build = (
+        read_cache is not None
+        and not budgeted
+        and capture_prepare is None
+        and capture_validate is None
     )
     strict_qualification = not capture_mode
     qualification_bytes: int | None = None
@@ -1719,7 +1724,7 @@ def discover(
                         is_file=is_file,
                         loadability=root.loadability,
                     )
-                    if budgeted or capture_prepare is not None:
+                    if budgeted or capture_prepare is not None or deferred_build:
                         pending.append(
                             _PendingEntry(
                                 entrypoint=entrypoint,
@@ -1774,7 +1779,47 @@ def discover(
                             )
                         index.entries.append(entry)
 
-    if budgeted:
+    if deferred_build:
+        assert read_cache is not None
+        _prefetch_pending_documents(pending, read_cache, cancelled=cancelled)
+        for item in pending:
+            check_cancelled(cancelled)
+            resolved = (
+                item.canonical.resolved_path
+                if item.canonical.status is CanonicalStatus.OK
+                else None
+            )
+            payload = built_payloads.get(resolved) if resolved is not None else None
+            if payload is not None:
+                check_cancelled(cancelled)
+                index.entries.append(
+                    _entry_from_payload(
+                        item.entrypoint,
+                        item.is_file,
+                        item.hit,
+                        item.canonical,
+                        payload,
+                    )
+                )
+                continue
+            entry = _build_entry(
+                item.entrypoint,
+                item.is_file,
+                item.hit,
+                canonical=item.canonical,
+                cancelled=cancelled,
+                read_cache=read_cache,
+            )
+            if resolved is not None:
+                built_payloads[resolved] = _BuiltPayload(
+                    parse=entry.parse,
+                    content_hash=entry.content_hash,
+                    traversal_complete=entry.traversal_complete,
+                    traversal_error=entry.traversal_error,
+                    runnable_files=entry.runnable_files,
+                )
+            index.entries.append(entry)
+    elif budgeted:
         assert max_payload_bytes is not None
         _measure_pending_payload(pending, limit_bytes=max_payload_bytes, cancelled=cancelled)
         budget = _PayloadBudget(max_payload_bytes)

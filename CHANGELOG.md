@@ -63,11 +63,12 @@ dated evidence below distinguishes those results from the historical records.
   carries every distinct resolution state with its lookup name, `rule_id` and
   evidence, marks unreachable cells as `not reachable`, and never borrows a
   different copy's headline. `--only-diverged` needs at least two reachable
-  agents with unequal state sets. The matrix shares skill-document reads,
-  including embedded documents and qualified standalone markdown encountered
-  during parent hashing in either discovery order, reuses one inventory
-  listing, caches controls and resolutions, and folds into a readable block
-  layout on narrow terminals. Unknown agents exit `2` before any folder walk; there is no
+  agents with unequal state sets. The matrix defers entry building until all
+  listings finish and shares reads of actual discovered documents, including
+  embedded skill documents and qualified standalone files cached before parent
+  hashing in either discovery order, while support Markdown stays streamed and
+  unparsed. It reuses one inventory listing, caches controls and resolutions,
+  and folds into a readable block layout on narrow terminals. Unknown agents exit `2` before any folder walk; there is no
   `--fail-on`.
 - **Model namespaced coexistence for Oh My Pi (issue #42).** `omp` now uses the
   documented `namespace` coexistence policy: a unique highest-ranked eligible

@@ -273,7 +273,7 @@ def test_incomplete_tree_status_is_reused_for_aliases(
     assert len(entry.entrypoint_paths) == 2
 
 
-def test_parent_hash_shares_skill_documents_but_never_retains_support_bytes(
+def test_parent_hash_uses_only_cached_documents_and_never_retains_support_bytes(
     tmp_path: Path,
 ) -> None:
     root = tmp_path / "parent"
@@ -285,11 +285,15 @@ def test_parent_hash_shares_skill_documents_but_never_retains_support_bytes(
     support = root / "support.txt"
     support.write_text("large-ish support bytes that must not be cached\n", encoding="utf-8")
     support_md = root / "notes.md"
-    support_md.write_text("# unrelated markdown notes\n", encoding="utf-8")
+    support_md.write_text(
+        "---\ndescription: support doc only\n---\n# unrelated markdown notes\n",
+        encoding="utf-8",
+    )
     cache = DiscoveryReadCache()
+    for document in (root / "SKILL.md", embedded / "SKILL.md", standalone):
+        cache.read_document(document)
 
-    hash_path(root, document_cache=cache)
-
+    assert hash_path(root, document_cache=cache) == hash_path(root)
     assert cache.peek(root / "SKILL.md") is not None
     assert cache.peek(embedded / "SKILL.md") is not None
     assert cache.peek(standalone) is not None

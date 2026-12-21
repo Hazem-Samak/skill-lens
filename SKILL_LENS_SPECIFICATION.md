@@ -480,14 +480,15 @@ ids in registry order (including a known agent with no hits).
 - **Divergence.** `--only-diverged` keeps a row only when at least two reachable
   selected agents have unequal sets of states. Unreachable agents, duplicate
   aliases with the same states and state ordering never create divergence.
-- **Read sharing.** The matrix path shares one physical read of each skill
-  document across standalone qualification, parsing, fingerprinting, symlink
-  aliases and parent-directory hashing of embedded skill documents and
-  qualified standalone markdown in either discovery order; support files are
-  streamed and never all retained. Ordinary
-  discovery also reuses one inventory listing for hashing and runnable-file
-  classification. Controls and per-agent/per-name resolutions are cached for
-  the pass.
+- **Read sharing.** The matrix path defers entry building until all root
+  listings finish, prefetches only actual discovered skill documents, and
+  shares one physical read across standalone qualification, parsing,
+  fingerprinting, symlink aliases and parent-directory hashing of embedded
+  skill documents and qualified standalone files in either discovery order.
+  Support files, including unrelated Markdown, are streamed and never
+  speculatively YAML-parsed or retained. Ordinary discovery also reuses one
+  inventory listing for hashing and runnable-file classification. Controls and
+  per-agent/per-name resolutions are cached for the pass.
 - **JSON and text.** `MatrixReport` is frozen and canonical JSON, with `home`,
   `cwd`, `agents`, `only_diverged`, `rows` (name, scope, canonical path, parse
   status, variant label, cells) and `unreadable`. Text output is safe and folds
