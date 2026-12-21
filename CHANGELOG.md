@@ -43,6 +43,17 @@ dated evidence below distinguishes those results from the historical records.
   decoding (including on Python versions whose decoder accepts it), and decoder
   recursion or integer limits produce clean invalid-JSON diagnostics instead of
   crashing.
+- **`why` across reaching agents (issue #41).** `skill-lens why <skill>` no
+  longer requires `--agent`: one shared discovery walk, candidate lookup and
+  registry resolve the skill through the existing resolver for every agent
+  whose own roots genuinely reach it, honoring controls, lookup names, aliases,
+  disabled, malformed and ambiguous candidates and omitting agents whose only
+  candidates are unsearched. Reports are ordered by agent ID and each is
+  identical to the explicit `--agent` invocation; JSON returns a frozen
+  `skill_name`/`cwd`/`reports` envelope, text reuses the existing detailed
+  blocks, and a missing skill exits zero with a clear message or an empty
+  `reports` array. Explicit `--agent` output, errors and sandbox behavior are
+  unchanged.
 - **Changes against a saved report (issue #13).** `skill-lens changes --against
   <saved-report.json> [--sandbox <dir>] [--cwd <dir>] [--json]` validates the
   saved Skill Lens report before any discovery walk, computes the current

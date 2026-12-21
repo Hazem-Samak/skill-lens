@@ -49,7 +49,7 @@ from skill_lens.models.parsing import (
     ParseResult,
 )
 from skill_lens.models.report import ReportMeta, ReportModel
-from skill_lens.models.resolution import CandidateResolution, ResolutionReport
+from skill_lens.models.resolution import CandidateResolution, ResolutionReport, WhyEnvelope
 from skill_lens.models.search import LookupState, MatchField, SearchHit, SearchReport
 
 __all__ = [
@@ -97,6 +97,7 @@ __all__ = [
     "SkillInstallation",
     "UnverifiedChange",
     "Visibility",
+    "WhyEnvelope",
     "agents_payload",
     "dumps",
 ]

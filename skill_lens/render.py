@@ -32,7 +32,7 @@ from skill_lens.models.diff import DiffCopy, DiffFile, DiffReport
 from skill_lens.models.doctor import DoctorReport
 from skill_lens.models.enums import Severity
 from skill_lens.models.matrix import MatrixReport
-from skill_lens.models.resolution import ResolutionReport
+from skill_lens.models.resolution import ResolutionReport, WhyEnvelope
 from skill_lens.models.search import LookupState, SearchHit, SearchReport
 from skill_lens.presentation import (
     BASELINE_LABEL,
@@ -238,6 +238,24 @@ def render_why(report: ResolutionReport, console: Console | None = None) -> None
 
     for note in report.notes:
         console.print(f"[yellow]Note:[/yellow] {escape(_safe(note))}", emoji=False)
+
+
+def render_why_envelope(envelope: WhyEnvelope, console: Console | None = None) -> None:
+    """Render every reaching agent's detailed block using the existing why renderer."""
+    console = console or make_console()
+    if not envelope.reports:
+        console.print(
+            Text(
+                f"No copies of '{_safe(envelope.skill_name)}' were found in any"
+                " agent's search roots.",
+                style="yellow",
+            )
+        )
+        return
+    for index, report in enumerate(envelope.reports):
+        if index:
+            console.print()
+        render_why(report, console)
 
 
 def render_agents(agents: Sequence[AgentDefinition], console: Console | None = None) -> None:

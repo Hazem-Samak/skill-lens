@@ -27,7 +27,7 @@ import skill_lens.core.diff as diff_module
 from skill_lens.core.compare import build_compare_report
 from skill_lens.core.diff import build_diff_report
 from skill_lens.core.doctor import build_doctor_report
-from skill_lens.core.resolver import resolve_skill
+from skill_lens.core.resolver import resolve_skill, resolve_skill_for_agents
 from skill_lens.core.scanner import build_scan_report
 from skill_lens.core.search import build_search_report
 from skill_lens.models.doctor import DoctorFinding, DoctorReport
@@ -41,6 +41,7 @@ from skill_lens.render import (
     render_scan,
     render_search,
     render_why,
+    render_why_envelope,
 )
 from tests.fixtures.builders import make_skill
 from tests.fixtures.farm import build_acceptance_farm
@@ -110,6 +111,17 @@ def test_why_snapshot(mock_home: Path, update_snapshots: bool) -> None:
         "why_claude_personal_beats_project",
         update_snapshots,
         lambda: _render(render_why, resolve_skill("deploy", "claude", home / "project", home)),
+        home,
+    )
+
+
+def test_why_multi_agent_snapshot(mock_home: Path, update_snapshots: bool) -> None:
+    build_scenario("symlink_farm_multi_agent", mock_home)
+    home = mock_home.resolve()
+    _check(
+        "why_multi_agent_symlink_farm",
+        update_snapshots,
+        lambda: _render(render_why_envelope, resolve_skill_for_agents("shared", home, home)),
         home,
     )
 

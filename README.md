@@ -59,7 +59,7 @@ streams are interactive. Use `skill-lens --plain` for command help.
 | --- | --- |
 | `skill-lens scan [--agent <id>]... [--scope <scope>]...` | Skills across detected agents, grouped by scope; optional repeatable filters. |
 | `skill-lens search <words> [--agent <id>] [--max-payload-bytes <bytes>]` | Matches in skill names, descriptions, and text, ranked in that order. |
-| `skill-lens why <skill> --agent <id>` | Which copy an agent uses and the evidence behind that choice. |
+| `skill-lens why <skill> [--agent <id>]` | Which copy an agent uses and the evidence behind that choice; omit `--agent` to explain every reaching agent in one pass. |
 | `skill-lens diff <skill>` | A unified diff between differing copies. |
 | `skill-lens agents` | Known agents and the evidence for their precedence rules. |
 | `skill-lens compare --agent A --agent B` | Skills two agents effectively share and where their winners or availability differ. |

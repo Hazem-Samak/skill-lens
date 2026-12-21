@@ -218,8 +218,19 @@ $ skill-lens scan
 └────────────────────┴──────────┴───────────────────────────────┴─────────────────────┘
 ```
 
-### 2. `skill-lens why <skill_name> --agent <agent_id> [--cwd <dir>] [--json]`
-Explains runtime resolution for a specific agent and directory.
+### 2. `skill-lens why <skill_name> [--agent <agent_id>] [--cwd <dir>] [--json]`
+Explains runtime resolution for a specific agent and directory. `--agent` is
+optional: with it, text and JSON output are unchanged. Without it, `why` runs
+one discovery walk, one candidate lookup and one registry load, resolves the
+skill through the existing resolver for every agent whose own roots genuinely
+reach it (honoring controls, lookup names, aliases, disabled, malformed and
+ambiguous candidates), orders the reports by agent ID, and omits agents whose
+only candidates are unsearched. Unrelated unsearched copies never add a report.
+The JSON envelope has exactly `skill_name`, `cwd` and `reports`; each report is
+identical to the corresponding explicit `--agent` JSON object. Detailed text
+blocks reuse the existing renderer in agent-ID order. A missing or wholly
+unsearched skill exits `0` with a clear text message and an empty `reports`
+array.
 ```text
 $ skill-lens why supabase --agent claude --cwd ~/Projects/my-app
 
