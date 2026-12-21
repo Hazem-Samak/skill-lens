@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
 import threading
 import time
 from dataclasses import replace
@@ -3508,6 +3509,37 @@ def _oversized_fallback_snapshot(home: Path) -> tuple[Any, str, str]:
     return snapshot, full, fallback
 
 
+def _snapshot_with_fallback_bytes(home: Path, target_bytes: int) -> tuple[Any, str, str]:
+    base = _captured_snapshot(home)
+    huge_skill = replace(base.scan.skills[0], description="x" * 80_000)
+    empty_finding = DoctorFinding(
+        code="pad",
+        severity=Severity.ERROR,
+        message="",
+        rule_id="pad_rule",
+        evidence=Evidence.EMPIRICAL,
+        path=None,
+        detail=None,
+    )
+    scaffold = replace(
+        base,
+        scan=replace(base.scan, skills=(huge_skill,)),
+        doctor=DoctorReport(base.doctor.home, base.doctor.cwd, (empty_finding,)),
+    )
+    _, scaffold_fallback = _expected_report_payloads(scaffold)
+    extra = target_bytes - len(scaffold_fallback.encode("utf-8"))
+    assert extra >= 0
+    padded = replace(empty_finding, message="x" * extra)
+    snapshot = replace(
+        scaffold,
+        doctor=DoctorReport(base.doctor.home, base.doctor.cwd, (padded,)),
+    )
+    full, fallback = _expected_report_payloads(snapshot)
+    assert len(full.encode("utf-8")) > clipboard.MAX_COPY_BYTES
+    assert len(fallback.encode("utf-8")) == target_bytes
+    return snapshot, full, fallback
+
+
 def test_r_export_copies_the_captured_snapshot_without_discovery(
     mock_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3881,6 +3913,64 @@ def test_r_export_blocked_terminal_outranks_large_report_fallback(
             assert writes == []
             assert app.clipboard == ""
             assert notices == ["Clipboard not supported in this terminal"]
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("size", [(40, 14), (46, 14), (60, 12), (100, 30), (120, 30)])
+@pytest.mark.parametrize(
+    ("target_fallback_bytes", "sent"),
+    [
+        (clipboard.MAX_COPY_BYTES, True),
+        (clipboard.MAX_COPY_BYTES + 1, False),
+    ],
+)
+def test_r_export_real_toast_shows_complete_sizes_limit_and_command(
+    mock_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    size: tuple[int, int],
+    target_fallback_bytes: int,
+    sent: bool,
+) -> None:
+    home = mock_home.resolve()
+    _pin_export_environment(monkeypatch)
+    snapshot, full, fallback = _snapshot_with_fallback_bytes(home, target_fallback_bytes)
+    _forbid_discovery(monkeypatch)
+    app = _preloaded_export_app(monkeypatch, home, snapshot)
+    full_text = f"{len(full.encode('utf-8')):,} bytes"
+    limit_text = f"(limit {clipboard.MAX_COPY_BYTES:,} bytes)"
+    fallback_text = f"({len(fallback.encode('utf-8')):,} bytes)"
+
+    async def _run() -> None:
+        async with app.run_test(size=size, notifications=True) as pilot:
+            await pilot.pause()
+            writes = _spy_app_writes(app, monkeypatch)
+            await pilot.press("R")
+            await pilot.pause(0.1)
+            assert len(writes) == (1 if sent else 0)
+            toasts = list(app.query("Toast"))
+            assert len(toasts) == 1
+            toast = toasts[0]
+            assert toast.region.y >= 0, f"toast top clipped at {toast.region}"
+            assert toast.region.y + toast.region.height <= size[1]
+            strips = app.screen._compositor.render_strips()
+            rendered = "\n".join(
+                strip.text[toast.region.x : toast.region.x + toast.region.width]
+                for strip in strips[toast.region.y : toast.region.y + toast.region.height]
+            )
+            # Ignore only box-drawing/scrollbar shading cells so wrapped toast
+            # lines read as one plain sentence while preserving every word.
+            visible = re.sub(r"[\u2500-\u259f]", " ", rendered)
+            flat = " ".join(visible.split())
+            assert "Full report is" in flat
+            assert full_text in flat
+            assert limit_text in flat
+            assert fallback_text in flat
+            assert "skill-lens report --output <file>" in flat
+            if sent:
+                assert "Sent only the report metadata and Doctor findings" in flat
+            else:
+                assert "still exceed the limit; nothing was sent" in flat
 
     asyncio.run(_run())
 

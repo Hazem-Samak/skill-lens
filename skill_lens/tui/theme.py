@@ -453,6 +453,11 @@ Button.active {
     color: $background;
     text-style: bold;
 }
+
+/* -- toasts ------------------------------------------------------------ */
+Toast {
+    max-width: 95%;
+}
 """
 
 

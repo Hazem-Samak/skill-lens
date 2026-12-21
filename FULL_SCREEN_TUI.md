@@ -537,7 +537,10 @@ truncated. At most one OSC 52 sequence is emitted through the existing
 clipboard API. The notice says what was sent or refused and gives the full
 size, the limit, the fallback size when relevant, and
 `skill-lens report --output <file>` for the full report; it never claims the
-terminal confirmed receipt. The `y` copy key and CLI exports are unchanged.
+terminal confirmed receipt. Notifications may use up to 95% of the terminal
+width so the complete notice, including every size, the limit and the command,
+stays visible even on small, short terminals. The `y` copy key and CLI exports
+are unchanged.
 
 Since U8, `?` opens one read-only Help modal over Home, Why, Diff, Agents,
 Compare or Doctor, including ordinary, raw JSON, initial-loading and no-session

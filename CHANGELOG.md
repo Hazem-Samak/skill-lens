@@ -52,9 +52,11 @@ dated evidence below distinguishes those results from the historical records.
   OSC 52 sequence is sent through the existing clipboard API. Notices state
   what was sent or refused with the full size, limit, fallback size where
   relevant, and `skill-lens report --output <file>` without claiming terminal
-  receipt; blocked terminals keep precedence and no-snapshot behavior stays
-  clear. The `y` copy key and CLI exports are unchanged; Help, key bars and
-  `FULL_SCREEN_TUI.md` describe the fallback.
+  receipt; notifications use up to 95% of terminal width so those complete
+  notices stay visible on small, short terminals. Blocked terminals keep
+  precedence and no-snapshot behavior stays clear. The `y` copy key and CLI
+  exports are unchanged; Help, key bars and `FULL_SCREEN_TUI.md` describe the
+  fallback.
 - **Advisory scan facts and installer record checks (issue #15).** Every scan
   row now includes sorted `runnable_files` (common script extensions plus
   meaningful POSIX execute bits, using the existing inventory exclusions and
