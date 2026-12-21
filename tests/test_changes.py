@@ -514,6 +514,59 @@ def test_changes_renderer_is_safe_text_and_warnings_precede_results() -> None:
     assert "contents differ" not in text
 
 
+def test_changes_renderer_never_resolves_paths_named_in_the_report(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = mock_home.resolve()
+    report_path = str(home / ".agents" / "skills" / "inside")
+    outside = "/outside/report-target"
+    baseline = changes_module.ChangesSnapshot(
+        "2026-11-19T14:20:00+00:00", "0.3.0", "Linux", str(home)
+    )
+    current = replace(baseline, generated_at="2026-11-26T09:00:00+00:00")
+    report = ChangesReport(
+        baseline=baseline,
+        current=current,
+        added=(
+            CopyPresence(
+                name="outside",
+                scope="user",
+                canonical_path=outside,
+                agents=("claude",),
+                content_hash="sha256:x",
+                parse_status="valid",
+            ),
+            CopyPresence(
+                name="inside",
+                scope="user",
+                canonical_path=report_path,
+                agents=("claude",),
+                content_hash="sha256:y",
+                parse_status="valid",
+            ),
+        ),
+    )
+    original_resolve = Path.resolve
+
+    def guard(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if str(self).startswith("/outside"):
+            raise AssertionError("renderer resolved a path named inside the report")
+        return original_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", guard)
+    console = Console(
+        record=True,
+        width=100,
+        no_color=True,
+        force_terminal=False,
+        highlight=False,
+    )
+    render_changes(report, console)
+    text = console.export_text()
+    assert outside in text
+    assert "~/.agents/skills/inside" in text
+
+
 def test_changes_cli_unchanged_fresh_baseline_is_quiet_and_exits_zero(mock_home: Path) -> None:
     home = mock_home.resolve()
     project = home / "project"

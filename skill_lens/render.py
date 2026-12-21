@@ -7,9 +7,11 @@ it into terminal output. Descriptions are escaped with
 
 from __future__ import annotations
 
+import os
 import sys
 from collections.abc import Sequence
 from dataclasses import replace
+from pathlib import Path
 
 from rich import box
 from rich.cells import cell_len
@@ -581,9 +583,25 @@ def render_matrix(report: MatrixReport, console: Console | None = None) -> None:
             console.print(line)
 
 
+def _changes_short(path: str) -> str:
+    """Collapse home lexically for report-derived paths without touching disk."""
+    if path == "~" or path.startswith("~/"):
+        return path
+    root = paths.home()
+    roots = (root, Path(os.path.realpath(str(root))))
+    target = Path(path)
+    for candidate in roots:
+        try:
+            relative = target.relative_to(candidate)
+        except ValueError:
+            continue
+        return "~" if relative == Path(".") else f"~/{relative.as_posix()}"
+    return path
+
+
 def _finding_line(finding: FindingChange) -> Text:
     line = Text("  ")
-    line.append(_safe(finding.path or finding.code))
+    line.append(_safe(_changes_short(finding.path or finding.code)))
     line.append("  ")
     line.append(_safe(finding.message))
     return line
@@ -625,7 +643,7 @@ def render_changes(report: ChangesReport, console: Console | None = None) -> Non
     if report.added:
         console.print(Text(f"Added ({len(report.added)})", style="bold"))
         for added_item in report.added:
-            line = Text(f"  {_safe(_short(added_item.canonical_path))}")
+            line = Text(f"  {_safe(_changes_short(added_item.canonical_path))}")
             if added_item.agents:
                 line.append(_safe(f"  reached by: {', '.join(added_item.agents)}"), style="dim")
             console.print(line)
@@ -633,7 +651,7 @@ def render_changes(report: ChangesReport, console: Console | None = None) -> Non
     if report.removed:
         console.print(Text(f"Removed ({len(report.removed)})", style="bold"))
         for removed_item in report.removed:
-            line = Text(f"  {_safe(_short(removed_item.canonical_path))}")
+            line = Text(f"  {_safe(_changes_short(removed_item.canonical_path))}")
             if removed_item.agents:
                 line.append(
                     _safe(f"  previously reached by: {', '.join(removed_item.agents)}"),
@@ -646,7 +664,7 @@ def render_changes(report: ChangesReport, console: Console | None = None) -> Non
         for changed_item in report.changed:
             console.print(
                 Text(
-                    f"  {_safe(_short(changed_item.canonical_path))}  "
+                    f"  {_safe(_changes_short(changed_item.canonical_path))}  "
                     "contents differ from the saved report"
                 )
             )
@@ -687,7 +705,9 @@ def render_changes(report: ChangesReport, console: Console | None = None) -> Non
             if coverage_item.gained_agents:
                 pieces.append(f"gained: {', '.join(coverage_item.gained_agents)}")
             console.print(
-                Text(f"  {_safe(_short(coverage_item.canonical_path))}  {'; '.join(pieces)}")
+                Text(
+                    f"  {_safe(_changes_short(coverage_item.canonical_path))}  {'; '.join(pieces)}"
+                )
             )
         console.print()
 
@@ -696,7 +716,7 @@ def render_changes(report: ChangesReport, console: Console | None = None) -> Non
         for unverified_item in report.unverified:
             console.print(
                 Text(
-                    f"  {_safe(_short(unverified_item.canonical_path))}: "
+                    f"  {_safe(_changes_short(unverified_item.canonical_path))}: "
                     f"{_safe(unverified_item.reason)}"
                 )
             )
