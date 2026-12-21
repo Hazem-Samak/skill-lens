@@ -459,9 +459,8 @@ def test_project_beats_global_for_every_shadow_agent(
 ) -> None:
     """F-01 regression: project roots must outrank global roots for all 6.
 
-    ``omp`` is the honest exception on the *loser's* state: its policy is only
-    inferred, so the losing copy is reported COEXISTS rather than SHADOWED. The
-    project copy must still be the winner.
+    ``omp`` keeps its lower copy COEXISTS under its documented namespace policy
+    rather than SHADOWED. The project copy must still be the winner.
     """
     build_scenario("project_beats_global", mock_home)
     home = mock_home.resolve()

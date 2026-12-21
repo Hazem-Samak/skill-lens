@@ -190,20 +190,12 @@ def test_omp_managed_skills_rank_below_authored_ones() -> None:
     assert omp.policy_evidence is Evidence.DOCUMENTED
 
 
-def test_omp_under_claims_rather_than_over_claims_coexistence() -> None:
-    """omp namespaces its losers; this tool cannot say so, so it under-claims.
-
-    Upstream documents that a differing same-named variant survives under a
-    ``<namespace>/<name>`` suffix. The vocabulary here is shadow / merge /
-    ambiguous, and none of them means namespaced: ``shadow`` would claim the
-    loser is suppressed, ``merge`` would print "no documented winner" when a
-    winner *is* documented. ``ambiguous`` under-claims instead, which is the
-    correct direction of error. Pinned so nobody "fixes" it into a false
-    statement.
-    """
+def test_omp_declares_documented_namespace_coexistence() -> None:
+    """omp keeps the higher-precedence copy bare and namespaces differing lower ones."""
     omp = load_agent("omp")
-    assert omp.coexist_policy == "ambiguous"
+    assert omp.coexist_policy == "namespace"
     assert omp.policy_evidence is Evidence.DOCUMENTED
+    assert "namespace" in omp.collision_policy.lower()
 
 
 def test_load_agent_file_from_custom_dir(tmp_path: Path) -> None:

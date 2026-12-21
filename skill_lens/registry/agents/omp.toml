@@ -3,37 +3,35 @@ name = "Oh My Pi"
 identity_source = "frontmatter_name"
 collision_policy = "Namespace (higher precedence keeps the bare name)"
 policy_evidence = "documented"
-coexist_policy = "ambiguous"
+coexist_policy = "namespace"
 walk_boundary = "git_root"
 unsearched_rule_id = "omp_search_roots"
 ambiguous_rule_id = "omp_duplicate_ambiguous"
 disabled_rule_id = "omp_frontmatter_disabled"
 source = "https://raw.githubusercontent.com/can1357/oh-my-pi/main/docs/skills.md"
 
-# Documented in the upstream docs/skills.md. Two facts drive this file:
+# Documented in upstream docs/skills.md, "Collision and duplicate handling"
+# (https://github.com/can1357/oh-my-pi/blob/main/docs/skills.md#collision-and-duplicate-handling):
 #
-# 1. COLLISION IS NAMESPACED, NOT SUPPRESSED. When two same-named skills differ,
-#    "the higher-precedence skill keeps the bare name and every other variant
-#    receives a `<namespace>/<name>` suffix". The losing copy stays reachable.
+# 1. DIFFERING SAME-NAMED SKILLS USE NAMESPACED COEXISTENCE. The higher-
+#    precedence skill keeps the bare name and every other differing variant
+#    remains reachable under a namespaced name. ``coexist_policy = "namespace"``
+#    models that: a unique top eligible copy is ACTIVE (winning_entry) and
+#    lower eligible variants are COEXISTS (qualified_namespace).
 #
-#    ``coexist_policy`` nonetheless stays ``ambiguous``, on purpose. This tool's
-#    vocabulary is shadow / merge / ambiguous, and none of them means
-#    "namespaced coexistence":
-#      - ``shadow`` would say the loser is suppressed. It is not; it stays
-#        reachable under a namespace.
-#      - ``merge`` would emit the reason "merges all roots with no documented
-#        winner". That is now false -- a winner IS documented.
-#    ``ambiguous`` under-claims ("collision policy is undocumented") where the
-#    other two over-claim. Under-claiming is the correct direction of error for
-#    a tool whose founding rule is provenance over hallucination (AGENTS.md
-#    rule 6). Representing namespacing properly is future scope, recorded in
-#    PHASE6_WALKTHROUGH.md rather than faked here.
+# 2. IDENTICAL DOCUMENTS AND REPEATED PATHS ARE DEDUPLICATED UPSTREAM. A later
+#    same-named skill with an identical body and deeply equal parsed frontmatter
+#    is dropped, and repeated real paths are de-duplicated before namespacing.
+#    Those copies do not create separate namespaced aliases. Skill Lens keeps
+#    its own inventory rows and explains this upstream rule instead of reopening
+#    files or comparing arbitrary recursive YAML to re-implement it.
 #
-#    ``policy_evidence`` IS ``documented``: the roots, ranks and precedence this
-#    resolver acts on are all upstream-documented. The evidence describes the
-#    agent; ``coexist_policy`` describes what this tool can express.
+# 3. EQUAL-RANK TIES NEED ADMISSION ORDER. Provider priority or custom-directory
+#    array order chooses the bare-name holder upstream. Skill Lens cannot infer
+#    that admission order from equal ranks, so it reports AMBIGUOUS with a
+#    missing-ordering explanation and fabricates no winner.
 #
-# 2. MANAGED SKILLS ARE DEAD LAST. The `omp-managed` (auto-learn) provider has
+# 4. MANAGED SKILLS ARE DEAD LAST. The `omp-managed` (auto-learn) provider has
 #    priority 5 out of nine, and "always defers to a same-named authored skill".
 #    Before Phase 6 this file ranked `.omp/agent` at 70, which claimed managed
 #    skills outranked authored ones -- the opposite of the documentation.
