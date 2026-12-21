@@ -3,7 +3,7 @@
 Status: Agreed
 Authorization: The owner requested phase 2 on its own branch and an independently reviewed pull request. Leave the PR open for the owner.
 Roster: Change Reviewer plans, coordinates and reviews. Bob the Coder implements and tests.
-Reference: pending
+Reference: c397168a0b6cd6745b3401b645980c2936de65e9
 Base: 509ccdc82316800749028e8dc7406868e337a317
 Issues: [#41](https://github.com/Hazem-Samak/skill-lens/issues/41), [#17](https://github.com/Hazem-Samak/skill-lens/issues/17), [#25](https://github.com/Hazem-Samak/skill-lens/issues/25)
 
