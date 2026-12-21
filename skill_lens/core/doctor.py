@@ -15,7 +15,7 @@ here is observed on disk and tagged ``empirical``.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from skill_lens.core import paths
@@ -90,6 +90,7 @@ def build_doctor_report(
     registry: dict[str, AgentDefinition] | None = None,
     *,
     resolved_controls: Mapping[str, ResolvedAgentControls] | None = None,
+    cancelled: Callable[[], bool] | None = None,
 ) -> DoctorReport:
     """Run every hygiene check over one discovery pass.
 
@@ -112,7 +113,7 @@ def build_doctor_report(
     findings.extend(_farm_findings(discovery))
     findings.extend(_advisory_findings(discovery))
     findings.extend(_lockfile_findings(home))
-    findings.extend(installer_record_findings(discovery, home))
+    findings.extend(installer_record_findings(discovery, home, cancelled=cancelled))
     findings.extend(_registry_evidence_findings(registry))
 
     findings.sort(key=_severity_order)
@@ -744,6 +745,7 @@ def run_doctor(
     index: DiscoveryIndex | FrozenDiscoveryIndex | None = None,
     registry: dict[str, AgentDefinition] | None = None,
     resolved_controls: Mapping[str, ResolvedAgentControls] | None = None,
+    cancelled: Callable[[], bool] | None = None,
 ) -> DoctorReport:
     """One-call entry point used by the CLI: live discovery, then report."""
     discovery = index if index is not None else live_discovery(cwd, registry)
@@ -753,4 +755,5 @@ def run_doctor(
         discovery,
         registry=registry,
         resolved_controls=resolved_controls,
+        cancelled=cancelled,
     )

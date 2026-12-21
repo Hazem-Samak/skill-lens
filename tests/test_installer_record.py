@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import shutil
+import tracemalloc
 from pathlib import Path
 from typing import Any
 
+import pytest
+
+import skill_lens.core.installer_record as installer_record_module
+from skill_lens.core.cancellation import CaptureCancelled
 from skill_lens.core.changes import build_changes_report
+from skill_lens.core.discovery import DiscoveryIndex
 from skill_lens.core.doctor import build_doctor_report
 from skill_lens.core.installer_record import (
     git_tree_hash,
@@ -440,6 +448,130 @@ def test_installer_record_unreadable_and_inaccessible_never_claim_unrecorded(
         )
     finally:
         restore_read(library, 0o755)
+
+
+def test_installer_hashes_stream_large_support_files_in_bounded_chunks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "large"
+    root.mkdir()
+    skill_md = b"---\nname: large\ndescription: d\n---\n"
+    boundary = 64 * 1024 - 1
+    large = b"a" * boundary + b"\r\n" + b"b" * (3 * 1024 * 1024) + b"\r\nEND"
+    (root / "SKILL.md").write_bytes(skill_md)
+    (root / "large.txt").write_bytes(large)
+    normalized = large.replace(b"\r\n", b"\n")
+
+    expected_folder = hashlib.sha256()
+    for relative, content in (("SKILL.md", skill_md), ("large.txt", normalized)):
+        expected_folder.update(relative.encode("utf-8"))
+        expected_folder.update(b"\0")
+        expected_folder.update(str(len(content)).encode("ascii"))
+        expected_folder.update(b"\0")
+        expected_folder.update(content)
+    expected_folder_hash = expected_folder.hexdigest()
+
+    def git_object(kind: str, payload: bytes) -> bytes:
+        header = f"{kind} {len(payload)}\0".encode("ascii")
+        return hashlib.sha1(header + payload).digest()
+
+    entries = sorted(
+        (
+            (b"SKILL.md", b"100644", b"SKILL.md\0" + git_object("blob", skill_md)),
+            (b"large.txt", b"100644", b"large.txt\0" + git_object("blob", large)),
+        ),
+        key=lambda item: item[0],
+    )
+    tree_body = b"".join(mode + b" " + raw for _name, mode, raw in entries)
+    expected_tree = git_object("tree", tree_body).hex()
+
+    def forbidden_read_bytes(self: Path) -> bytes:
+        raise AssertionError("support files must stream instead of read_bytes()")
+
+    monkeypatch.setattr(Path, "read_bytes", forbidden_read_bytes)
+    tracemalloc.start()
+    actual_folder = installer_skill_folder_hash(root)
+    _, folder_peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert actual_folder == expected_folder_hash
+    assert folder_peak < len(large) // 2
+
+    tracemalloc.start()
+    actual_tree = git_tree_hash(root, "sha1")
+    _, tree_peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert actual_tree == expected_tree
+    assert tree_peak < len(large) // 2
+
+
+def test_installer_hashes_respect_cancellation_and_link_boundaries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "skill"
+    make_skill(root, "skill", "Skill.")
+    (root / "large.bin").write_bytes(b"x" * (300 * 1024))
+    outside = tmp_path / "outside.txt"
+    outside.write_bytes(b"secret outside file\n")
+    baseline_hash = installer_skill_folder_hash(root)
+    try:
+        symlink(outside, root / "escaped.txt")
+    except OSError:
+        pytest.skip("this system cannot create file symlinks")
+    opened: list[str] = []
+    original_open = os.open
+
+    def tracking_open(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        opened.append(os.path.realpath(os.fspath(path)))
+        return original_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", tracking_open)
+    assert installer_skill_folder_hash(root) == baseline_hash
+    git_tree_hash(root, "sha1")
+    assert os.path.realpath(str(outside)) not in opened
+
+    checks = {"count": 0}
+
+    def cancel_later() -> bool:
+        checks["count"] += 1
+        return checks["count"] >= 4
+
+    with pytest.raises(CaptureCancelled):
+        installer_skill_folder_hash(root, cancelled=cancel_later)
+    checks["count"] = 0
+    with pytest.raises(CaptureCancelled):
+        git_tree_hash(root, "sha1", cancelled=cancel_later)
+    with pytest.raises(CaptureCancelled):
+        installer_record_module.installer_record_findings(
+            DiscoveryIndex(home=str(root), cwd=str(root)),
+            root,
+            cancelled=lambda: True,
+        )
+
+
+def test_installer_record_git_tree_id_never_computes_folder_hash(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = mock_home.resolve()
+    skill = home / ".agents" / "skills" / "git-skill"
+    make_skill(skill, "git-skill", "Git skill.")
+    tree_id = git_tree_hash(skill, "sha1")
+    _write_record(
+        home,
+        {"version": 3, "skills": {"git-skill": _entry(tree_id, source_type="github")}},
+    )
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> str:
+        raise AssertionError("folder hash must not run for a 40-digit Git tree ID")
+
+    monkeypatch.setattr(installer_record_module, "installer_skill_folder_hash", forbidden)
+    report = build_doctor_report(home, home)
+    assert _record_findings(home, report) == []
+
+    make_skill(skill, "git-skill", "Git skill.", body="edited body\n")
+    report = build_doctor_report(home, home)
+    (finding,) = _record_findings(home, report)
+    assert finding.code == "installer_skill_unverified"
+    assert finding.detail == "git_tree_unverified"
 
 
 def test_changes_against_newly_saved_report_stays_quiet_with_new_findings(

@@ -183,6 +183,22 @@ def test_read_json_guarded_never_raises(tmp_path: Path) -> None:
     assert data is None and error == "missing"
 
 
+def test_read_json_guarded_refuses_constants_and_decoder_overflow(tmp_path: Path) -> None:
+    cases = (
+        '{"extra": NaN}',
+        '{"extra": Infinity}',
+        '{"extra": -Infinity}',
+        '{"extra": ' + "9" * 5000 + "}",
+        "[" * 12000 + "0" + "]" * 12000,
+    )
+    for index, body in enumerate(cases):
+        path = tmp_path / f"hostile-{index}.json"
+        path.write_text(body, encoding="utf-8")
+        data, error = read_json_guarded(path)
+        assert data is None
+        assert error == "not_json"
+
+
 def test_lockfile_and_library_paths_stay_lazy(bare_home: Path) -> None:
     """No module-level ``~`` expansion: the paths must follow the environment."""
     assert shared_library() == Path.home() / ".agents" / "skills"

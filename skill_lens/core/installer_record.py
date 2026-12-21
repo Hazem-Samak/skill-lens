@@ -13,11 +13,12 @@ import re
 import stat
 import unicodedata
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
 from skill_lens.core import paths
+from skill_lens.core.cancellation import check_cancelled
 from skill_lens.core.discovery import DiscoveredEntry, DiscoveryIndex
 from skill_lens.core.snapshot_models import FrozenDiscoveryIndex
 from skill_lens.core.system import installer_lockfile, read_json_guarded, shared_library
@@ -30,6 +31,7 @@ _EXCLUDED_FILES = frozenset({"metadata.json"})
 _EXCLUDED_DIRS = frozenset({".git", "__pycache__", "__pypackages__"})
 _HEX_40_OR_64 = re.compile(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}\Z")
 _MARK_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_HASH_CHUNK_SIZE = 64 * 1024
 
 
 def _safe_label(value: str) -> str:
@@ -111,6 +113,30 @@ def _link_target_allowed(root: str, target: str) -> bool:
     return not any(part.lower() == ".git" for part in re.split(r"[\\/]", relative))
 
 
+def _open_regular_file(path: Path, *, boundary_root: str | None, follow_final: bool) -> Any:
+    raw = str(path)
+    if follow_final:
+        target = os.path.realpath(raw)
+    else:
+        target = raw
+        if os.path.islink(target):
+            raise OSError(f"unexpected symbolic link: {raw}")
+    if boundary_root is not None:
+        real = os.path.realpath(raw)
+        if not _link_target_allowed(boundary_root, real):
+            raise OSError(f"file resolves outside the skill folder: {raw}")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(target, flags)
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError(f"not a regular file: {raw}")
+        return os.fdopen(descriptor, "rb")
+    except BaseException:
+        os.close(descriptor)
+        raise
+
+
 def _collect_installer_files(
     directory: Path,
     real_dir: str,
@@ -118,75 +144,158 @@ def _collect_installer_files(
     root: str,
     ancestors: frozenset[str],
     out: list[str],
+    *,
+    cancelled: Callable[[], bool] | None = None,
 ) -> None:
+    check_cancelled(cancelled)
     if real_dir in ancestors:
         return
     branch = ancestors | {real_dir}
     try:
-        entries = list(os.scandir(directory))
+        iterator = os.scandir(directory)
     except OSError:
         raise
-    for entry in entries:
-        name = entry.name
-        full = directory / name
-        relative = prefix + name
-        is_dir_nofollow = entry.is_dir(follow_symlinks=False)
-        if _excluded(name, is_dir_nofollow):
-            continue
-        try:
-            is_link = entry.is_symlink()
-        except OSError:
-            is_link = False
-        if is_link:
-            try:
-                target = os.path.realpath(str(full))
-            except OSError:
-                continue
-            if not os.path.exists(target) or not _link_target_allowed(root, target):
+    with iterator:
+        for entry in iterator:
+            check_cancelled(cancelled)
+            name = entry.name
+            full = directory / name
+            relative = prefix + name
+            is_dir_nofollow = entry.is_dir(follow_symlinks=False)
+            if _excluded(name, is_dir_nofollow):
                 continue
             try:
-                target_stat = os.stat(target)
+                is_link = entry.is_symlink()
             except OSError:
+                is_link = False
+            if is_link:
+                try:
+                    target = os.path.realpath(str(full))
+                except OSError:
+                    continue
+                if not os.path.exists(target) or not _link_target_allowed(root, target):
+                    continue
+                try:
+                    target_stat = os.stat(target)
+                except OSError:
+                    continue
+                is_dir = stat.S_ISDIR(target_stat.st_mode)
+                if is_dir and _excluded(name, True):
+                    continue
+                child_real = target
+            elif is_dir_nofollow:
+                is_dir = True
+                child_real = os.path.join(real_dir, name)
+            elif entry.is_file(follow_symlinks=False):
+                is_dir = False
+                child_real = ""
+            else:
                 continue
-            is_dir = stat.S_ISDIR(target_stat.st_mode)
-            if is_dir and _excluded(name, True):
-                continue
-            child_real = target
-        elif is_dir_nofollow:
-            is_dir = True
-            child_real = os.path.join(real_dir, name)
-        elif entry.is_file(follow_symlinks=False):
-            is_dir = False
-            child_real = ""
+            if is_dir:
+                _collect_installer_files(
+                    full,
+                    child_real,
+                    f"{relative}/",
+                    root,
+                    branch,
+                    out,
+                    cancelled=cancelled,
+                )
+            else:
+                out.append(relative)
+
+
+def _hash_installer_folder_file(
+    hasher: Any,
+    relative: str,
+    full_path: Path,
+    root: str,
+    *,
+    cancelled: Callable[[], bool] | None = None,
+) -> None:
+    check_cancelled(cancelled)
+    with _open_regular_file(full_path, boundary_root=root, follow_final=True) as handle:
+        raw_len = 0
+        crlf_count = 0
+        has_nul = False
+        previous_cr = False
+        while True:
+            check_cancelled(cancelled)
+            chunk = handle.read(_HASH_CHUNK_SIZE)
+            if not chunk:
+                break
+            raw_len += len(chunk)
+            if b"\x00" in chunk:
+                has_nul = True
+            crlf_count += chunk.count(b"\r\n")
+            if previous_cr and chunk.startswith(b"\n"):
+                crlf_count += 1
+            previous_cr = chunk.endswith(b"\r")
+        normalize = not has_nul and crlf_count > 0
+        normalized_len = raw_len - crlf_count if normalize else raw_len
+        hasher.update("/".join(relative.split("\\")).encode("utf-8"))
+        hasher.update(b"\0")
+        hasher.update(str(normalized_len).encode("ascii"))
+        hasher.update(b"\0")
+        handle.seek(0)
+        written = 0
+        if normalize:
+            pending_cr = b""
+            while True:
+                check_cancelled(cancelled)
+                chunk = handle.read(_HASH_CHUNK_SIZE)
+                if not chunk:
+                    break
+                data = pending_cr + chunk
+                pending_cr = b""
+                if data.endswith(b"\r"):
+                    pending_cr = b"\r"
+                    data = data[:-1]
+                normalized = data.replace(b"\r\n", b"\n")
+                hasher.update(normalized)
+                written += len(normalized)
+            if pending_cr:
+                hasher.update(pending_cr)
+                written += 1
         else:
-            continue
-        if is_dir:
-            _collect_installer_files(full, child_real, f"{relative}/", root, branch, out)
-        else:
-            out.append(relative)
+            while True:
+                check_cancelled(cancelled)
+                chunk = handle.read(_HASH_CHUNK_SIZE)
+                if not chunk:
+                    break
+                hasher.update(chunk)
+                written += len(chunk)
+        if written != normalized_len:
+            raise OSError("skill file changed while hashing")
 
 
-def _normalize_installer_content(content: bytes) -> bytes:
-    if b"\x00" in content or b"\r\n" not in content:
-        return content
-    return b"\n".join(content.split(b"\r\n"))
-
-
-def installer_skill_folder_hash(skill_dir: Path) -> str:
+def installer_skill_folder_hash(
+    skill_dir: Path, *, cancelled: Callable[[], bool] | None = None
+) -> str:
     """Compute the installer's folder hash (``hashSkillFiles``) for one folder."""
+    check_cancelled(cancelled)
     root = os.path.realpath(str(skill_dir))
     files: list[str] = []
-    _collect_installer_files(skill_dir, root, "", root, frozenset(), files)
+    _collect_installer_files(
+        skill_dir,
+        root,
+        "",
+        root,
+        frozenset(),
+        files,
+        cancelled=cancelled,
+    )
     files.sort(key=lambda item: item.encode("utf-8"))
     hasher = hashlib.sha256()
     for relative in files:
-        content = _normalize_installer_content((skill_dir / relative).read_bytes())
-        path_bytes = "/".join(relative.split("\\")).encode("utf-8")
-        hasher.update(path_bytes)
-        hasher.update(b"\0")
-        hasher.update(str(len(content)).encode("ascii"))
-        hasher.update(b"\0")
-        hasher.update(content)
+        check_cancelled(cancelled)
+        _hash_installer_folder_file(
+            hasher,
+            relative,
+            skill_dir / relative,
+            root,
+            cancelled=cancelled,
+        )
     return hasher.hexdigest()
 
 
@@ -198,39 +307,75 @@ def _git_object_hash(kind: str, payload: bytes, algorithm: str) -> bytes:
     return hasher.digest()
 
 
-def _git_tree_hash(directory: Path, algorithm: str) -> bytes:
+def _git_blob_hash_file(
+    path: Path,
+    algorithm: str,
+    *,
+    root: str,
+    cancelled: Callable[[], bool] | None = None,
+) -> bytes:
+    check_cancelled(cancelled)
+    with _open_regular_file(path, boundary_root=root, follow_final=False) as handle:
+        size = os.fstat(handle.fileno()).st_size
+        hasher = hashlib.new(algorithm)
+        hasher.update(f"blob {size}\0".encode("ascii"))
+        read = 0
+        while True:
+            check_cancelled(cancelled)
+            chunk = handle.read(_HASH_CHUNK_SIZE)
+            if not chunk:
+                break
+            read += len(chunk)
+            hasher.update(chunk)
+        if read != size:
+            raise OSError("skill file changed while hashing")
+        return hasher.digest()
+
+
+def _git_tree_hash(
+    directory: Path,
+    algorithm: str,
+    *,
+    root: str,
+    cancelled: Callable[[], bool] | None = None,
+) -> bytes:
+    check_cancelled(cancelled)
     entries: list[tuple[bytes, str, bytes]] = []
-    for entry in os.scandir(directory):
-        name = entry.name
-        if name == ".git":
-            continue
-        full = directory / name
-        name_bytes = name.encode("utf-8")
-        if entry.is_symlink():
-            target = os.readlink(full).encode("utf-8")
-            blob = _git_object_hash("blob", target, algorithm)
-            entries.append((name_bytes, "120000", name_bytes + b"\0" + blob))
-            continue
-        if entry.is_dir(follow_symlinks=False):
-            sub = _git_tree_hash(full, algorithm)
-            entries.append((name_bytes + b"/", "40000", name_bytes + b"\0" + sub))
-            continue
-        if entry.is_file(follow_symlinks=False):
-            try:
-                mode = "100755" if os.lstat(full).st_mode & 0o111 else "100644"
-            except OSError:
-                mode = "100644"
-            data = full.read_bytes()
-            blob = _git_object_hash("blob", data, algorithm)
-            entries.append((name_bytes, mode, name_bytes + b"\0" + blob))
+    with os.scandir(directory) as iterator:
+        for entry in iterator:
+            check_cancelled(cancelled)
+            name = entry.name
+            if name == ".git":
+                continue
+            full = directory / name
+            name_bytes = name.encode("utf-8")
+            if entry.is_symlink():
+                target = os.fsencode(os.readlink(full))
+                blob = _git_object_hash("blob", target, algorithm)
+                entries.append((name_bytes, "120000", name_bytes + b"\0" + blob))
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                sub = _git_tree_hash(full, algorithm, root=root, cancelled=cancelled)
+                entries.append((name_bytes + b"/", "40000", name_bytes + b"\0" + sub))
+                continue
+            if entry.is_file(follow_symlinks=False):
+                try:
+                    mode = "100755" if os.lstat(full).st_mode & 0o111 else "100644"
+                except OSError:
+                    mode = "100644"
+                blob = _git_blob_hash_file(full, algorithm, root=root, cancelled=cancelled)
+                entries.append((name_bytes, mode, name_bytes + b"\0" + blob))
     entries.sort(key=lambda item: item[0])
     body = b"".join(mode.encode("ascii") + b" " + raw for _sort, mode, raw in entries)
     return _git_object_hash("tree", body, algorithm)
 
 
-def git_tree_hash(skill_dir: Path, algorithm: str) -> str:
+def git_tree_hash(
+    skill_dir: Path, algorithm: str, *, cancelled: Callable[[], bool] | None = None
+) -> str:
     """Compute a Git tree object id from observed files (exact equivalence check)."""
-    return _git_tree_hash(skill_dir, algorithm).hex()
+    root = os.path.realpath(str(skill_dir))
+    return _git_tree_hash(skill_dir, algorithm, root=root, cancelled=cancelled).hex()
 
 
 def _library_unreadable(index: DiscoveryIndex | FrozenDiscoveryIndex, shared_real: str) -> bool:
@@ -297,8 +442,11 @@ def _entry_names(entry: DiscoveredEntry) -> set[str]:
 def installer_record_findings(
     index: DiscoveryIndex | FrozenDiscoveryIndex,
     home: Path,
+    *,
+    cancelled: Callable[[], bool] | None = None,
 ) -> list[DoctorFinding]:
     """Advisory checks for a valid version 3 global installer record."""
+    check_cancelled(cancelled)
     lockfile = installer_lockfile(home)
     value, error = read_json_guarded(lockfile)
     if error is not None:
@@ -371,8 +519,26 @@ def installer_record_findings(
         observed: DiscoveredEntry,
         shown_default: str,
     ) -> list[DoctorFinding]:
+        check_cancelled(cancelled)
         shown = paths.display(observed.canonical_path or observed.entrypoint_path)
         shown_safe = _safe_label(shown or shown_default)
+
+        def unreadable_fingerprint() -> list[DoctorFinding]:
+            return [
+                DoctorFinding(
+                    code="installer_skill_unverified",
+                    severity=Severity.WARNING,
+                    message=(
+                        f"'{shown_safe}' could not be read; its installer fingerprint "
+                        "was not verified."
+                    ),
+                    rule_id="doctor_installer_record",
+                    evidence=Evidence.DOCUMENTED,
+                    path=shown,
+                    detail="inconclusive_read",
+                )
+            ]
+
         if observed.canonical.status is not CanonicalStatus.OK or not observed.traversal_complete:
             return [
                 DoctorFinding(
@@ -422,28 +588,11 @@ def installer_record_findings(
             ]
         recorded_lower = recorded.lower()
         root = Path(observed.canonical_path or observed.entrypoint_path)
-        try:
-            folder_hash = installer_skill_folder_hash(root)
-        except OSError:
-            return [
-                DoctorFinding(
-                    code="installer_skill_unverified",
-                    severity=Severity.WARNING,
-                    message=(
-                        f"'{shown_safe}' could not be read; its installer fingerprint "
-                        "was not verified."
-                    ),
-                    rule_id="doctor_installer_record",
-                    evidence=Evidence.DOCUMENTED,
-                    path=shown,
-                    detail="inconclusive_read",
-                )
-            ]
         if len(recorded_lower) == 40:
             try:
-                git_sha1 = git_tree_hash(root, "sha1")
+                git_sha1 = git_tree_hash(root, "sha1", cancelled=cancelled)
             except OSError:
-                git_sha1 = ""
+                return unreadable_fingerprint()
             if git_sha1 == recorded_lower:
                 return []
             return [
@@ -462,13 +611,17 @@ def installer_record_findings(
             ]
         # 64 lowercase/uppercase hex digits.
         if source_type == "github":
-            if folder_hash == recorded_lower:
-                return []
             try:
-                git_sha256 = git_tree_hash(root, "sha256")
+                git_sha256 = git_tree_hash(root, "sha256", cancelled=cancelled)
             except OSError:
                 git_sha256 = ""
             if git_sha256 == recorded_lower:
+                return []
+            try:
+                folder_hash = installer_skill_folder_hash(root, cancelled=cancelled)
+            except OSError:
+                return unreadable_fingerprint()
+            if folder_hash == recorded_lower:
                 return []
             return [
                 DoctorFinding(
@@ -484,6 +637,10 @@ def installer_record_findings(
                     detail="git_tree_unverified",
                 )
             ]
+        try:
+            folder_hash = installer_skill_folder_hash(root, cancelled=cancelled)
+        except OSError:
+            return unreadable_fingerprint()
         if source_type in ("local", "download", "git", "gitlab"):
             if folder_hash == recorded_lower:
                 return []
@@ -521,6 +678,7 @@ def installer_record_findings(
         ]
 
     for key in keys:
+        check_cancelled(cancelled)
         raw_entry = skills.get(key)
         folder = folder_by_key[key]
         expected_path = shared / folder if folder else shared
@@ -639,9 +797,11 @@ def installer_record_findings(
             findings.extend(verify_entry(key, raw_entry, entry, shown_expected))
 
     for folder in sorted(observed_shared):
+        check_cancelled(cancelled)
         if folder in recorded_folders:
             continue
         for entry in observed_shared[folder]:
+            check_cancelled(cancelled)
             shown = paths.display(entry.canonical_path or entry.entrypoint_path)
             findings.append(
                 DoctorFinding(

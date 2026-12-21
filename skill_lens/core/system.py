@@ -51,6 +51,10 @@ ERR_NOT_JSON = "not_json"
 _PERMISSION_ERRNOS = frozenset({1, 13})  # EPERM, EACCES
 
 
+def _reject_json_constant(value: str) -> Any:
+    raise ValueError(f"nonstandard JSON constant '{value}'")
+
+
 def read_json_guarded(path: Path) -> tuple[Any | None, str | None]:
     """Read a JSON file without letting a refusal raise.
 
@@ -76,8 +80,8 @@ def read_json_guarded(path: Path) -> tuple[Any | None, str | None]:
             return None, ERR_PERMISSION_DENIED
         return None, ERR_NOT_JSON
     try:
-        return json.loads(text), None
-    except json.JSONDecodeError:
+        return json.loads(text, parse_constant=_reject_json_constant), None
+    except (ValueError, RecursionError):
         return None, ERR_NOT_JSON
 
 
