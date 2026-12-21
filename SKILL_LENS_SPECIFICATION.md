@@ -175,9 +175,30 @@ Inventories skills across detected agents, separating canonical user skills from
   scope against `user`, `project`, `system`, `plugin` before discovery.
   Unknown, empty or malformed values exit `2` with a literal stderr diagnostic
   and emit no partial JSON.
+- **Advisory facts per row.** Each scan row (and the nested `report --json`
+  scan data) includes `runnable_files` and `declarations`.
+  `runnable_files` is a sorted array of relative forward-slash paths from the
+  existing inventory listing (`iter_files`; `.git/`, `.DS_Store` and `._*`
+  remain excluded). A file counts when its suffix is one of
+  `.sh`, `.py`, `.js`, `.ts`, `.rb`, `.bash`, `.zsh`, `.fish`, `.jsx`, `.mjs`,
+  `.cjs`, `.tsx`, `.pl`, `.php`, `.lua`, `.ps1`, `.bat` or `.cmd`, or when on
+  POSIX a regular non-script file has an execute bit. Symbolic links are
+  classified by extension only (their target mode is not followed); nothing is
+  executed, interpreted or judged safe. Incomplete traversal keeps its
+  existing `traversal_complete`/`error_reason`/health signals and reports no
+  invented inventory.
+  `declarations` is an object with `license`, `compatibility`, `metadata` and
+  `allowed-tools`, preserving the declared value and spelling (strings,
+  booleans, numbers, lists, mappings) and `null` when absent. YAML dates and
+  other unusual scalar types become their stable string form; recursive
+  aliases become `<recursive YAML alias>` and pathological repeated/depth
+  structures become `<declaration truncated>` so conversion is bounded.
+  Reports can contain declared metadata; these values describe what the header
+  says, never whether an agent enforces them or whether a skill is safe.
 - The same filtered report feeds the existing renderer, JSON output,
   `scan_severities` and `--fail-on`; filtering never changes the exit-code
-  policy. Unfiltered text and JSON remain unchanged.
+  policy. Existing keys and unfiltered text are preserved; JSON gains the two
+  documented per-row keys.
 
 ```text
 $ skill-lens scan
@@ -314,6 +335,41 @@ Performs hygiene and ecosystem health diagnostics:
 - ⚠️ TCC permission-blocked search roots.
 - ⚠️ Traversal hazards (e.g. `node_modules/**/SKILL.md`).
 - ℹ️ Symlink farm health and installer lockfile (`~/.agents/.skill-lock.json`) status.
+- ℹ️ Runnable files present: code `runnable_files`, rule `doctor_runnable_files`,
+  evidence `empirical`, suggestion `null`, listing the relative runnable paths
+  from scan facts and stating that Skill Lens never runs them.
+- ℹ️ Declared header metadata: code `declarations`, rule `doctor_declarations`,
+  evidence `empirical`, suggestion `null`, listing only the present standard
+  fields and stating that they are declared values, not enforced or verified.
+- ⚠️ Advisory installer record checks for version 3 global records
+  (`~/.agents/.skill-lock.json`, shared library `~/.agents/skills`), using the
+  pinned writer/hash sources from `vercel-labs/skills` commit
+  `fbf1a44bbc4ba991ba6efdba08580f82dbbb8c75`. The installer's folder algorithm
+  (`path NUL normalized_length NUL content`, sorted UTF-8 paths, CRLF-to-LF in
+  text without NUL, exclusions `metadata.json` files and `.git`, `__pycache__`,
+  `__pypackages__` directories) is kept separate from Skill Lens's
+  `content_hash`; Git tree IDs are compared to observed files only where exact
+  equivalence can be established (SHA-1/SHA-256 tree recomputation), otherwise
+  they report unverified rather than an edit. Findings share rule
+  `doctor_installer_record` and documented evidence:
+  `installer_content_mismatch` (warning, suggestion to reinstall if not
+  edited) for confirmed folder-hash mismatch, `installer_missing_skill`
+  (warning, reinstall/update suggestion) for a recorded shared skill absent
+  from a readable shared library, `installer_unrecorded_skill` (info, null
+  suggestion) for a shared copy absent from a valid record,
+  `installer_record_unverified` (warning) for unexpected record shape/version
+  or an inaccessible shared library, and `installer_skill_unverified`
+  (warning) for malformed/empty entries, sanitized-name collisions, missing or
+  unsupported fingerprints, copy-only placement that cannot prove absence,
+  unreadable copies or Git tree equivalence that cannot be established.
+  Installer naming follows `sanitizeName` (lowercase NFC, kebab/ASCII rules);
+  record keys are matched to shared folder names, `--rename` uses the new
+  installed key, aliases do not hide canonical copies, and copy-only installs
+  search observed copies without claiming missing when placement is unknown.
+  `source` URLs and `skillPath` values are never opened, inferred or printed.
+  Existing `installer_lockfile` missing, unreadable and bad-JSON behavior is
+  unchanged, and a failed/unreadable record or shared library never infers
+  that copies are unrecorded.
 
 - **Advisory suggestions.** Every finding carries a nullable `suggestion`:
   `null` unless the check's own evidence supports a safe next step. Doctor

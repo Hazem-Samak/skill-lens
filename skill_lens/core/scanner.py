@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PosixPath
 from typing import Any
 
+from skill_lens.core.advisory import extract_declarations
 from skill_lens.core.discovery import (
     SCOPE_SPECIFICITY,
     DiscoveredEntry,
@@ -49,6 +50,8 @@ class ScanEntry:
     condition: HealthCondition = field(
         default_factory=lambda: HealthCondition("ok", None, True, None, "")
     )
+    runnable_files: tuple[str, ...] = ()
+    declarations: dict[str, Any] = field(default_factory=lambda: extract_declarations({}))
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -65,6 +68,8 @@ class ScanEntry:
             "traversal_complete": self.traversal_complete,
             "error_reason": self.error_reason,
             "health_status": self.condition.code,
+            "runnable_files": list(self.runnable_files),
+            "declarations": self.declarations,
         }
 
 
@@ -318,6 +323,10 @@ def build_scan_report(
                     entry.traversal_error or (cond.reason if not cond.is_healthy else None)
                 ),
                 condition=cond,
+                runnable_files=entry.runnable_files,
+                declarations=extract_declarations(
+                    entry.parse.frontmatter if entry.parse is not None else {}
+                ),
             )
         )
     skills.sort(key=lambda s: (_SCOPE_ORDER.get(s.scope, 9), s.name))

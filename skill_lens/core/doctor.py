@@ -14,10 +14,15 @@ here is observed on disk and tagged ``empirical``.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from pathlib import Path
 
 from skill_lens.core import paths
+from skill_lens.core.advisory import (
+    format_declaration_value,
+    present_declaration_fields,
+)
 from skill_lens.core.config import (
     ResolvedAgentControls,
     is_loadable_for_agent,
@@ -25,6 +30,7 @@ from skill_lens.core.config import (
 )
 from skill_lens.core.discovery import DiscoveredEntry, DiscoveryIndex, discover
 from skill_lens.core.health import classify_entry_health
+from skill_lens.core.installer_record import installer_record_findings
 from skill_lens.core.lookup import entrypoint_alias
 from skill_lens.core.oscompat import is_link, unreadable_cause
 from skill_lens.core.snapshot_models import FrozenDiscoveryIndex
@@ -104,7 +110,9 @@ def build_doctor_report(
     findings.extend(_codex_budget_findings(discovery, codex_controls=codex_controls))
     findings.extend(_traversal_findings(discovery))
     findings.extend(_farm_findings(discovery))
+    findings.extend(_advisory_findings(discovery))
     findings.extend(_lockfile_findings(home))
+    findings.extend(installer_record_findings(discovery, home))
     findings.extend(_registry_evidence_findings(registry))
 
     findings.sort(key=_severity_order)
@@ -547,6 +555,66 @@ def _under(path_str: str, parent_str: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+_CONTROL_TEXT = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def _safe_text(value: str) -> str:
+    return _CONTROL_TEXT.sub("?", value)
+
+
+def _advisory_findings(
+    index: DiscoveryIndex | FrozenDiscoveryIndex,
+) -> list[DoctorFinding]:
+    """Informational facts about runnable files and declared header fields.
+
+    These report only what is on disk or written in the header. Nothing is
+    executed, enforced or judged for safety.
+    """
+    findings: list[DoctorFinding] = []
+    for entry in index.entries:
+        shown = _safe_text(_entrypoint(entry))
+        if entry.runnable_files:
+            listed = ", ".join(_safe_text(path) for path in entry.runnable_files)
+            findings.append(
+                DoctorFinding(
+                    code="runnable_files",
+                    severity=Severity.INFO,
+                    message=(
+                        f"'{shown}' contains {len(entry.runnable_files)} runnable file(s): "
+                        f"{listed} -- Skill Lens lists them and never runs them."
+                    ),
+                    rule_id="doctor_runnable_files",
+                    evidence=Evidence.EMPIRICAL,
+                    path=_entrypoint(entry),
+                    detail=f"count={len(entry.runnable_files)}",
+                    suggestion=None,
+                )
+            )
+        if entry.parse is not None:
+            present = present_declaration_fields(entry.parse.frontmatter)
+            if present:
+                rendered = "; ".join(
+                    f"{key}: {_safe_text(format_declaration_value(value))}"
+                    for key, value in present.items()
+                )
+                findings.append(
+                    DoctorFinding(
+                        code="declarations",
+                        severity=Severity.INFO,
+                        message=(
+                            f"'{shown}' declares {rendered} -- these are declared header values, "
+                            "not enforced or verified by Skill Lens."
+                        ),
+                        rule_id="doctor_declarations",
+                        evidence=Evidence.EMPIRICAL,
+                        path=_entrypoint(entry),
+                        detail=f"fields={','.join(present)}",
+                        suggestion=None,
+                    )
+                )
+    return findings
 
 
 def _lockfile_findings(home: Path) -> list[DoctorFinding]:

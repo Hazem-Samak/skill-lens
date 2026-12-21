@@ -17,6 +17,21 @@ dated evidence below distinguishes those results from the historical records.
 
 ### Added
 
+- **Advisory scan facts and installer record checks (issue #15).** Every scan
+  row now includes sorted `runnable_files` (common script extensions plus
+  meaningful POSIX execute bits, using the existing inventory exclusions and
+  never executing or following extra links) and bounded `declarations`
+  (`license`, `compatibility`, `metadata`, `allowed-tools`, null when absent)
+  in scan and nested report JSON. Doctor adds informational `runnable_files`
+  and `declarations` findings and checks valid version 3 installer records from
+  `~/.agents/.skill-lock.json` against the shared library using the pinned
+  installer naming, placement and folder-hash algorithm, kept separate from
+  Skill Lens's own content hash. Confirmed edits and missing recorded skills
+  are warnings, unrecorded shared copies are informational, and malformed,
+  colliding, copy-only, unsupported or inconclusive cases are explicitly
+  unverified. Git tree IDs are compared only where exact equivalence can be
+  established; source URLs and `skillPath` values are never printed or opened.
+  Existing missing/unreadable/bad-JSON lockfile behavior is retained.
 - **Changes against a saved report (issue #13).** `skill-lens changes --against
   <saved-report.json> [--sandbox <dir>] [--cwd <dir>] [--json]` validates the
   saved Skill Lens report before any discovery walk, computes the current

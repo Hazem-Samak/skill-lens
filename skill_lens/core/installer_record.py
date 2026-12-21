@@ -1,0 +1,644 @@
+"""Version 3 installer record checks for Doctor (issue #15).
+
+The formats and algorithms here follow the pinned writer sources at
+vercel-labs/skills commit fbf1a44bbc4ba991ba6efdba08580f82dbbb8c75. No network
+access is used and no path named inside the record is opened or printed.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import stat
+import unicodedata
+from collections import Counter
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+from skill_lens.core import paths
+from skill_lens.core.discovery import DiscoveredEntry, DiscoveryIndex
+from skill_lens.core.snapshot_models import FrozenDiscoveryIndex
+from skill_lens.core.system import installer_lockfile, read_json_guarded, shared_library
+from skill_lens.models.doctor import DoctorFinding
+from skill_lens.models.enums import Evidence, Severity
+from skill_lens.models.parsing import CanonicalStatus
+
+#: Exact filenames/directories excluded by the installer folder hash algorithm.
+_EXCLUDED_FILES = frozenset({"metadata.json"})
+_EXCLUDED_DIRS = frozenset({".git", "__pycache__", "__pypackages__"})
+_HEX_40_OR_64 = re.compile(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}\Z")
+_MARK_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def _safe_label(value: str) -> str:
+    return _MARK_RE.sub("?", value)
+
+
+def _trim_dots_hyphens(value: str) -> str:
+    start = 0
+    end = len(value)
+    while start < end and value[start] in ".-":
+        start += 1
+    while end > start and value[end - 1] in ".-":
+        end -= 1
+    return value[start:end]
+
+
+def _is_lmn(char: str) -> bool:
+    return unicodedata.category(char)[0] in "LMN"
+
+
+def _sanitize_non_ascii(normalized: str) -> str:
+    cleaned_chars: list[str] = []
+    in_dash = False
+    for char in normalized:
+        if _is_lmn(char):
+            cleaned_chars.append(char)
+            in_dash = False
+        elif not in_dash:
+            cleaned_chars.append("-")
+            in_dash = True
+    cleaned = "".join(cleaned_chars)
+    # Drop orphan combining marks and trim hyphens at the boundaries, matching
+    # the upstream sanitizer for ordinary non-ASCII names.
+    result_chars: list[str] = []
+    at_start = True
+    for char in cleaned:
+        if char == "-":
+            result_chars.append(char)
+            at_start = True
+            continue
+        is_mark = unicodedata.category(char).startswith("M")
+        if at_start and is_mark:
+            continue
+        result_chars.append(char)
+        at_start = False
+    cleaned = "".join(result_chars).strip("-")
+    out = ""
+    byte_len = 0
+    for char in cleaned:
+        size = len(char.encode("utf-8"))
+        if byte_len + size > 255:
+            break
+        out += char
+        byte_len += size
+    return out.rstrip("-")
+
+
+def sanitize_name(name: str) -> str:
+    """Python rendering of the pinned installer ``sanitizeName`` function."""
+    normalized = unicodedata.normalize("NFC", name.lower())
+    ascii_replaced = "".join(
+        char if (char.isascii() and (char.isalnum() or char in "._")) else "-"
+        for char in normalized
+    )
+    sanitized = _trim_dots_hyphens(ascii_replaced)
+    if any(char in "abcdefghijklmnopqrstuvwxyz0123456789" for char in sanitized):
+        return sanitized[:255]
+    non_ascii = _sanitize_non_ascii(normalized)
+    return non_ascii or sanitized[:255] or "unnamed-skill"
+
+
+def _excluded(name: str, is_dir: bool) -> bool:
+    return name in _EXCLUDED_FILES or (is_dir and name in _EXCLUDED_DIRS)
+
+
+def _link_target_allowed(root: str, target: str) -> bool:
+    root_n = os.path.normpath(root)
+    target_n = os.path.normpath(target)
+    if target_n != root_n and not target_n.startswith(root_n + os.sep):
+        return False
+    relative = os.path.relpath(target_n, root_n)
+    return not any(part.lower() == ".git" for part in re.split(r"[\\/]", relative))
+
+
+def _collect_installer_files(
+    directory: Path,
+    real_dir: str,
+    prefix: str,
+    root: str,
+    ancestors: frozenset[str],
+    out: list[str],
+) -> None:
+    if real_dir in ancestors:
+        return
+    branch = ancestors | {real_dir}
+    try:
+        entries = list(os.scandir(directory))
+    except OSError:
+        raise
+    for entry in entries:
+        name = entry.name
+        full = directory / name
+        relative = prefix + name
+        is_dir_nofollow = entry.is_dir(follow_symlinks=False)
+        if _excluded(name, is_dir_nofollow):
+            continue
+        try:
+            is_link = entry.is_symlink()
+        except OSError:
+            is_link = False
+        if is_link:
+            try:
+                target = os.path.realpath(str(full))
+            except OSError:
+                continue
+            if not os.path.exists(target) or not _link_target_allowed(root, target):
+                continue
+            try:
+                target_stat = os.stat(target)
+            except OSError:
+                continue
+            is_dir = stat.S_ISDIR(target_stat.st_mode)
+            if is_dir and _excluded(name, True):
+                continue
+            child_real = target
+        elif is_dir_nofollow:
+            is_dir = True
+            child_real = os.path.join(real_dir, name)
+        elif entry.is_file(follow_symlinks=False):
+            is_dir = False
+            child_real = ""
+        else:
+            continue
+        if is_dir:
+            _collect_installer_files(full, child_real, f"{relative}/", root, branch, out)
+        else:
+            out.append(relative)
+
+
+def _normalize_installer_content(content: bytes) -> bytes:
+    if b"\x00" in content or b"\r\n" not in content:
+        return content
+    return b"\n".join(content.split(b"\r\n"))
+
+
+def installer_skill_folder_hash(skill_dir: Path) -> str:
+    """Compute the installer's folder hash (``hashSkillFiles``) for one folder."""
+    root = os.path.realpath(str(skill_dir))
+    files: list[str] = []
+    _collect_installer_files(skill_dir, root, "", root, frozenset(), files)
+    files.sort(key=lambda item: item.encode("utf-8"))
+    hasher = hashlib.sha256()
+    for relative in files:
+        content = _normalize_installer_content((skill_dir / relative).read_bytes())
+        path_bytes = "/".join(relative.split("\\")).encode("utf-8")
+        hasher.update(path_bytes)
+        hasher.update(b"\0")
+        hasher.update(str(len(content)).encode("ascii"))
+        hasher.update(b"\0")
+        hasher.update(content)
+    return hasher.hexdigest()
+
+
+def _git_object_hash(kind: str, payload: bytes, algorithm: str) -> bytes:
+    header = f"{kind} {len(payload)}\0".encode("ascii")
+    hasher = hashlib.new(algorithm)
+    hasher.update(header)
+    hasher.update(payload)
+    return hasher.digest()
+
+
+def _git_tree_hash(directory: Path, algorithm: str) -> bytes:
+    entries: list[tuple[bytes, str, bytes]] = []
+    for entry in os.scandir(directory):
+        name = entry.name
+        if name == ".git":
+            continue
+        full = directory / name
+        name_bytes = name.encode("utf-8")
+        if entry.is_symlink():
+            target = os.readlink(full).encode("utf-8")
+            blob = _git_object_hash("blob", target, algorithm)
+            entries.append((name_bytes, "120000", name_bytes + b"\0" + blob))
+            continue
+        if entry.is_dir(follow_symlinks=False):
+            sub = _git_tree_hash(full, algorithm)
+            entries.append((name_bytes + b"/", "40000", name_bytes + b"\0" + sub))
+            continue
+        if entry.is_file(follow_symlinks=False):
+            try:
+                mode = "100755" if os.lstat(full).st_mode & 0o111 else "100644"
+            except OSError:
+                mode = "100644"
+            data = full.read_bytes()
+            blob = _git_object_hash("blob", data, algorithm)
+            entries.append((name_bytes, mode, name_bytes + b"\0" + blob))
+    entries.sort(key=lambda item: item[0])
+    body = b"".join(mode.encode("ascii") + b" " + raw for _sort, mode, raw in entries)
+    return _git_object_hash("tree", body, algorithm)
+
+
+def git_tree_hash(skill_dir: Path, algorithm: str) -> str:
+    """Compute a Git tree object id from observed files (exact equivalence check)."""
+    return _git_tree_hash(skill_dir, algorithm).hex()
+
+
+def _library_unreadable(index: DiscoveryIndex | FrozenDiscoveryIndex, shared_real: str) -> bool:
+    shared_n = os.path.normcase(os.path.normpath(shared_real))
+    for root in index.unreadable_roots:
+        if root.detail == "depth_limit_truncated":
+            continue
+        try:
+            path_n = os.path.normcase(os.path.normpath(os.path.realpath(root.path)))
+        except OSError:
+            continue
+        if shared_n == path_n or shared_n.startswith(path_n.rstrip(os.sep) + os.sep):
+            return True
+    return False
+
+
+def _direct_child_name(path: str | None, shared_real: str) -> str | None:
+    if not path:
+        return None
+    candidate = os.path.normpath(path)
+    shared_n = os.path.normpath(shared_real)
+    if os.path.normcase(os.path.dirname(candidate)) != os.path.normcase(shared_n):
+        return None
+    return os.path.basename(candidate)
+
+
+def _entry_names(entry: DiscoveredEntry) -> set[str]:
+    names: set[str] = set()
+    for value in (
+        entry.name,
+        Path(entry.canonical_path or entry.entrypoint_path).name,
+        *(Path(path).name for path in entry.entrypoint_paths),
+    ):
+        if value:
+            names.add(value)
+            names.add(sanitize_name(value))
+    if entry.parse is not None and entry.parse.frontmatter_name:
+        name = entry.parse.frontmatter_name
+        names.add(name)
+        names.add(sanitize_name(name))
+    return names
+
+
+def installer_record_findings(
+    index: DiscoveryIndex | FrozenDiscoveryIndex,
+    home: Path,
+) -> list[DoctorFinding]:
+    """Advisory checks for a valid version 3 global installer record."""
+    lockfile = installer_lockfile(home)
+    value, error = read_json_guarded(lockfile)
+    if error is not None:
+        return []
+    shown_lock = paths.display(lockfile)
+    if (
+        not isinstance(value, dict)
+        or value.get("version") != 3
+        or isinstance(value.get("version"), bool)
+        or not isinstance(value.get("skills"), dict)
+    ):
+        return [
+            DoctorFinding(
+                code="installer_record_unverified",
+                severity=Severity.WARNING,
+                message=(
+                    f"'{shown_lock}' is not a recognized version 3 installer record; "
+                    "installed copies were not compared."
+                ),
+                rule_id="doctor_installer_record",
+                evidence=Evidence.DOCUMENTED,
+                path=shown_lock,
+                detail="unexpected_format",
+            )
+        ]
+
+    shared = shared_library(home)
+    shared_real = os.path.realpath(str(shared))
+    shared_label = paths.display(str(shared))
+    findings: list[DoctorFinding] = []
+    if _library_unreadable(index, shared_real):
+        findings.append(
+            DoctorFinding(
+                code="installer_record_unverified",
+                severity=Severity.WARNING,
+                message=(
+                    f"Shared library '{_safe_label(shared_label)}' cannot be read; "
+                    "recorded installations and unrecorded copies could not be verified."
+                ),
+                rule_id="doctor_installer_record",
+                evidence=Evidence.DOCUMENTED,
+                path=shared_label,
+                detail="shared_library_unreadable",
+            )
+        )
+        return findings
+
+    observed_shared: dict[str, list[DiscoveredEntry]] = {}
+    for entry in index.entries:
+        folder = _direct_child_name(entry.canonical_path, shared_real)
+        if folder is not None:
+            observed_shared.setdefault(folder, []).append(entry)
+
+    skills = value["skills"]
+    keys = sorted(str(key) for key in skills)
+    folder_by_key: dict[str, str] = {}
+    for key in keys:
+        folder_by_key[key] = sanitize_name(key) if key.strip() else ""
+    folder_counts = Counter(folder for folder in folder_by_key.values() if folder)
+    recorded_folders: set[str] = set()
+
+    def verify_entry(
+        record_key: str,
+        record_entry: Mapping[str, Any],
+        observed: DiscoveredEntry,
+        shown_default: str,
+    ) -> list[DoctorFinding]:
+        shown = paths.display(observed.canonical_path or observed.entrypoint_path)
+        shown_safe = _safe_label(shown or shown_default)
+        if observed.canonical.status is not CanonicalStatus.OK or not observed.traversal_complete:
+            return [
+                DoctorFinding(
+                    code="installer_skill_unverified",
+                    severity=Severity.WARNING,
+                    message=(
+                        f"'{shown_safe}' could not be read completely; its installer "
+                        "fingerprint was not verified."
+                    ),
+                    rule_id="doctor_installer_record",
+                    evidence=Evidence.DOCUMENTED,
+                    path=shown,
+                    detail="inconclusive_read",
+                )
+            ]
+        recorded = record_entry["skillFolderHash"]
+        source_type = record_entry["sourceType"]
+        if not recorded:
+            return [
+                DoctorFinding(
+                    code="installer_skill_unverified",
+                    severity=Severity.WARNING,
+                    message=(
+                        f"'{shown_safe}' has no recorded folder fingerprint and "
+                        "could not be verified."
+                    ),
+                    rule_id="doctor_installer_record",
+                    evidence=Evidence.DOCUMENTED,
+                    path=shown,
+                    detail="missing_fingerprint",
+                )
+            ]
+        if not isinstance(recorded, str) or not _HEX_40_OR_64.fullmatch(recorded):
+            return [
+                DoctorFinding(
+                    code="installer_skill_unverified",
+                    severity=Severity.WARNING,
+                    message=(
+                        f"'{shown_safe}' has an unsupported installer fingerprint format "
+                        "and could not be verified."
+                    ),
+                    rule_id="doctor_installer_record",
+                    evidence=Evidence.DOCUMENTED,
+                    path=shown,
+                    detail="unsupported_fingerprint",
+                )
+            ]
+        recorded_lower = recorded.lower()
+        root = Path(observed.canonical_path or observed.entrypoint_path)
+        try:
+            folder_hash = installer_skill_folder_hash(root)
+        except OSError:
+            return [
+                DoctorFinding(
+                    code="installer_skill_unverified",
+                    severity=Severity.WARNING,
+                    message=(
+                        f"'{shown_safe}' could not be read; its installer fingerprint "
+                        "was not verified."
+                    ),
+                    rule_id="doctor_installer_record",
+                    evidence=Evidence.DOCUMENTED,
+                    path=shown,
+                    detail="inconclusive_read",
+                )
+            ]
+        if len(recorded_lower) == 40:
+            try:
+                git_sha1 = git_tree_hash(root, "sha1")
+            except OSError:
+                git_sha1 = ""
+            if git_sha1 == recorded_lower:
+                return []
+            return [
+                DoctorFinding(
+                    code="installer_skill_unverified",
+                    severity=Severity.WARNING,
+                    message=(
+                        f"'{shown_safe}' is recorded with a Git tree ID; exact equivalence "
+                        "with the installed files could not be established."
+                    ),
+                    rule_id="doctor_installer_record",
+                    evidence=Evidence.DOCUMENTED,
+                    path=shown,
+                    detail="git_tree_unverified",
+                )
+            ]
+        # 64 lowercase/uppercase hex digits.
+        if source_type == "github":
+            if folder_hash == recorded_lower:
+                return []
+            try:
+                git_sha256 = git_tree_hash(root, "sha256")
+            except OSError:
+                git_sha256 = ""
+            if git_sha256 == recorded_lower:
+                return []
+            return [
+                DoctorFinding(
+                    code="installer_skill_unverified",
+                    severity=Severity.WARNING,
+                    message=(
+                        f"'{shown_safe}' has a Git tree ID or unsupported fingerprint that "
+                        "could not be matched to the installed files."
+                    ),
+                    rule_id="doctor_installer_record",
+                    evidence=Evidence.DOCUMENTED,
+                    path=shown,
+                    detail="git_tree_unverified",
+                )
+            ]
+        if source_type in ("local", "download", "git", "gitlab"):
+            if folder_hash == recorded_lower:
+                return []
+            return [
+                DoctorFinding(
+                    code="installer_content_mismatch",
+                    severity=Severity.WARNING,
+                    message=(
+                        f"'{shown_safe}' contents differ from the installer's recorded folder hash."
+                    ),
+                    rule_id="doctor_installer_record",
+                    evidence=Evidence.DOCUMENTED,
+                    path=shown,
+                    detail="content_mismatch",
+                    suggestion=(
+                        "If you did not edit this skill yourself, reinstall it with your installer."
+                    ),
+                )
+            ]
+        if folder_hash == recorded_lower:
+            return []
+        return [
+            DoctorFinding(
+                code="installer_skill_unverified",
+                severity=Severity.WARNING,
+                message=(
+                    f"'{shown_safe}' uses an unsupported installer source type or fingerprint "
+                    "and could not be verified."
+                ),
+                rule_id="doctor_installer_record",
+                evidence=Evidence.DOCUMENTED,
+                path=shown,
+                detail="unsupported_source",
+            )
+        ]
+
+    for key in keys:
+        raw_entry = skills.get(key)
+        folder = folder_by_key[key]
+        expected_path = shared / folder if folder else shared
+        shown_expected = paths.display(str(expected_path))
+        if folder:
+            recorded_folders.add(folder)
+        if not key.strip() or not isinstance(raw_entry, dict):
+            findings.append(
+                DoctorFinding(
+                    code="installer_skill_unverified",
+                    severity=Severity.WARNING,
+                    message=(
+                        f"'{_safe_label(shown_expected)}' has a malformed or empty installer "
+                        "record entry and could not be verified."
+                    ),
+                    rule_id="doctor_installer_record",
+                    evidence=Evidence.DOCUMENTED,
+                    path=shown_expected,
+                    detail="malformed_entry",
+                )
+            )
+            continue
+        source_type = raw_entry.get("sourceType")
+        recorded_hash = raw_entry.get("skillFolderHash")
+        install_mode = raw_entry.get("installMode")
+        valid_shape = (
+            isinstance(source_type, str)
+            and bool(source_type)
+            and isinstance(recorded_hash, str)
+            and (install_mode is None or install_mode == "copy")
+        )
+        if not valid_shape:
+            findings.append(
+                DoctorFinding(
+                    code="installer_skill_unverified",
+                    severity=Severity.WARNING,
+                    message=(
+                        f"'{_safe_label(shown_expected)}' has an unsupported installer record "
+                        "entry shape and could not be verified."
+                    ),
+                    rule_id="doctor_installer_record",
+                    evidence=Evidence.DOCUMENTED,
+                    path=shown_expected,
+                    detail="malformed_entry",
+                )
+            )
+            continue
+        if folder_counts[folder] > 1:
+            findings.append(
+                DoctorFinding(
+                    code="installer_skill_unverified",
+                    severity=Severity.WARNING,
+                    message=(
+                        f"'{_safe_label(shown_expected)}' collides with another installer "
+                        "record name after sanitizing; it could not be verified."
+                    ),
+                    rule_id="doctor_installer_record",
+                    evidence=Evidence.DOCUMENTED,
+                    path=shown_expected,
+                    detail="name_collision",
+                )
+            )
+            continue
+        if install_mode == "copy":
+            matches = [
+                entry
+                for entry in index.entries
+                if folder in _entry_names(entry) or key in _entry_names(entry)
+            ]
+            # De-duplicate copies reached through aliases by canonical key.
+            unique: dict[str, DiscoveredEntry] = {}
+            for entry in matches:
+                unique.setdefault(entry.canonical_path or entry.entrypoint_path, entry)
+            if not unique:
+                findings.append(
+                    DoctorFinding(
+                        code="installer_skill_unverified",
+                        severity=Severity.WARNING,
+                        message=(
+                            f"'{_safe_label(shown_expected)}' is recorded as a copy-only install; "
+                            "its agent placement is not recorded, so absence cannot be proven."
+                        ),
+                        rule_id="doctor_installer_record",
+                        evidence=Evidence.DOCUMENTED,
+                        path=shown_expected,
+                        detail="copy_only_unverified",
+                    )
+                )
+            else:
+                for entry in unique.values():
+                    findings.extend(verify_entry(key, raw_entry, entry, shown_expected))
+            continue
+        observed = observed_shared.get(folder, [])
+        if not observed:
+            findings.append(
+                DoctorFinding(
+                    code="installer_missing_skill",
+                    severity=Severity.WARNING,
+                    message=(
+                        f"'{_safe_label(shown_expected)}' is listed in the installer record "
+                        "but is missing from the shared library."
+                    ),
+                    rule_id="doctor_installer_record",
+                    evidence=Evidence.DOCUMENTED,
+                    path=shown_expected,
+                    detail="missing_installation",
+                    suggestion=(
+                        "Reinstall the missing skill with your installer, or update its record."
+                    ),
+                )
+            )
+            continue
+        for entry in observed:
+            findings.extend(verify_entry(key, raw_entry, entry, shown_expected))
+
+    for folder in sorted(observed_shared):
+        if folder in recorded_folders:
+            continue
+        for entry in observed_shared[folder]:
+            shown = paths.display(entry.canonical_path or entry.entrypoint_path)
+            findings.append(
+                DoctorFinding(
+                    code="installer_unrecorded_skill",
+                    severity=Severity.INFO,
+                    message=(
+                        f"'{_safe_label(shown)}' is in the shared library but is not listed "
+                        "in the installer record."
+                    ),
+                    rule_id="doctor_installer_record",
+                    evidence=Evidence.DOCUMENTED,
+                    path=shown,
+                    detail="unrecorded",
+                )
+            )
+    return findings
+
+
+__all__ = [
+    "git_tree_hash",
+    "installer_record_findings",
+    "installer_skill_folder_hash",
+    "sanitize_name",
+]

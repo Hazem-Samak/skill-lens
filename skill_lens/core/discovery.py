@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from skill_lens.core import paths
+from skill_lens.core.advisory import runnable_file_paths
 from skill_lens.core.cancellation import check_cancelled
 from skill_lens.core.hasher import (
     IncompleteTreeError,
@@ -581,6 +582,7 @@ class DiscoveredEntry:
     variant_label: str | None = None
     traversal_complete: bool = True
     traversal_error: str | None = None
+    runnable_files: tuple[str, ...] = ()
 
     @property
     def canonical_path(self) -> str | None:
@@ -1431,6 +1433,7 @@ class _BuiltPayload:
     traversal_complete: bool
     traversal_error: str | None
     payload_bytes: int = 0
+    runnable_files: tuple[str, ...] = ()
 
 
 def _measure_pending_payload(
@@ -1745,6 +1748,7 @@ def discover(
                                 content_hash=entry.content_hash,
                                 traversal_complete=entry.traversal_complete,
                                 traversal_error=entry.traversal_error,
+                                runnable_files=entry.runnable_files,
                             )
                         index.entries.append(entry)
 
@@ -1817,6 +1821,7 @@ def discover(
                 content_hash=entry.content_hash,
                 traversal_complete=entry.traversal_complete,
                 traversal_error=entry.traversal_error,
+                runnable_files=entry.runnable_files,
             )
             index.entries.append(entry)
 
@@ -1853,6 +1858,7 @@ def _build_entry(
     fingerprint_bytes = 0
     document_path: Path | None = None
     document_data: bytes | None = None
+    runnable_files: tuple[str, ...] = ()
 
     def record_document_size(count: int) -> None:
         nonlocal document_bytes
@@ -1948,6 +1954,12 @@ def _build_entry(
             # Keep charging the parsed document if the fingerprint was partial
             # or the document shrank. Both phases normally read the same bytes.
             budget.add(max(document_bytes, fingerprint_bytes))
+        if not is_file:
+            runnable_files = runnable_file_paths(
+                entrypoint,
+                cancelled=cancelled,
+                relative_paths=prelisted_paths,
+            )
 
     name = _entry_name(entrypoint, is_file, parse)
     return DiscoveredEntry(
@@ -1962,6 +1974,7 @@ def _build_entry(
         entrypoint_paths=(str(entrypoint),),
         traversal_complete=traversal_complete,
         traversal_error=traversal_error,
+        runnable_files=runnable_files,
     )
 
 
@@ -1990,6 +2003,7 @@ def _entry_from_payload(
         entrypoint_paths=(str(entrypoint),),
         traversal_complete=payload.traversal_complete,
         traversal_error=payload.traversal_error,
+        runnable_files=payload.runnable_files,
     )
 
 
@@ -2038,6 +2052,7 @@ def _merge_entries(entries: list[DiscoveredEntry]) -> list[DiscoveredEntry]:
             entrypoint_paths=_union_paths(existing.entrypoint_paths, entry.entrypoint_paths),
             traversal_complete=existing.traversal_complete and entry.traversal_complete,
             traversal_error=existing.traversal_error or entry.traversal_error,
+            runnable_files=existing.runnable_files or entry.runnable_files,
         )
     return [merged[key] for key in order]
 

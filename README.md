@@ -105,6 +105,19 @@ evaluates only the filtered report.
 `--max-payload-bytes <bytes>` to raise it or `--max-payload-bytes 0` to disable
 it; a negative value exits `2` before any discovery walk.
 
+`scan --json` also reports per-copy `runnable_files` and `declarations`.
+`runnable_files` lists sorted relative paths from the existing inventory whose
+extension is a common script type (`.sh`, `.py`, `.js`, `.ts`, `.rb` and other
+documented scripting extensions) or whose POSIX execute bit is set; Skill Lens
+never runs them. `declarations` preserves declared `license`, `compatibility`,
+`metadata` and `allowed-tools` values, with `null` when absent. Reports can
+therefore contain declared metadata; these are header values, not a security
+or enforcement claim. Doctor adds informational findings for those facts and
+advisory checks against a valid version 3 installer record: confirmed folder
+hash mismatches and missing recorded skills are warnings, unrecorded shared
+copies are informational, and unsupported or inconclusive cases are explicitly
+unverified.
+
 ## Exit codes and CI use
 
 `scan` and `doctor` can fail a pipeline when findings reach your chosen threshold.
