@@ -44,15 +44,20 @@ def _reject_json_constant(value: str) -> Any:
 
 
 def _check_depth(value: Any, limit: int = _MAX_REPORT_DEPTH) -> None:
-    stack: list[tuple[Any, int]] = [(value, 1)]
+    """Reject values nesting more than ``limit`` containers (scalars excluded)."""
+    stack: list[tuple[Any, int]] = [(value, 0)]
     while stack:
         current, depth = stack.pop()
-        if depth > limit:
-            raise BaselineReportError("baseline report is nested too deeply.")
         if isinstance(current, dict):
-            stack.extend((item, depth + 1) for item in current.values())
+            depth += 1
+            if depth > limit:
+                raise BaselineReportError("baseline report is nested too deeply.")
+            stack.extend((item, depth) for item in current.values())
         elif isinstance(current, list):
-            stack.extend((item, depth + 1) for item in current)
+            depth += 1
+            if depth > limit:
+                raise BaselineReportError("baseline report is nested too deeply.")
+            stack.extend((item, depth) for item in current)
 
 
 def load_baseline_report(path: Path) -> ReportModel:

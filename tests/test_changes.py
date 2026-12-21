@@ -453,6 +453,71 @@ def test_changes_load_baseline_errors_are_clean_before_discovery(
         run_changes(malformed, cwd=project)
 
 
+def test_changes_baseline_depth_limit_counts_containers_only_on_valid_report(
+    mock_home: Path,
+) -> None:
+    home = mock_home.resolve()
+    project = home / "project"
+    (project / ".git").mkdir(parents=True)
+    make_skill(home / ".claude" / "skills" / "stable", "stable", "Stable.")
+    payload = _fixed_report(home, project, BASELINE_AT).to_dict()
+
+    def nested_payload(levels: int, leaf: Any) -> dict[str, Any]:
+        nested: Any = leaf
+        for _ in range(levels):
+            nested = [nested]
+        data = json.loads(json.dumps(payload))
+        data["future_nested"] = nested
+        return data
+
+    allowed = home / "depth-64.json"
+    allowed.write_text(json.dumps(nested_payload(63, 1)), encoding="utf-8")
+    loaded = load_baseline_report(allowed)
+    assert loaded.scan == payload["scan"]
+    result = runner.invoke(
+        app,
+        [
+            "changes",
+            "--against",
+            str(allowed),
+            "--sandbox",
+            str(home),
+            "--cwd",
+            str(project),
+            "--json",
+        ],
+    )
+    assert result.exit_code == 0, result.stderr
+
+    allowed_empty = home / "depth-64-empty.json"
+    allowed_empty.write_text(json.dumps(nested_payload(62, [])), encoding="utf-8")
+    assert load_baseline_report(allowed_empty).scan == payload["scan"]
+
+    rejected = home / "depth-65.json"
+    rejected.write_text(json.dumps(nested_payload(64, 1)), encoding="utf-8")
+    result = runner.invoke(
+        app,
+        [
+            "changes",
+            "--against",
+            str(rejected),
+            "--sandbox",
+            str(home),
+            "--cwd",
+            str(project),
+            "--json",
+        ],
+    )
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert "nested too deeply" in result.stderr
+
+    rejected_empty = home / "depth-65-empty.json"
+    rejected_empty.write_text(json.dumps(nested_payload(63, [])), encoding="utf-8")
+    with pytest.raises(BaselineReportError, match="nested too deeply"):
+        load_baseline_report(rejected_empty)
+
+
 def test_changes_unreadable_baseline_reports_permission_error(
     mock_home: Path,
 ) -> None:
