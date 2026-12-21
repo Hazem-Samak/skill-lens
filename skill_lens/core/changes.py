@@ -210,6 +210,19 @@ class _IncompleteSide:
                 return root
         return None
 
+    def hides_row(self, row: Mapping[str, Any], key: str) -> _IncompleteRoot | None:
+        """Whether an incomplete root could hide this row, including aliases."""
+        direct = self.covers(key)
+        if direct is not None:
+            return direct
+        if row.get("is_symlink") is not True:
+            return None
+        row_agents = set(_agent_set(row))
+        for root in self.roots:
+            if root.agent in row_agents:
+                return root
+        return None
+
     def covers_finding(self, finding: FindingChange | DoctorFinding) -> _IncompleteRoot | None:
         if finding.path:
             return self.covers(finding.path)
@@ -303,7 +316,7 @@ def build_changes_report(previous: ReportModel, current: ReportModel) -> Changes
         key = _row_key(after_row)
         if key in before_by_key:
             continue
-        hidden_root = before_side.covers(key)
+        hidden_root = before_side.hides_row(after_row, key)
         if hidden_root is not None:
             unverified.append(
                 UnverifiedChange(
@@ -322,7 +335,7 @@ def build_changes_report(previous: ReportModel, current: ReportModel) -> Changes
         key = _row_key(old_row)
         if key in after_by_key:
             continue
-        hidden_root = after_side.covers(key)
+        hidden_root = after_side.hides_row(old_row, key)
         if hidden_root is not None:
             unverified.append(
                 UnverifiedChange(
@@ -428,6 +441,10 @@ def build_changes_report(previous: ReportModel, current: ReportModel) -> Changes
     newly_broken: list[FindingChange] = []
     for finding in _finding_deltas(previous.doctor.findings, current.doctor.findings, added=True):
         hidden_root = before_side.covers_finding(finding)
+        if hidden_root is None and finding.path is not None:
+            hidden_row = after_by_key.get(finding.path)
+            if hidden_row is not None:
+                hidden_root = before_side.hides_row(hidden_row, finding.path)
         if hidden_root is not None:
             unverified.append(
                 UnverifiedChange(
@@ -445,6 +462,10 @@ def build_changes_report(previous: ReportModel, current: ReportModel) -> Changes
     fixed: list[FindingChange] = []
     for finding in _finding_deltas(previous.doctor.findings, current.doctor.findings, added=False):
         hidden_root = after_side.covers_finding(finding)
+        if hidden_root is None and finding.path is not None:
+            hidden_row = before_by_key.get(finding.path)
+            if hidden_row is not None:
+                hidden_root = after_side.hides_row(hidden_row, finding.path)
         if hidden_root is not None:
             unverified.append(
                 UnverifiedChange(

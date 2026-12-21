@@ -775,6 +775,96 @@ def test_changes_incomplete_current_root_suppresses_removed_coverage_and_fixed(
     )
 
 
+def test_changes_incomplete_root_hides_symlink_alias_and_its_findings_both_directions(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = mock_home.resolve()
+    project = home / "project"
+    (project / ".git").mkdir(parents=True)
+    claude_root = home / ".claude" / "skills"
+    source = home / "source" / "deploy"
+    write_skill(
+        source,
+        "---\nname: deploy\n---\n# missing description\n",
+    )
+    relative_symlink(source, claude_root / "deploy")
+    make_skill(home / ".codex" / "skills" / "gone", "gone", "Gone.")
+    baseline = build_report(home, project, generated_at=BASELINE_AT, platform_text=PLATFORM)
+    baseline_row = next(
+        row for row in baseline.scan["skills"] if row["canonical_path"] == str(source.resolve())
+    )
+    assert baseline_row["is_symlink"] is True
+    canonical_source = str(source.resolve())
+    baseline = replace(
+        baseline,
+        doctor=replace(
+            baseline.doctor,
+            findings=tuple(
+                replace(finding, path=canonical_source)
+                if finding.path is not None and "deploy" in finding.path
+                else finding
+                for finding in baseline.doctor.findings
+            ),
+        ),
+    )
+    assert any(
+        finding.path == canonical_source
+        for finding in baseline.doctor.findings
+        if finding.code == "malformed_frontmatter"
+    )
+    saved = home / "saved.json"
+    saved.write_text(json.dumps(baseline.to_dict()), encoding="utf-8")
+    shutil.rmtree(home / ".codex" / "skills" / "gone")
+    original_unreadable = discovery_module._unreadable
+
+    def denied(path: Path) -> bool:
+        return path == claude_root or original_unreadable(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(discovery_module, "_unreadable", denied)
+        report = run_changes(
+            saved,
+            cwd=project,
+            generated_at=CURRENT_AT,
+            platform_text=PLATFORM,
+        )
+    assert [item.name for item in report.removed] == ["gone"]
+    assert any(
+        item.canonical_path == str(source.resolve()) and "as removed" in item.reason
+        for item in report.unverified
+    )
+    assert not any(item.path and "deploy" in item.path for item in report.fixed)
+    assert any(
+        item.canonical_path.endswith("deploy") and "as fixed" in item.reason
+        for item in report.unverified
+    )
+
+    with monkeypatch.context() as patch:
+        patch.setattr(discovery_module, "_unreadable", denied)
+        denied_baseline = build_report(
+            home, project, generated_at=BASELINE_AT, platform_text=PLATFORM
+        )
+    assert any(item["detail"] == "permission_denied" for item in denied_baseline.scan["unreadable"])
+    denied_saved = home / "denied-saved.json"
+    denied_saved.write_text(json.dumps(denied_baseline.to_dict()), encoding="utf-8")
+    reversed_report = run_changes(
+        denied_saved,
+        cwd=project,
+        generated_at=CURRENT_AT,
+        platform_text=PLATFORM,
+    )
+    assert reversed_report.added == ()
+    assert any(
+        item.canonical_path == str(source.resolve()) and "as added" in item.reason
+        for item in reversed_report.unverified
+    )
+    assert not any(item.path and "deploy" in item.path for item in reversed_report.newly_broken)
+    assert any(
+        item.canonical_path.endswith("deploy") and "as new" in item.reason
+        for item in reversed_report.unverified
+    )
+
+
 def test_changes_incomplete_saved_root_suppresses_added_and_new_findings(
     mock_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
