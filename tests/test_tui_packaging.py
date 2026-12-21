@@ -608,6 +608,9 @@ def test_installed_extra_output_parity(mock_home: Path, monkeypatch: pytest.Monk
     try:
         test_render_snapshots.test_scan_snapshot(_make_home("snap_scan"), update_snapshots=False)
         test_render_snapshots.test_why_snapshot(_make_home("snap_why"), update_snapshots=False)
+        test_render_snapshots.test_why_multi_agent_snapshot(
+            _make_home("snap_why_multi"), update_snapshots=False
+        )
         test_render_snapshots.test_diff_snapshot(_make_home("snap_diff"), update_snapshots=False)
         test_render_snapshots.test_doctor_snapshot_findings(
             _make_home("snap_doctor"), update_snapshots=False
@@ -652,7 +655,7 @@ def test_installed_extra_output_parity(mock_home: Path, monkeypatch: pytest.Monk
         )
 
         snapshots = list(SNAPSHOT_DIR.glob("*.txt"))
-        assert len(snapshots) == 22, f"Expected 22 snapshots; found {len(snapshots)}"
+        assert len(snapshots) == 23, f"Expected 23 snapshots; found {len(snapshots)}"
 
         goldens = (
             list(GOLDEN_DIR.glob("*.json"))
