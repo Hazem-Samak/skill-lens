@@ -100,6 +100,8 @@ def test_sanitize_name_matches_installer_naming() -> None:
     assert sanitize_name("--Hello--") == "hello"
     assert sanitize_name("...") == "unnamed-skill"
     assert sanitize_name("代码 审查") == "代码-审查"
+    assert sanitize_name("Foo -- Bar") == "foo-bar"
+    assert sanitize_name("Foo / Bar") == "foo-bar"
 
 
 def test_installer_record_matching_local_folder_is_quiet(mock_home: Path) -> None:
@@ -333,6 +335,73 @@ def test_installer_record_copy_only_and_collision_and_alias_cases(mock_home: Pat
     )
     report = build_doctor_report(home, home)
     assert _record_findings(home, report) == []
+
+
+def test_installer_record_copy_only_checks_only_global_placements(mock_home: Path) -> None:
+    home = mock_home.resolve()
+    project = home / "project"
+    (project / ".git").mkdir(parents=True)
+    global_skill = home / ".claude" / "skills" / "deploy"
+    make_skill(global_skill, "deploy", "Global deploy.")
+    global_hash = installer_skill_folder_hash(global_skill)
+    project_skill = project / ".claude" / "skills" / "deploy"
+    make_skill(project_skill, "deploy", "Project deploy.", body="local project body\n")
+    (project_skill / ".git").mkdir()
+    (project_skill / ".git" / "config").write_text("project metadata\n", encoding="utf-8")
+    _write_record(
+        home,
+        {"version": 3, "skills": {"deploy": _entry(global_hash, installMode="copy")}},
+    )
+    report = build_doctor_report(home, project)
+    assert _record_findings(home, report) == []
+
+    shutil.rmtree(global_skill)
+    report = build_doctor_report(home, project)
+    (finding,) = _record_findings(home, report)
+    assert finding.code == "installer_skill_unverified"
+    assert finding.detail == "copy_only_unverified"
+    assert "absence cannot be proven" in finding.message
+
+
+def test_installer_record_matches_shared_direct_alias_and_inconclusive_alias(
+    mock_home: Path,
+) -> None:
+    home = mock_home.resolve()
+    source = home / "source"
+    make_skill(source, "deploy", "Source deploy.")
+    shared_alias = home / ".agents" / "skills" / "deploy"
+    symlink(source, shared_alias)
+    source_hash = installer_skill_folder_hash(source)
+    _write_record(home, {"version": 3, "skills": {"deploy": _entry(source_hash)}})
+    report = build_doctor_report(home, home)
+    assert _record_findings(home, report) == []
+
+    shared_alias.unlink()
+    symlink(home / "missing-source", shared_alias)
+    report = build_doctor_report(home, home)
+    (finding,) = _record_findings(home, report)
+    assert finding.code == "installer_skill_unverified"
+    assert finding.detail == "inconclusive_read"
+    assert finding.suggestion is None
+
+
+def test_installer_record_sanitize_collision_uses_collapsed_names(mock_home: Path) -> None:
+    home = mock_home.resolve()
+    make_skill(home / ".agents" / "skills" / "foo-bar", "foo-bar", "Collision.")
+    _write_record(
+        home,
+        {
+            "version": 3,
+            "skills": {
+                "Foo -- Bar": _entry("0" * 64),
+                "Foo / Bar": _entry("0" * 64),
+            },
+        },
+    )
+    report = build_doctor_report(home, home)
+    findings = _record_findings(home, report)
+    assert len(findings) == 2
+    assert {finding.detail for finding in findings} == {"name_collision"}
 
 
 def test_installer_record_unreadable_and_inaccessible_never_claim_unrecorded(

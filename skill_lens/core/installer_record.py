@@ -22,7 +22,7 @@ from skill_lens.core.discovery import DiscoveredEntry, DiscoveryIndex
 from skill_lens.core.snapshot_models import FrozenDiscoveryIndex
 from skill_lens.core.system import installer_lockfile, read_json_guarded, shared_library
 from skill_lens.models.doctor import DoctorFinding
-from skill_lens.models.enums import Evidence, Severity
+from skill_lens.models.enums import Evidence, Scope, Severity
 from skill_lens.models.parsing import CanonicalStatus
 
 #: Exact filenames/directories excluded by the installer folder hash algorithm.
@@ -90,10 +90,7 @@ def _sanitize_non_ascii(normalized: str) -> str:
 def sanitize_name(name: str) -> str:
     """Python rendering of the pinned installer ``sanitizeName`` function."""
     normalized = unicodedata.normalize("NFC", name.lower())
-    ascii_replaced = "".join(
-        char if (char.isascii() and (char.isalnum() or char in "._")) else "-"
-        for char in normalized
-    )
+    ascii_replaced = re.sub(r"[^a-z0-9._]+", "-", normalized)
     sanitized = _trim_dots_hyphens(ascii_replaced)
     if any(char in "abcdefghijklmnopqrstuvwxyz0123456789" for char in sanitized):
         return sanitized[:255]
@@ -255,9 +252,29 @@ def _direct_child_name(path: str | None, shared_real: str) -> str | None:
         return None
     candidate = os.path.normpath(path)
     shared_n = os.path.normpath(shared_real)
-    if os.path.normcase(os.path.dirname(candidate)) != os.path.normcase(shared_n):
+    parent = os.path.dirname(candidate)
+    try:
+        parent_real = os.path.realpath(parent)
+    except OSError:
+        parent_real = parent
+    if os.path.normcase(os.path.normpath(parent_real)) != os.path.normcase(shared_n):
         return None
     return os.path.basename(candidate)
+
+
+def _entry_shared_folders(entry: DiscoveredEntry, shared_real: str) -> set[str]:
+    folders: set[str] = set()
+    paths: list[str | None] = [
+        entry.canonical_path,
+        entry.entrypoint_path,
+        *entry.entrypoint_paths,
+        *(hit.entrypoint_path for hit in entry.hits),
+    ]
+    for path in paths:
+        folder = _direct_child_name(path, shared_real)
+        if folder:
+            folders.add(folder)
+    return folders
 
 
 def _entry_names(entry: DiscoveredEntry) -> set[str]:
@@ -330,9 +347,14 @@ def installer_record_findings(
         return findings
 
     observed_shared: dict[str, list[DiscoveredEntry]] = {}
+    observed_shared_keys: dict[str, set[str]] = {}
     for entry in index.entries:
-        folder = _direct_child_name(entry.canonical_path, shared_real)
-        if folder is not None:
+        entry_key = entry.canonical_path or entry.entrypoint_path
+        for folder in _entry_shared_folders(entry, shared_real):
+            seen = observed_shared_keys.setdefault(folder, set())
+            if entry_key in seen:
+                continue
+            seen.add(entry_key)
             observed_shared.setdefault(folder, []).append(entry)
 
     skills = value["skills"]
@@ -566,7 +588,8 @@ def installer_record_findings(
             matches = [
                 entry
                 for entry in index.entries
-                if folder in _entry_names(entry) or key in _entry_names(entry)
+                if any(hit.scope is Scope.USER for hit in entry.hits)
+                and (folder in _entry_names(entry) or key in _entry_names(entry))
             ]
             # De-duplicate copies reached through aliases by canonical key.
             unique: dict[str, DiscoveredEntry] = {}
@@ -579,7 +602,8 @@ def installer_record_findings(
                         severity=Severity.WARNING,
                         message=(
                             f"'{_safe_label(shown_expected)}' is recorded as a copy-only install; "
-                            "its agent placement is not recorded, so absence cannot be proven."
+                            "no matching global placement could be verified, so its agent "
+                            "placement is not recorded and absence cannot be proven."
                         ),
                         rule_id="doctor_installer_record",
                         evidence=Evidence.DOCUMENTED,
