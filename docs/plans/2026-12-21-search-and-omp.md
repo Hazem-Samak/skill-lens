@@ -3,7 +3,7 @@
 Status: Agreed
 Authorization: The owner requested [#40](https://github.com/Hazem-Samak/skill-lens/issues/40) and [#42](https://github.com/Hazem-Samak/skill-lens/issues/42) on one branch, with a PR and merge conditional on two successful reviews.
 Roster: Change Reviewer alone coordinates and reviews. Bob the Coder implements and tests in his OpenBot session.
-Reference: pending
+Reference: d8e15b2bcb58d364269da589a3227cd4359b423f
 Base: 6c3f55e8cb73abbe80c40a9c80fbd7d773a8722b
 Risk and review: High. Inspect resource limits separately from user-visible resolution and output compatibility.
 Expected child tasks: One implementation assignment covering both issues, with corrections if necessary.
