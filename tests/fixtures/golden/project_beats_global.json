@@ -302,7 +302,7 @@
           "collision": "winning_entry",
           "variant_label": "A",
           "rule_id": "omp_documented_project",
-          "reason": "Highest-priority copy (Project copy.)."
+          "reason": "Highest-priority copy (Project copy.); keeps the bare name."
         },
         {
           "state": "COEXISTS",
@@ -310,10 +310,10 @@
           "entrypoint_path": ".omp/agent/pg_omp",
           "scope": "user",
           "visibility": "active_root",
-          "collision": "coexisting_merged",
+          "collision": "qualified_namespace",
           "variant_label": "B",
           "rule_id": "omp_documented_managed_last",
-          "reason": "Listed alongside another copy; collision policy is undocumented."
+          "reason": "Listed alongside the higher-priority copy that keeps the bare name; a differing lower variant stays reachable under a namespaced name, while identical documents and repeated paths are deduplicated upstream."
         }
       ]
     }

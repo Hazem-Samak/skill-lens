@@ -17,6 +17,23 @@ dated evidence below distinguishes those results from the historical records.
 
 ### Added
 
+- **Model namespaced coexistence for Oh My Pi (issue #42).** `omp` now uses the
+  documented `namespace` coexistence policy: a unique highest-ranked eligible
+  copy is `ACTIVE` with `winning_entry` and keeps the bare name, while lower
+  eligible variants are `COEXISTS` with `qualified_namespace` and a plain
+  explanation of the `<namespace>/<name>` pattern. Only equally ranked top
+  contenders tied for the bare name are `AMBIGUOUS` and explain the missing
+  admission-order evidence without claiming the policy is undocumented; lower
+  differing variants remain `COEXISTS`. Notes distinguish upstream deduplication
+  of identical documents and repeated paths from differing variants. Resolution,
+  frozen snapshots, search states and compare's conservative handling agree;
+  other agents, search output and the TUI limit are unchanged.
+- **Search payload limit control (issue #40).** `skill-lens search` accepts
+  `--max-payload-bytes <bytes>` with the shared 256 MiB default. `0` disables
+  the limit, and a negative value exits `2` before sandbox setup or any
+  discovery walk. A payload refusal now tells the user how to raise or disable
+  the limit with the flag. Existing payload accounting, search results, JSON
+  shape and the TUI limit are unchanged.
 - **Filter `skill-lens scan` by agent and scope (issue #39).** `scan` now
   accepts repeatable `--agent <id>` and `--scope <scope>` filters: repeats
   within a flag are combined, and both flags together narrow the inventory

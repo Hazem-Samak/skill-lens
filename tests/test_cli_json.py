@@ -574,7 +574,7 @@ def test_all_cli_error_console_prints_disable_emoji_markup_and_highlight() -> No
         and isinstance(node.func.value, ast.Name)
         and node.func.value.id == "error_console"
     ]
-    assert len(calls) == 15, f"expected 15 CLI error_console.print calls, visited {len(calls)}"
+    assert len(calls) == 16, f"expected 16 CLI error_console.print calls, visited {len(calls)}"
     failures: list[str] = []
     for call in calls:
         keywords = {kw.arg: kw.value for kw in call.keywords if kw.arg is not None}

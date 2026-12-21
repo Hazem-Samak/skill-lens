@@ -68,7 +68,9 @@ _DENIED = "permission_denied"
 # Coexistence policies under which a lower-ranked copy is *not* suppressed.
 # ``ambiguous``: ties / undocumented policy. ``merge``: every root is listed and
 # no copy is documented to suppress the others (spec section 2, COEXISTS).
-_COEXISTING_POLICIES = frozenset({"ambiguous", "merge"})
+# ``namespace``: the higher-precedence copy keeps the bare name and differing
+# lower variants stay reachable under a namespaced name.
+_COEXISTING_POLICIES = frozenset({"ambiguous", "merge", "namespace"})
 
 _FALLBACK_REASON = {
     HeadlineState.ACTIVE: "Winning copy for this agent.",
@@ -381,10 +383,20 @@ def _active_roles(
     ambiguous = len(winners) > 1
     winner = winners[0] if len(winners) == 1 else None
     multi = len(searched_valid) > 1
+    top_ids = {id(candidate) for candidate in winners} if ambiguous else set()
     roles: dict[int, HeadlineState] = {}
     for index, candidate in enumerate(candidates):
         if ambiguous:
-            roles[index] = _fallback_state(agent, candidate, HeadlineState.AMBIGUOUS)
+            if agent.coexist_policy == "namespace":
+                # Only the equally ranked contenders tie for the bare name.
+                # Lower eligible variants keep their namespaced coexistence,
+                # while invalid, disabled and unsearched copies stay excluded.
+                if id(candidate) in top_ids:
+                    roles[index] = HeadlineState.AMBIGUOUS
+                else:
+                    roles[index] = _fallback_state(agent, candidate, HeadlineState.COEXISTS)
+            else:
+                roles[index] = _fallback_state(agent, candidate, HeadlineState.AMBIGUOUS)
             continue
         roles[index] = _role_for_active(agent, candidate, winner, multi)
     causal_winner = (
@@ -408,7 +420,12 @@ def _role_for_active(
     if candidate.overridden:
         return HeadlineState.DISABLED
     if candidate == winner:
-        if candidate.hit.nested and multi and agent.id != "opencode":
+        if (
+            candidate.hit.nested
+            and multi
+            and agent.id != "opencode"
+            and agent.coexist_policy != "namespace"
+        ):
             return HeadlineState.COEXISTS
         return HeadlineState.ACTIVE
     if candidate.hit.nested:
@@ -424,12 +441,12 @@ def _headline_from_states(states: list[HeadlineState]) -> HeadlineState:
     """Collapse per-candidate states into the single headline state."""
     if not states:
         return HeadlineState.UNSEARCHED
+    if HeadlineState.AMBIGUOUS in states:
+        return HeadlineState.AMBIGUOUS
     if HeadlineState.COEXISTS in states:
         return HeadlineState.COEXISTS
     if HeadlineState.ACTIVE in states:
         return HeadlineState.ACTIVE
-    if HeadlineState.AMBIGUOUS in states:
-        return HeadlineState.AMBIGUOUS
     if HeadlineState.DISABLED in states:
         return HeadlineState.DISABLED
     if HeadlineState.INVALID in states:
@@ -527,14 +544,34 @@ def _reason(
     if state is HeadlineState.UNSEARCHED:
         return f"Not searched by {agent.name} (found via another agent's root)."
     if state is HeadlineState.AMBIGUOUS:
+        if agent.coexist_policy == "namespace":
+            return (
+                f"Ties at equal priority with another copy; {agent.name}'s admission order "
+                "cannot be inferred, so no bare-name winner is chosen."
+            )
         return f"Ties with another copy; {agent.name}'s collision policy is undocumented."
     if state is HeadlineState.ACTIVE:
+        if agent.coexist_policy == "namespace":
+            if candidate.hit.nested:
+                return (
+                    f"Qualified nested copy ({candidate.reason_fragment}) wins for this "
+                    "directory and keeps the bare name."
+                )
+            if entry.is_symlink:
+                return "Canonical symlink entrypoint keeps the bare name."
+            return f"Highest-priority copy ({candidate.reason_fragment}); keeps the bare name."
         if candidate.hit.nested:
             return f"Qualified nested copy ({candidate.reason_fragment}) wins for this directory."
         if entry.is_symlink:
             return "Canonical symlink entrypoint is the winning copy."
         return f"Highest-priority copy ({candidate.reason_fragment})."
     if state is HeadlineState.COEXISTS:
+        if agent.coexist_policy == "namespace":
+            return (
+                "Listed alongside the higher-priority copy that keeps the bare name; a differing "
+                "lower variant stays reachable under a namespaced name, while identical documents "
+                "and repeated paths are deduplicated upstream."
+            )
         if candidate.hit.nested:
             return "Qualified namespaced copy, accessible alongside the winning copy."
         if agent.coexist_policy == "merge":
@@ -616,11 +653,14 @@ def _resolution(
 ) -> CandidateResolution:
     rule_id, evidence = _rule_and_evidence(agent, candidate, state, winner)
     collision = _COLLISION_FOR_STATE[state]
-    if state is HeadlineState.COEXISTS and candidate.hit.nested:
-        if agent.id in ("claude", "omp"):
+    if state is HeadlineState.COEXISTS:
+        if agent.coexist_policy == "namespace":
             collision = Collision.QUALIFIED_NAMESPACE
-        else:
-            collision = Collision.COEXISTING_MERGED
+        elif candidate.hit.nested:
+            if agent.id in ("claude", "omp"):
+                collision = Collision.QUALIFIED_NAMESPACE
+            else:
+                collision = Collision.COEXISTING_MERGED
     loadability, _ = is_loadable_for_agent(agent, candidate.entry, candidate.hit)
     hit_names = _hit_identity_names(agent, candidate.entry, candidate.hit)
     ctrls = resolve_candidate_controls(
@@ -665,6 +705,17 @@ _STATE_ORDER = {
     HeadlineState.UNSEARCHED: 6,
 }
 
+# Only an OMP mixed tie puts its tied top contenders before lower coexist copies.
+_NAMESPACE_MIXED_TIE_STATE_ORDER = {
+    HeadlineState.ACTIVE: 0,
+    HeadlineState.AMBIGUOUS: 1,
+    HeadlineState.COEXISTS: 2,
+    HeadlineState.DISABLED: 3,
+    HeadlineState.SHADOWED: 4,
+    HeadlineState.INVALID: 5,
+    HeadlineState.UNSEARCHED: 6,
+}
+
 
 def _assign_variant_labels(
     candidates: list[Candidate], group_name: str | None = None
@@ -694,7 +745,10 @@ def _assign_variant_labels(
     }
 
 
-def _sort_resolutions(resolutions: list[CandidateResolution]) -> list[CandidateResolution]:
+def _sort_resolutions(
+    resolutions: list[CandidateResolution],
+    state_order: Mapping[HeadlineState, int] = _STATE_ORDER,
+) -> list[CandidateResolution]:
     deduped: list[CandidateResolution] = []
     seen: set[tuple[str, str]] = set()
     for resolution in resolutions:
@@ -704,7 +758,7 @@ def _sort_resolutions(resolutions: list[CandidateResolution]) -> list[CandidateR
         seen.add(key)
         deduped.append(resolution)
     deduped.sort(
-        key=lambda r: (_STATE_ORDER.get(r.state, 99), -r.rank, r.installation.entrypoint_path)
+        key=lambda r: (state_order.get(r.state, 99), -r.rank, r.installation.entrypoint_path)
     )
     return deduped
 
@@ -823,7 +877,15 @@ def resolve_skill(
         candidate_lookup=candidate_lookup,
     )
     outcomes, winner = _assign_states(agent, candidates)
-    headline = _headline_from_states([state for _candidate, state in outcomes])
+    outcome_states = [state for _candidate, state in outcomes]
+    headline = _headline_from_states(outcome_states)
+    state_order = _STATE_ORDER
+    if (
+        agent.coexist_policy == "namespace"
+        and headline is HeadlineState.AMBIGUOUS
+        and HeadlineState.COEXISTS in outcome_states
+    ):
+        state_order = _NAMESPACE_MIXED_TIE_STATE_ORDER
 
     # The winning copy explains every shadow, so it is resolved first and passed
     # to the rest: their reason and rule then name the real cause.
@@ -839,7 +901,8 @@ def resolve_skill(
                 explicit_overrides=disabled_overrides,
             )
             for candidate, state in outcomes
-        ]
+        ],
+        state_order=state_order,
     )
 
     labels = {
@@ -852,7 +915,24 @@ def resolve_skill(
     if not candidates:
         report_notes.append(_NOT_FOUND_NOTE)
     elif headline is HeadlineState.AMBIGUOUS:
-        report_notes.append(f"{agent.name} has no documented winner for duplicate names.")
+        if agent.coexist_policy == "namespace":
+            report_notes.append(
+                f"{agent.name}'s admission order for equally ranked copies cannot be inferred, "
+                "so no bare-name winner is chosen for duplicate names."
+            )
+        else:
+            report_notes.append(f"{agent.name} has no documented winner for duplicate names.")
+    if agent.coexist_policy == "namespace" and headline in (
+        HeadlineState.COEXISTS,
+        HeadlineState.AMBIGUOUS,
+    ):
+        report_notes.append(
+            f"{agent.name} keeps the higher-precedence differing variant under the bare name and "
+            "exposes lower differing variants under names of the form `<namespace>/<name>`. "
+            "Upstream deduplicates identical skill documents and repeated paths, so Skill Lens "
+            "preserves its inventory rows without promising those copies separate namespaced "
+            "aliases."
+        )
 
     seen_notes = set(report_notes)
     for n in effective_controls.notes:
