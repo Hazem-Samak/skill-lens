@@ -1112,21 +1112,25 @@ def test_broken_reference_large_link_line_does_not_accumulate_link_spans() -> No
     assert peak < 2_000_000, f"large link line allocated {peak} bytes"
 
 
-def test_broken_reference_platform_case_and_incomplete_reads(mock_home: Path, monkeypatch) -> None:
+def test_broken_reference_platform_case_and_incomplete_reads(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+    from types import SimpleNamespace
+
     home = mock_home.resolve()
     skill = home / ".claude" / "skills" / "case"
     make_skill(skill, "case", "Case.", body="See [run](scripts/run.sh).\n")
     (skill / "Scripts").mkdir()
     (skill / "Scripts" / "Run.sh").write_text("echo hi\n", encoding="utf-8")
     index = discover(home, home)
+    monkeypatch.setattr(doctor_module, "sys", SimpleNamespace(platform="linux"))
     posix = _by_code(build_doctor_report(home, home, index=index), "broken_reference")
     assert len(posix) == 1 and posix[0].detail == "missing=scripts/run.sh"
-    monkeypatch.setattr(doctor_module.sys, "platform", "win32")
+    monkeypatch.setattr(doctor_module, "sys", SimpleNamespace(platform="win32"))
     windows = _by_code(build_doctor_report(home, home, index=index), "broken_reference")
     assert windows == []
-    monkeypatch.undo()
-    from dataclasses import replace
-
+    monkeypatch.setattr(doctor_module, "sys", SimpleNamespace(platform="linux"))
     incomplete = [replace(index.entries[0], traversal_complete=False)]
     assert (
         _by_code(
