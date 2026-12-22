@@ -12,6 +12,8 @@ from dataclasses import dataclass
 CODEX_BUDGET_SOURCE = "https://developers.openai.com/codex/skills"
 CLAUDE_BUDGET_SOURCE = "https://code.claude.com/docs/en/skills"
 ANTIGRAVITY_BUDGET_SOURCE = "https://antigravity.google/docs/skills/"
+GEMINI_BUDGET_SOURCE = "https://geminicli.com/docs/cli/skills/"
+KIRO_BUDGET_SOURCE = "https://kiro.dev/docs/skills/"
 QODER_BUDGET_SOURCE = "https://docs.qoder.com/cli/Skills"
 SOURCE_CHECKED = "2026-12-22"
 
@@ -96,6 +98,16 @@ BUDGET_EXCLUSIONS: tuple[BudgetExclusion, ...] = (
         source=QODER_BUDGET_SOURCE,
     ),
     BudgetExclusion(
+        agent_id="gemini",
+        reason="No actionable aggregate character threshold identified in checked vendor material.",
+        source=GEMINI_BUDGET_SOURCE,
+    ),
+    BudgetExclusion(
+        agent_id="kiro",
+        reason="No actionable aggregate character threshold identified in checked vendor material.",
+        source=KIRO_BUDGET_SOURCE,
+    ),
+    BudgetExclusion(
         agent_id="dsh",
         reason="No actionable aggregate character threshold identified in checked vendor material.",
         source="https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/skills.md",
@@ -150,6 +162,8 @@ __all__ = [
     "CODEX_BUDGET_SOURCE",
     "DOCUMENTED_BUDGETS",
     "EXCLUSIONS_BY_AGENT",
+    "GEMINI_BUDGET_SOURCE",
+    "KIRO_BUDGET_SOURCE",
     "QODER_BUDGET_SOURCE",
     "SOURCE_CHECKED",
     "BudgetExclusion",

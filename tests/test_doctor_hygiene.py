@@ -576,6 +576,76 @@ def test_broken_reference_cancellation_is_responsive(mock_home: Path) -> None:
         _broken_reference_findings(index, cancelled=lambda: True)
 
 
+@pytest.mark.parametrize("cancel_on", [2, 100])
+def test_broken_reference_cancellation_does_not_split_large_body(
+    mock_home: Path, cancel_on: int
+) -> None:
+    import tracemalloc
+
+    from skill_lens.core.cancellation import CaptureCancelled
+
+    home = mock_home.resolve()
+    make_skill(
+        home / ".claude" / "skills" / "ship",
+        "ship",
+        "Ship.",
+        body="example\n" * 524288,
+    )
+    index = discover(home, home)
+    calls = 0
+
+    def cancelled() -> bool:
+        nonlocal calls
+        calls += 1
+        return calls >= cancel_on
+
+    tracemalloc.start()
+    try:
+        with pytest.raises(CaptureCancelled):
+            build_doctor_report(home, home, index=index, cancelled=cancelled)
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert calls >= cancel_on
+    assert peak < 1_000_000, f"cancelled doctor reference scan allocated {peak} bytes"
+
+
+def test_broken_reference_large_example_line_does_not_accumulate_spans() -> None:
+    import tracemalloc
+
+    from skill_lens.core.doctor import _iter_reference_targets
+
+    body = "`examples/missing.md` " * 50000
+
+    tracemalloc.start()
+    try:
+        targets = list(_iter_reference_targets(body))
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert targets == []
+    assert peak < 2_000_000, f"large example line allocated {peak} bytes"
+
+
+def test_broken_reference_large_link_line_does_not_accumulate_link_spans() -> None:
+    import tracemalloc
+
+    from skill_lens.core.doctor import _iter_reference_targets
+
+    body = "[x](missing.md) " * 50000
+
+    tracemalloc.start()
+    try:
+        count = sum(1 for _ in _iter_reference_targets(body))
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert count == 50000
+    assert peak < 2_000_000, f"large link line allocated {peak} bytes"
+
+
 def test_broken_reference_platform_case_and_incomplete_reads(mock_home: Path, monkeypatch) -> None:
     home = mock_home.resolve()
     skill = home / ".claude" / "skills" / "case"
@@ -840,6 +910,7 @@ def test_budget_table_is_dated_sourced_and_covers_registry() -> None:
     exclusion_ids = {entry.agent_id for entry in BUDGET_EXCLUSIONS}
     assert registry_ids <= budget_ids | exclusion_ids
     assert budget_ids == {"codex", "claude"}
+    assert {"gemini", "kiro"} <= exclusion_ids
     for entry in (*DOCUMENTED_BUDGETS, *BUDGET_EXCLUSIONS):
         assert entry.source.startswith("https://")
         assert entry.checked == SOURCE_CHECKED

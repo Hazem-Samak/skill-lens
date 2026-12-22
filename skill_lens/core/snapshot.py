@@ -28,6 +28,7 @@ from skill_lens.core.discovery import (
     SkillPayloadTooLarge,
     _BuiltPayload,
     _PendingEntry,
+    _PreparedListing,
     canonical_key,
 )
 from skill_lens.core.doctor import run_doctor
@@ -242,6 +243,7 @@ def _measure_capture_payload(
     *,
     cancelled: Callable[[], bool] | None = None,
     listings: dict[str, tuple[Path, ...]] | None = None,
+    links: dict[str, tuple[Path, ...]] | None = None,
     incomplete: list[IncompleteTreeError] | None = None,
     limit: int | None = None,
 ) -> tuple[int, bool]:
@@ -276,8 +278,9 @@ def _measure_capture_payload(
             seen.add(key)
             try:
                 if root.is_dir():
+                    link_set: set[Path] = set()
                     try:
-                        rel_paths = iter_files(root, cancelled=cancelled)
+                        rel_paths = iter_files(root, cancelled=cancelled, links=link_set)
                     except IncompleteTreeError as err:
                         sized_all = False
                         if incomplete is not None:
@@ -291,6 +294,8 @@ def _measure_capture_payload(
                     check_cancelled(cancelled)
                     if listings is not None:
                         listings[key] = tuple(rel_paths)
+                    if links is not None:
+                        links[key] = tuple(sorted(link_set, key=lambda path: path.as_posix()))
                     for rel in rel_paths:
                         check_cancelled(cancelled)
                         file_path = root / rel
@@ -448,7 +453,7 @@ def capture_session(
     def prepare_capture(
         pending: list[_PendingEntry],
         prep_cancelled: Callable[[], bool] | None,
-    ) -> dict[str, tuple[Path, ...]]:
+    ) -> dict[str, _PreparedListing]:
         """Measure every canonical copy before the first payload is built.
 
         Refusal is decided only after every eligible target has been checked:
@@ -456,11 +461,13 @@ def capture_session(
         and an oversized complete inventory reports its exact total.
         """
         listings: dict[str, tuple[Path, ...]] = {}
+        links: dict[str, tuple[Path, ...]] = {}
         incomplete: list[IncompleteTreeError] = []
         total_bytes, sized_all = _measure_capture_payload(
             pending,
             cancelled=prep_cancelled,
             listings=listings,
+            links=links,
             incomplete=incomplete,
             limit=limit,
         )
@@ -468,7 +475,10 @@ def capture_session(
             raise incomplete[0]
         if sized_all and limit is not None and total_bytes > limit:
             raise SnapshotTooLarge(total_bytes=total_bytes, limit_bytes=limit)
-        return listings
+        return {
+            key: _PreparedListing(paths=paths, links=links.get(key, ()))
+            for key, paths in listings.items()
+        }
 
     check_cancelled(cancelled)
     try:
@@ -709,10 +719,15 @@ def capture_session(
                 raise SnapshotChanged("Files changed while scanning. Press r to retry.")
 
         if root.is_dir():
+            fresh_links: set[Path] = set()
             try:
-                rel_paths = iter_files(root, cancelled=cancelled)
+                rel_paths = iter_files(root, cancelled=cancelled, links=fresh_links)
             except (IncompleteTreeError, OSError):
                 return None
+            check_cancelled(cancelled)
+            fresh_inventory_links = tuple(sorted(link.as_posix() for link in fresh_links))
+            if fresh_inventory_links != expected.inventory_links:
+                raise SnapshotChanged("Files changed while scanning. Press r to retry.")
             if tuple(path.as_posix() for path in rel_paths) != tuple(
                 cf.relative_path for cf in captured
             ):

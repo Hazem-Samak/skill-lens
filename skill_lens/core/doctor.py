@@ -1101,11 +1101,32 @@ def _is_escaped(text: str, position: int) -> bool:
     return slashes % 2 == 1
 
 
-def _inline_code_spans(line: str) -> list[tuple[int, int]]:
-    spans: list[tuple[int, int]] = []
+def _iter_body_lines(body: str, cancelled: Callable[[], bool] | None = None) -> Iterator[str]:
+    """Yield lines by offset without materializing ``str.splitlines()``."""
+    start = 0
+    length = len(body)
+    while start < length:
+        check_cancelled(cancelled)
+        end = body.find("\n", start)
+        if end < 0:
+            line = body[start:]
+            start = length
+        else:
+            line = body[start:end]
+            start = end + 1
+        if line.endswith("\r"):
+            line = line[:-1]
+        yield line
+
+
+def _iter_inline_code_spans(
+    line: str, cancelled: Callable[[], bool] | None = None
+) -> Iterator[tuple[int, int]]:
+    """Yield inline code spans lazily so long example lines stay bounded."""
     index = 0
     length = len(line)
     while index < length:
+        check_cancelled(cancelled)
         if line[index] != "`":
             index += 1
             continue
@@ -1115,21 +1136,51 @@ def _inline_code_spans(line: str) -> list[tuple[int, int]]:
         fence = "`" * (run_end - index)
         close = line.find(fence, run_end)
         if close < 0:
-            break
-        spans.append((index, close + len(fence)))
+            return
+        yield (index, close + len(fence))
         index = close + len(fence)
-    return spans
+
+
+def _iter_link_spans(
+    line: str, cancelled: Callable[[], bool] | None = None
+) -> Iterator[tuple[int, int]]:
+    """Yield Markdown link/definition spans in position order without a list."""
+    targets = _MARKDOWN_TARGET.finditer(line)
+    definitions = _MARKDOWN_DEFINITION.finditer(line)
+    target = next(targets, None)
+    definition = next(definitions, None)
+    while target is not None or definition is not None:
+        check_cancelled(cancelled)
+        if definition is not None and (target is None or definition.start() <= target.start()):
+            yield definition.span()
+            definition = next(definitions, None)
+        else:
+            assert target is not None
+            yield target.span()
+            target = next(targets, None)
+
+
+def _position_in_spans(
+    position: int,
+    spans: Iterator[tuple[int, int]],
+    current: tuple[int, int] | None,
+) -> tuple[bool, tuple[int, int] | None]:
+    """Advance lazy sorted spans and report whether ``position`` lies in one."""
+    while current is not None and current[1] <= position:
+        current = next(spans, None)
+    return (current is not None and current[0] <= position < current[1]), current
 
 
 def _iter_reference_targets(
     body: str, cancelled: Callable[[], bool] | None = None
 ) -> Iterator[str]:
     """Yield candidate references line by line, skipping code fences/examples."""
+    check_cancelled(cancelled)
     fence_char: str | None = None
     fence_length = 0
     in_indented_code = False
     previous_blank = True
-    for line in body.splitlines():
+    for line in _iter_body_lines(body, cancelled=cancelled):
         check_cancelled(cancelled)
         if fence_char is not None:
             if _fence_closes(line, fence_char, fence_length):
@@ -1153,40 +1204,51 @@ def _iter_reference_targets(
         if opening is not None:
             fence_char, fence_length = opening
             continue
-        code_spans = _inline_code_spans(line)
-        link_spans: list[tuple[int, int]] = []
+        check_cancelled(cancelled)
+        code_spans = _iter_inline_code_spans(line, cancelled=cancelled)
+        current_code = next(code_spans, None)
         for match in _MARKDOWN_TARGET.finditer(line):
             check_cancelled(cancelled)
             start, end = match.span()
-            link_spans.append((start, end))
+            in_code, current_code = _position_in_spans(start, code_spans, current_code)
             if _is_escaped(line, start):
                 continue
-            if any(code_start <= start < code_end for code_start, code_end in code_spans):
+            if in_code:
                 continue
             raw = match.group(1).strip()
             if raw.startswith("<") and raw.endswith(">"):
                 raw = raw[1:-1]
             yield raw
+        check_cancelled(cancelled)
+        code_spans = _iter_inline_code_spans(line, cancelled=cancelled)
+        current_code = next(code_spans, None)
         for match in _MARKDOWN_DEFINITION.finditer(line):
             check_cancelled(cancelled)
             start, end = match.span()
-            link_spans.append((start, end))
+            in_code, current_code = _position_in_spans(start, code_spans, current_code)
             if _is_escaped(line, start):
                 continue
-            if any(code_start <= start < code_end for code_start, code_end in code_spans):
+            if in_code:
                 continue
             raw = match.group(1).strip()
             if raw.startswith("<") and raw.endswith(">"):
                 raw = raw[1:-1]
             yield raw
+        check_cancelled(cancelled)
+        code_spans = _iter_inline_code_spans(line, cancelled=cancelled)
+        link_spans = _iter_link_spans(line, cancelled=cancelled)
+        current_code = next(code_spans, None)
+        current_link = next(link_spans, None)
         for match in _QUOTED_TARGET.finditer(line):
             check_cancelled(cancelled)
             start = match.start()
+            in_code, current_code = _position_in_spans(start, code_spans, current_code)
+            in_link, current_link = _position_in_spans(start, link_spans, current_link)
             if _is_escaped(line, start):
                 continue
-            if any(code_start <= start < code_end for code_start, code_end in code_spans):
+            if in_code:
                 continue
-            if any(span_start <= start < span_end for span_start, span_end in link_spans):
+            if in_link:
                 continue
             raw = match.group(1) if match.group(1) is not None else match.group(2)
             if raw is not None and not _quoted_lone_identifier(raw):
@@ -1264,6 +1326,7 @@ def _broken_reference_findings(
             continue
         if not entry.inventory_files:
             continue
+        check_cancelled(cancelled)
         shown = _safe_text(_entrypoint(entry))
         body = entry.parse.body
         if not body:

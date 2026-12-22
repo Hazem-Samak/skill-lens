@@ -395,6 +395,10 @@ Performs hygiene and ecosystem health diagnostics:
   unknown) and Qoder (prompt budget with no usable fixed character threshold) are
   excluded from numeric warnings; DSH, Grok, Oh My Pi, OpenCode, Pi and Windsurf have
   no actionable aggregate character threshold identified in their checked material.
+  Planned Gemini CLI and Kiro IDE additions are also recorded as sourced, dated
+  exclusions (`geminicli.com/docs/cli/skills/`, `kiro.dev/docs/skills/`) so a future
+  registry addition keeps the strict registry coverage check while emitting no
+  guessed numeric warning.
   Unsupported agents, including future registry additions, emit no budget warning;
   no guessed token conversion is performed. Findings, JSON, snapshots and the TUI
   Doctor view remain stable and read only captured data.

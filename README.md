@@ -127,9 +127,9 @@ identical copies with different names. Codex keeps its existing approximate
 8,000-character context-budget warning. Claude Code is checked for a fixed
 listing budget only when `SLASH_COMMAND_TOOL_CHAR_BUDGET` is set to a positive
 character count (in the environment or `settings.json` `env`); its default
-budget scales with context and is not guessed. Antigravity and Qoder, plus
-agents with no actionable documented character threshold, get no numeric
-budget warning. Budget suggestions and `doctor --suggest` can name the longest
+budget scales with context and is not guessed. Antigravity and Qoder, the
+planned Gemini CLI and Kiro IDE entries, and agents with no actionable
+documented character threshold, get no numeric budget warning. Budget suggestions and `doctor --suggest` can name the longest
 counted descriptions to shorten first; the findings themselves always state
 what was counted without claiming which skills an agent removed.
 

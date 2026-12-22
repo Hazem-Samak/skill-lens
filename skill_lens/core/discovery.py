@@ -1448,6 +1448,14 @@ class _PendingEntry:
 
 
 @dataclass(frozen=True, slots=True)
+class _PreparedListing:
+    """Directory listing and link metadata from the capture sizing walk."""
+
+    paths: tuple[Path, ...]
+    links: tuple[Path, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class _BuiltPayload:
     """Reusable payload from one canonical copy, without alias metadata."""
 
@@ -1560,7 +1568,7 @@ def discover(
     max_payload_bytes: int | None = None,
     capture_prepare: Callable[
         [list[_PendingEntry], Callable[[], bool] | None],
-        Mapping[str, tuple[Path, ...]] | None,
+        Mapping[str, _PreparedListing | tuple[Path, ...]] | None,
     ]
     | None = None,
     capture_validate: Callable[
@@ -1884,7 +1892,7 @@ def discover(
             index.entries.append(entry)
     elif capture_prepare is not None:
         listings = capture_prepare(pending, cancelled)
-        prepared_listings: Mapping[str, tuple[Path, ...]] = listings or {}
+        prepared_listings = listings or {}
         for item in pending:
             check_cancelled(cancelled)
             copy_key = item.canonical.resolved_path or f"@{item.entrypoint}"
@@ -1901,7 +1909,15 @@ def discover(
                     )
                 )
                 continue
-            relative_paths = prepared_listings.get(copy_key)
+            prepared = prepared_listings.get(copy_key)
+            relative_paths: Sequence[Path] | None
+            prelisted_links: Sequence[Path] | None
+            if isinstance(prepared, _PreparedListing):
+                relative_paths = prepared.paths
+                prelisted_links = prepared.links
+            else:
+                relative_paths = prepared
+                prelisted_links = None
             entry = _build_entry(
                 item.entrypoint,
                 item.is_file,
@@ -1910,6 +1926,7 @@ def discover(
                 budget=capture_budget,
                 cancelled=cancelled,
                 prelisted_paths=relative_paths,
+                prelisted_links=prelisted_links,
             )
             built_payloads[copy_key] = _BuiltPayload(
                 parse=entry.parse,
@@ -1943,6 +1960,7 @@ def _build_entry(
     budget: _PayloadBudget | None = None,
     cancelled: Callable[[], bool] | None = None,
     prelisted_paths: Sequence[Path] | None = None,
+    prelisted_links: Sequence[Path] | None = None,
     read_cache: DiscoveryReadCache | None = None,
 ) -> DiscoveredEntry:
     check_cancelled(cancelled)
@@ -2004,6 +2022,8 @@ def _build_entry(
                 relative_paths = iter_files(entrypoint, cancelled=cancelled, links=link_set)
             except OSError as err:
                 listing_error = err
+        elif not is_file and prelisted_links is not None:
+            link_set.update(prelisted_links)
         elif not is_file and relative_paths is not None:
             try:
                 iter_files(entrypoint, cancelled=cancelled, links=link_set)
