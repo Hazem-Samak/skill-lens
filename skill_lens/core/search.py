@@ -512,7 +512,7 @@ def _iter_fuzzy_tokens(text: str, term: str) -> Iterator[_Event]:
 
 
 def _iter_term_occurrences(text: str, term: str, *, fuzzy: bool) -> Iterator[_Event]:
-    """Exact occurrences followed in start order by one-edit token occurrences."""
+    """Merge exact and fuzzy occurrences in increasing end order."""
     exact = _iter_substring_occurrences(text, term)
     if not fuzzy:
         yield from exact
@@ -523,8 +523,8 @@ def _iter_term_occurrences(text: str, term: str, *, fuzzy: bool) -> Iterator[_Ev
     while exact_event is not None or fuzzy_event is not None:
         if fuzzy_event is None or (
             exact_event is not None
-            and (exact_event[0], exact_event[1], exact_event[2])
-            <= (fuzzy_event[0], fuzzy_event[1], fuzzy_event[2])
+            and (exact_event[1], exact_event[0], exact_event[2])
+            <= (fuzzy_event[1], fuzzy_event[0], fuzzy_event[2])
         ):
             assert exact_event is not None
             yield exact_event
@@ -537,47 +537,55 @@ def _iter_term_occurrences(text: str, term: str, *, fuzzy: bool) -> Iterator[_Ev
 def _scan_events(
     generators: list[Iterator[_Event]],
 ) -> tuple[int | None, str, int, list[bool]]:
-    """Minimal covering span, earliest text/offset and which terms produced events."""
+    """Minimal covering span, earliest text/offset and which terms produced events.
+
+    Generators stream events in increasing end order. For a candidate right end,
+    each term keeps the greatest start seen so far; the tightest covering window
+    ending there starts at the minimum of those starts. Earliest snippet text is
+    tracked independently by start so end-order streaming cannot bias it.
+    """
     count = len(generators)
     heap: list[tuple[int, int, int, bool, str]] = []
     for index, generator in enumerate(generators):
         item = next(generator, None)
         if item is not None:
-            heapq.heappush(heap, (item[0], item[1], index, item[2], item[3]))
-    latest: list[tuple[int, int] | None] = [None] * count
+            heapq.heappush(heap, (item[1], item[0], index, item[2], item[3]))
+    greatest_start: list[int | None] = [None] * count
     seen = 0
     best_span: int | None = None
     earliest_key: tuple[int, int, int, bool] | None = None
     earliest_needle = ""
     earliest_start = 0
     while heap:
-        start, end, term_index, approximate, needle = heapq.heappop(heap)
+        end, start, term_index, approximate, needle = heapq.heappop(heap)
         event_key = (start, end, term_index, approximate)
         if earliest_key is None or event_key < earliest_key:
             earliest_key = event_key
             earliest_needle = needle
             earliest_start = start
-        previous = latest[term_index]
-        replace = (
-            previous is None or start > previous[0] or (start == previous[0] and end < previous[1])
-        )
-        if replace:
-            if previous is None:
-                seen += 1
-            latest[term_index] = (start, end)
-            if seen == count:
-                left = min(position[0] for position in latest if position is not None)
-                right = max(position[1] for position in latest if position is not None)
-                span = right - left
-                if best_span is None or span < best_span:
-                    best_span = span
+        previous_start = greatest_start[term_index]
+        if previous_start is None:
+            seen += 1
+            greatest_start[term_index] = start
+        elif start > previous_start:
+            greatest_start[term_index] = start
+        if seen == count:
+            left = min(position for position in greatest_start if position is not None)
+            span = end - left
+            if best_span is None or span < best_span:
+                best_span = span
         next_item = next(generators[term_index], None)
         if next_item is not None:
             heapq.heappush(
                 heap,
-                (next_item[0], next_item[1], term_index, next_item[2], next_item[3]),
+                (next_item[1], next_item[0], term_index, next_item[2], next_item[3]),
             )
-    return best_span, earliest_needle, earliest_start, [position is not None for position in latest]
+    return (
+        best_span,
+        earliest_needle,
+        earliest_start,
+        [position is not None for position in greatest_start],
+    )
 
 
 def _match_terms_field(

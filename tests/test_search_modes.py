@@ -161,6 +161,57 @@ def test_cli_fuzzy_genuine_shorter_span_still_ranks_first(mock_home: Path) -> No
     assert [hit["name"] for hit in payload["results"]] == ["close", "far"]
 
 
+def test_cli_fuzzy_crossing_ends_tie_keeps_scan_order(mock_home: Path) -> None:
+    home = mock_home.resolve()
+    claude = home / ".claude" / "skills"
+    make_skill(claude / "alpha", "alpha", "python cat cart")
+    make_skill(claude / "beta", "beta", "python cat card")
+    for query in ("python cast ar", "ar cast python"):
+        payload = _json(home, query, "--fuzzy")
+        assert [hit["name"] for hit in payload["results"]] == ["alpha", "beta"], query
+        assert all(hit["fuzzy"] is True for hit in payload["results"]), query
+
+
+def test_cli_fuzzy_mixed_exact_fuzzy_crossing_ends_prefers_shorter_span(
+    mock_home: Path,
+) -> None:
+    home = mock_home.resolve()
+    claude = home / ".claude" / "skills"
+    make_skill(claude / "first-long", "first-long", "python cat cart")
+    make_skill(claude / "later-short", "later-short", "python cat art")
+    assert search_module._match_terms_field(
+        "python cat cart", ("python", "cast", "ar"), fuzzy=True
+    ) == (True, 14, "python", 0)
+    assert search_module._match_terms_field(
+        "python cat art", ("python", "cast", "ar"), fuzzy=True
+    ) == (True, 13, "python", 0)
+    payload = _json(home, "python cast ar", "--fuzzy")
+    assert [hit["name"] for hit in payload["results"]] == ["later-short", "first-long"]
+
+
+def test_cli_fuzzy_uses_latest_start_for_repeated_term_span(mock_home: Path) -> None:
+    home = mock_home.resolve()
+    make_skill(
+        home / ".claude" / "skills" / "repeat",
+        "repeat",
+        "release one two three release notes",
+    )
+    assert search_module._match_terms_field(
+        "release one two three release notes", ("relese", "notes"), fuzzy=True
+    ) == (True, 13, "release", 0)
+    payload = _json(home, "relese notes", "--fuzzy")
+    assert [hit["name"] for hit in payload["results"]] == ["repeat"]
+
+
+def test_fuzzy_earliest_snippet_stays_by_start_when_ends_cross() -> None:
+    assert search_module._match_terms_field("cart", ("cast", "ar"), fuzzy=True) == (
+        True,
+        4,
+        "cart",
+        0,
+    )
+
+
 def test_fuzzy_all_four_edits_and_two_edit_misses(mock_home: Path) -> None:
     home = mock_home.resolve()
     claude = home / ".claude" / "skills"
