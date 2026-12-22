@@ -193,6 +193,18 @@ def test_side_by_side_toggle_help_keybar_fallback_resize_and_no_recompute(
             copied = diff_plain_text(report, snapshot)
             assert "│ +++ SKILL.md" not in copied
             assert "--- SKILL.md\n+++ SKILL.md" in copied
+            import skill_lens.tui.diff as diff_module
+
+            clipboard_texts: list[str] = []
+            monkeypatch.setattr(
+                diff_module.clipboard,
+                "copy_decision",
+                lambda text, env: diff_module.clipboard.CopyDecision.SENT,
+            )
+            monkeypatch.setattr(app, "copy_to_clipboard", clipboard_texts.append)
+            await pilot.press("y")
+            await pilot.pause()
+            assert clipboard_texts == [copied]
             await pilot.press("q")
 
     asyncio.run(_run())
