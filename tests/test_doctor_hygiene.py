@@ -739,6 +739,56 @@ def test_broken_reference_masker_skips_escaped_comment_openers() -> None:
 
 
 @pytest.mark.parametrize(
+    ("body", "expected_detail"),
+    [
+        (
+            "> ~~~markdown\n> > ~~~\n> [example](demo.md)\n> ~~~\n> See [guide](docs/guide.md).\n",
+            "missing=docs/guide.md",
+        ),
+        (
+            "> ~~~markdown\n> > ~~~\n> [example](demo.md)\n> ~~~\n",
+            None,
+        ),
+    ],
+    ids=["deeper-quoted-fence-literal", "closed-fence-has-no-link"],
+)
+def test_broken_reference_quoted_fence_closes_only_at_opening_depth(
+    mock_home: Path, body: str, expected_detail: str | None
+) -> None:
+    from skill_lens.cli import app
+    from tests.fixtures.plain_runner import PlainRunner
+
+    home = mock_home.resolve()
+    make_skill(home / ".claude" / "skills" / "demo", "demo", "Sample.", body=body)
+    report_details = [
+        finding.detail for finding in _by_code(build_doctor_report(home, home), "broken_reference")
+    ]
+    result = PlainRunner().invoke(
+        app,
+        [
+            "doctor",
+            "--sandbox",
+            str(home),
+            "--cwd",
+            str(home),
+            "--fail-on",
+            "warning",
+            "--json",
+        ],
+    )
+    payload = json.loads(result.stdout)
+    cli_details = [
+        finding["detail"]
+        for finding in payload["findings"]
+        if finding["code"] == "broken_reference"
+    ]
+    expected = [] if expected_detail is None else [expected_detail]
+    assert report_details == expected
+    assert cli_details == expected
+    assert result.exit_code == (0 if expected_detail is None else 1), result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
     "body",
     [
         '[ref]: https://example.com\n  "docs/v2.md"\n\nHere is [ref].\n',

@@ -1404,7 +1404,9 @@ def _iter_reference_targets(
             if fence_quoted:
                 depth, content_start = _blockquote_prefix(line)
                 if depth >= fence_quote_depth:
-                    if _fence_closes(line[content_start:], fence_char, fence_length):
+                    if depth == fence_quote_depth and _fence_closes(
+                        line[content_start:], fence_char, fence_length
+                    ):
                         fence_char = None
                         fence_length = 0
                         fence_quoted = False
