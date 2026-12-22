@@ -126,6 +126,41 @@ def test_ranking_exact_before_fuzzy_shortest_span_and_stable_ties(mock_home: Pat
     assert fuzzy_names[2:] == ["exact-desc", "fuzzy-desc"]
 
 
+def test_scan_events_advances_generator_after_ignored_equal_start_event() -> None:
+    def events(items: list[tuple[int, int, bool, str]]):
+        yield from items
+
+    span, _needle, _start, seen = search_module._scan_events(
+        [
+            events([(0, 6, True, "python"), (10, 12, True, "later")]),
+            events([(0, 5, True, "short"), (0, 8, True, "longer"), (12, 14, True, "end")]),
+        ]
+    )
+    assert span == 4
+    assert seen == [True, True]
+
+
+def test_cli_fuzzy_tie_keeps_scan_order_when_longer_match_shares_start(
+    mock_home: Path,
+) -> None:
+    home = mock_home.resolve()
+    claude = home / ".claude" / "skills"
+    make_skill(claude / "alpha", "alpha", "python html5")
+    make_skill(claude / "beta", "beta", "python html")
+    payload = _json(home, "pythn html ml", "--fuzzy")
+    assert [hit["name"] for hit in payload["results"]] == ["alpha", "beta"]
+    assert all(hit["fuzzy"] is True for hit in payload["results"])
+
+
+def test_cli_fuzzy_genuine_shorter_span_still_ranks_first(mock_home: Path) -> None:
+    home = mock_home.resolve()
+    claude = home / ".claude" / "skills"
+    make_skill(claude / "far", "far", "release one two notes")
+    make_skill(claude / "close", "close", "release notes")
+    payload = _json(home, "relese notes", "--fuzzy")
+    assert [hit["name"] for hit in payload["results"]] == ["close", "far"]
+
+
 def test_fuzzy_all_four_edits_and_two_edit_misses(mock_home: Path) -> None:
     home = mock_home.resolve()
     claude = home / ".claude" / "skills"

@@ -557,15 +557,20 @@ def _scan_events(
             earliest_key = event_key
             earliest_needle = needle
             earliest_start = start
-        if latest[term_index] is None:
-            seen += 1
-        latest[term_index] = (start, end)
-        if seen == count:
-            left = min(position[0] for position in latest if position is not None)
-            right = max(position[1] for position in latest if position is not None)
-            span = right - left
-            if best_span is None or span < best_span:
-                best_span = span
+        previous = latest[term_index]
+        replace = (
+            previous is None or start > previous[0] or (start == previous[0] and end < previous[1])
+        )
+        if replace:
+            if previous is None:
+                seen += 1
+            latest[term_index] = (start, end)
+            if seen == count:
+                left = min(position[0] for position in latest if position is not None)
+                right = max(position[1] for position in latest if position is not None)
+                span = right - left
+                if best_span is None or span < best_span:
+                    best_span = span
         next_item = next(generators[term_index], None)
         if next_item is not None:
             heapq.heappush(
