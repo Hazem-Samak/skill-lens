@@ -10,7 +10,12 @@ import pytest
 
 import skill_lens.core.resolver as resolver_module
 from skill_lens.cli import app
-from skill_lens.core.config import decode_codex_config_with_status, resolve_agent_controls
+from skill_lens.core.config import (
+    decode_claude_settings_with_status,
+    decode_codex_config_with_status,
+    decode_opencode_permissions_with_status,
+    resolve_agent_controls,
+)
 from skill_lens.models.resolution import WhyEnvelope
 from skill_lens.registry.loader import load_registry
 from tests.fixtures.builders import make_skill
@@ -283,6 +288,48 @@ def test_multi_agent_reached_codex_config_errors_match_explicit(
 def test_codex_config_decoder_treats_excessive_nesting_as_malformed() -> None:
     data = b"unrelated = " + b"[" * 600 + b"1" + b"]" * 600 + b"\n"
     assert decode_codex_config_with_status(data) == ({}, [], "malformed")
+
+
+@pytest.mark.parametrize(
+    ("relative", "content"),
+    [
+        (".claude/settings.json", '{"extra":' + "[" * 10000 + "]" * 10000 + "}"),
+        (".config/opencode/opencode.json", '{"extra":' + "[" * 10000 + "]" * 10000 + "}"),
+    ],
+)
+def test_multi_agent_why_survives_deep_claude_and_opencode_configs(
+    mock_home: Path, relative: str, content: str
+) -> None:
+    home = mock_home.resolve()
+    make_skill(home / ".claude" / "skills" / "dup", "dup", "Dup skill.")
+    baseline = _invoke(home, "dup", "--json")
+    assert baseline.exit_code == 0
+    baseline_ids = [report["agent"] for report in json.loads(baseline.stdout)["reports"]]
+    assert baseline_ids == ["claude", "opencode"]
+
+    config_path = home / relative
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text(content, encoding="utf-8")
+    result = _invoke(home, "dup", "--json")
+    assert result.exit_code == 0, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    assert [report["agent"] for report in payload["reports"]] == baseline_ids
+    for report in payload["reports"]:
+        explicit = _invoke(home, "dup", "--agent", report["agent"], "--json")
+        assert explicit.exit_code == 0, explicit.stdout + explicit.stderr
+        assert json.loads(explicit.stdout) == report
+    assert "extra" not in result.stdout
+    assert "1" * 100 not in result.stdout
+    config_path.write_text('{"extra":[1]}', encoding="utf-8")
+    shallow = _invoke(home, "dup", "--json")
+    assert shallow.exit_code == 0
+    assert [report["agent"] for report in json.loads(shallow.stdout)["reports"]] == baseline_ids
+
+
+def test_claude_and_opencode_decoders_treat_deep_json_as_malformed() -> None:
+    deep = b'{"extra":' + b"[" * 10000 + b"]" * 10000 + b"}"
+    assert decode_claude_settings_with_status(deep) == ({}, "malformed")
+    assert decode_opencode_permissions_with_status(deep) == ([], [], "malformed")
 
 
 def test_codex_config_decoder_treats_integer_limit_as_malformed() -> None:

@@ -147,7 +147,7 @@ def decode_claude_settings_with_status(
         text = data.decode("utf-8")
         clean_text = strip_jsonc_comments_and_trailing_commas(text)
         parsed = json.loads(clean_text)
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return {}, "malformed"
     if not isinstance(parsed, dict):
         return {}, "malformed"
@@ -286,7 +286,7 @@ def decode_opencode_permissions_with_status(
         text = data.decode("utf-8")
         clean_text = strip_jsonc_comments_and_trailing_commas(text)
         parsed = json.loads(clean_text)
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return [], [], "malformed"
     if not isinstance(parsed, dict):
         return [], [], "malformed"
