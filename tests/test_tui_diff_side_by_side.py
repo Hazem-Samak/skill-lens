@@ -65,6 +65,14 @@ def _rendered_text(app: SkillLensApp) -> str:
     return "\n".join(strip.text for strip in strips)
 
 
+def _key_bar_child(screen: Any) -> Static | None:
+    bar = next(iter(screen.query(KeyBar)), None)
+    if bar is None:
+        return None
+    child = next(iter(bar.query(".key-bar")), None)
+    return child if isinstance(child, Static) else None
+
+
 def _diff_fixture(home: Path) -> Path:
     project = home / "project"
     (project / ".git").mkdir(parents=True, exist_ok=True)
@@ -114,7 +122,13 @@ def test_side_by_side_toggle_help_keybar_fallback_resize_and_no_recompute(
             bindings = [b for b in DiffScreen.BINDINGS if isinstance(b, Binding)]
             side_binding = next(b for b in bindings if b.key == "s")
             assert side_binding.show is True
-            bar = app.screen.query_one(KeyBar).query_one(".key-bar", Static)
+            await _wait_until(
+                pilot,
+                lambda: _key_bar_child(app.screen) is not None,
+                "Diff key-bar child mounted",
+            )
+            bar = _key_bar_child(app.screen)
+            assert bar is not None
             assert "Side-by-side" in str(bar.content)
 
             await pilot.press("s")
