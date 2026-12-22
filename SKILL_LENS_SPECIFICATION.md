@@ -452,14 +452,14 @@ Answers "which of my skills can help with X?" over one discovery pass (no skill 
   `--max-payload-bytes`, or an oversized inventory refused before reading it. No
   `--fail-on`.
 
-### 8. `skill-lens report [--sandbox <dir>] [--cwd <dir>] [--format md] [--json] [--output <file>] [--agent <id> --agent <id>]`
+### 8. `skill-lens report [--sandbox <dir>] [--cwd <dir>] [--format md|html] [--json] [--output <file>] [--agent <id> --agent <id>]`
 Exports one shareable diagnostic document: the detected agents, the known-agent
 precedence catalog, the canonical-library summary, the per-agent skill inventory,
 every doctor finding with severity, and — when exactly two `--agent` ids are
 given — a pairwise compare section.
 
-- **Format.** `--format` accepts `md` only; any other value (including `html`) is
-  a usage error. `--json` overrides `--format md` and emits one combined
+- **Format.** `--format` accepts `md` (default) or `html`; any other value is a
+  usage error. `--json` overrides either supported format and emits one combined
   canonical JSON document whose `compare` key is always present (`null` without
   a pair).
 - **Agents.** `--agent` may be passed zero times (no compare) or exactly twice.
@@ -476,6 +476,18 @@ given — a pairwise compare section.
   the nested `doctor` payload; the Markdown table does not add a suggestion
   column. All displayed paths are home-collapsed (`~`), and every interpolated
   value is escaped for Markdown.
+- **Standalone HTML (issue #21).** `--format html` builds one self-contained page
+  from the same frozen `ReportModel` and home display as Markdown, with the same
+  section order, values, empty cases and optional compare. It uses semantic
+  headings, captioned tables, wrapping path cells, native `<details>`/`<summary>`
+  sections (expanded by default), text severity labels alongside colour, and
+  inline CSS honouring light and dark `prefers-color-scheme`. Every dynamic value
+  (names, paths, evidence, descriptions, messages, Doctor advice and compare
+  data) is HTML-escaped; no script, external asset, automatic navigation or
+  user-provided active link is emitted. Doctor's table keeps Markdown's columns
+  while any non-null finding suggestions are listed in an expandable Suggestions
+  block. Output is identical UTF-8 bytes with one trailing newline on stdout and
+  in a new `--output` file; the TUI `R` export remains Markdown.
 - **Destination.** Without `--output` the document goes to stdout and the
   command exits `0` even when findings exist. `--output` writes exactly the same
   UTF-8 bytes, including one trailing newline, to one new file and refuses an

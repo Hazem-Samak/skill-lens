@@ -102,6 +102,7 @@ EXPECTED_INSTALLED_TEST_SUITES: tuple[str, ...] = (
     "tests/test_phase3_gate.py",
     "tests/test_phase4_gate.py",
     "tests/test_report.py",
+    "tests/test_report_html.py",
     "tests/test_registry_gemini_kiro.py",
     "tests/test_diff_side_by_side.py",
     "tests/test_tui_diff_side_by_side.py",
@@ -408,7 +409,7 @@ def test_manifest_covers_every_shipped_tui_source_module() -> None:
 
 def test_installed_tui_test_selection_matches_the_hand_maintained_list() -> None:
     """The installed lane keeps every selection, including the issue-#6 report suite
-    at index 4: 23 selections."""
+    at index 4: 24 selections."""
     assert smoke_wheel.INSTALLED_TUI_TEST_SUITES == EXPECTED_INSTALLED_TEST_SUITES, (
         "scripts/smoke_wheel.INSTALLED_TUI_TEST_SUITES drifted from the independent "
         f"U9 expectation: {smoke_wheel.INSTALLED_TUI_TEST_SUITES!r}"
@@ -416,7 +417,7 @@ def test_installed_tui_test_selection_matches_the_hand_maintained_list() -> None
 
 
 def test_every_installed_selection_resolves_to_a_real_test_node() -> None:
-    """All 23 selections must name an existing file and (where given) test function."""
+    """All 24 selections must name an existing file and (where given) test function."""
     assert _selected_node_missing(EXPECTED_INSTALLED_TEST_SUITES) == []
 
 

@@ -90,6 +90,18 @@ dated evidence below distinguishes those results from the historical records.
   unchanged. The full-screen Diff screen adds an `s` toggle listed in Help and
   the key bar, re-evaluated on resize using available content width without
   requesting or recomputing the report, and inert in raw JSON mode.
+- **Standalone HTML report (issue #21).** `skill-lens report --format html`
+  renders one self-contained, script-free HTML page from the same frozen
+  `ReportModel` and home-collapsed paths as Markdown, with matching section
+  order, values, empty cases and optional compare. It uses semantic headings,
+  captioned tables, wrapping paths, native expanded-by-default `<details>`
+  sections, text severity labels plus accessible colour, and inline CSS that
+  follows light/dark `prefers-color-scheme`. Every dynamic value including
+  names, paths, evidence, suggestions and compare data is HTML-escaped; no
+  external assets or active user links are emitted. stdout and a new `--output`
+  file contain identical UTF-8 bytes with one trailing newline, existing-file
+  rules and races are unchanged, `--json` still wins over both formats while
+  unknown formats remain usage errors, and the TUI `R` export remains Markdown.
 - **Evidence-backed registry additions: Gemini CLI and Kiro IDE (issue #20).**
   `skill-lens agents`, `scan`, `why`, `compare`, `search`, `matrix`, `doctor`
   and `report` now know `gemini` and `kiro`. Gemini CLI follows vendor-stated

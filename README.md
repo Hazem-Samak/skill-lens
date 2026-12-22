@@ -66,7 +66,7 @@ streams are interactive. Use `skill-lens --plain` for command help.
 | `skill-lens matrix [--agent <id>]... [--only-diverged]` | Every skill copy against every detected agent's state, with proof for each reachable cell. |
 | `skill-lens changes --against <report.json>` | What changed since a saved report: added, removed, changed, Doctor findings and agent coverage. |
 | `skill-lens doctor [--suggest]` | Broken links, metadata problems, budget warnings, and supported next steps. |
-| `skill-lens report` | A shareable inventory and diagnostics report, with an optional agent comparison. |
+| `skill-lens report [--format md\|html]` | A shareable inventory and diagnostics report in Markdown (default) or one standalone HTML file, with an optional agent comparison. |
 
 Every command supports `--json`. Doctor findings in JSON include a
 nullable `suggestion` field. Suggestions are advice you can act on yourself.
@@ -81,9 +81,13 @@ skill-lens report --agent claude --agent codex
 skill-lens report --json --output diagnostics.json
 ```
 
-Reports use Markdown by default. `--output` creates one new file at the path
-you choose and refuses an existing path. This is the only operation that
-writes a file. Inspect a report for local paths before sharing it.
+Reports use Markdown by default. `--format html` writes one self-contained page
+with the same sections, inline light/dark styles and expandable sections; it
+loads no scripts or outside assets. `--json` overrides either format.
+`--output` creates one new file at the path you choose and refuses an existing
+path; stdout and the file receive identical bytes. This is the only operation
+that writes a file. The full-screen `R` key still copies the Markdown report.
+Inspect a report for local paths before sharing it.
 
 The unreleased scan filters accept repeatable `--agent` and `--scope` values.
 Repeats within one flag form a union (duplicates are ignored), and both flags

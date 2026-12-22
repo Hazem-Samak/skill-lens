@@ -68,6 +68,7 @@ INSTALLED_TUI_TEST_SUITES: tuple[str, ...] = (
     "tests/test_phase3_gate.py",
     "tests/test_phase4_gate.py",
     "tests/test_report.py",
+    "tests/test_report_html.py",
     "tests/test_registry_gemini_kiro.py",
     "tests/test_diff_side_by_side.py",
     "tests/test_tui_diff_side_by_side.py",

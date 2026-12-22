@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from skill_lens.presentation.agents import AgentSummary, agents_payload
-from skill_lens.presentation.report import escape_markdown, markdown_text
+from skill_lens.presentation.report import escape_html, escape_markdown, html_text, markdown_text
 from skill_lens.presentation.side_by_side import (
     COLUMN_SEPARATOR,
     SIDE_BY_SIDE_FALLBACK_NOTICE,
@@ -73,8 +73,10 @@ __all__ = [
     "copy_heading",
     "copy_truncation_notice",
     "display_width",
+    "escape_html",
     "escape_markdown",
     "file_notice",
+    "html_text",
     "markdown_text",
     "needs_listing",
     "no_differences_message",

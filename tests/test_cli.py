@@ -633,10 +633,11 @@ def test_report_json_output_writes_canonical_bytes(
     assert text.endswith("\n") and not text.endswith("\n\n")
 
 
-def test_report_rejects_a_non_md_format(mock_home: Path) -> None:
-    result = runner.invoke(app, ["report", "--sandbox", str(mock_home), "--format", "html"])
+def test_report_rejects_an_unknown_format(mock_home: Path) -> None:
+    result = runner.invoke(app, ["report", "--sandbox", str(mock_home), "--format", "pdf"])
     assert result.exit_code == 2
-    assert "only 'md' is supported" in result.stderr
+    normalized = " ".join(re.sub(r"[│╭╮╰╯─]", " ", result.stderr).split())
+    assert "only 'md' and 'html' are supported" in normalized
 
 
 def test_report_agent_cardinality_sentence_is_exact(mock_home: Path) -> None:
@@ -797,7 +798,7 @@ def test_report_refusals_happen_before_discovery(
     directory = tmp_path / "folder"
     directory.mkdir()
     invocations = [
-        ["--format", "html"],
+        ["--format", "pdf"],
         ["--agent", "claude"],
         ["--agent", "nope", "--agent", "claude"],
         ["--agent", "claude", "--agent", "claude"],
