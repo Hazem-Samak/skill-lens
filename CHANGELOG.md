@@ -100,8 +100,11 @@ dated evidence below distinguishes those results from the historical records.
   token pool and Qoder's unspecified prompt budget are explicitly excluded from
   numeric checks, as are DSH, Grok, Oh My Pi, OpenCode, Pi and Windsurf where
   no actionable character threshold was found. Snapshot capture preserves the
-  captured setting and contributors without rereading files; report JSON keys
-  and existing Codex output stay unchanged.
+  captured setting and contributors without rereading files; Claude and
+  OpenCode settings JSONC nested more than 64 containers deep (root counted)
+  are rejected as malformed before decoding on every Python version, while
+  brackets in comments and strings do not count. Report JSON keys and existing
+  Codex output stay unchanged.
 - **Agent matrix (issue #14).** `skill-lens matrix [--agent <id>]...
   [--only-diverged] [--json]` shows every scan copy in scan order against
   detected agents in registry order, or unique explicit columns. Each cell

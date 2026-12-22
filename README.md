@@ -133,6 +133,11 @@ documented character threshold, get no numeric budget warning. Budget suggestion
 counted descriptions to shorten first; the findings themselves always state
 what was counted without claiming which skills an agent removed.
 
+Claude Code `settings.json` and OpenCode `opencode.json` are parsed as
+JSON/JSONC only when nested at most 64 containers deep (the root counts as one);
+deeper settings are treated as malformed on every Python version, and brackets
+inside comments or strings do not count.
+
 ## Exit codes and CI use
 
 `scan` and `doctor` can fail a pipeline when findings reach your chosen threshold.

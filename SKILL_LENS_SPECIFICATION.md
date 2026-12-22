@@ -328,7 +328,11 @@ Unified syntax diff between the differing variants that share one name.
 > **not** added to `pyproject.toml`.
 
 ### 6. `skill-lens doctor [--json] [--suggest]`
-Performs hygiene and ecosystem health diagnostics:
+Performs hygiene and ecosystem health diagnostics. Claude Code settings and
+OpenCode config are decoded as JSONC after stripping comments and trailing
+commas; documents nested more than 64 containers deep (the root counts as one,
+checked iteratively before decoding) are treated as malformed on every Python
+version, while brackets inside comments and strings do not count.
 - ❌ Dangling symlinks and symlink cycles.
 - ❌ Malformed frontmatter (invalid YAML or missing required `description`).
 - ⚠️ Codex Context Budget (`codex_context_budget`, rule `doctor_codex_context_budget`,
