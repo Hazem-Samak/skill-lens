@@ -227,6 +227,14 @@ def test_layout_wraps_long_path_and_asymmetric_content() -> None:
     assert right.count("y") == 60 and "+y" in right
 
 
+def test_layout_keeps_windows_separators_and_unicode_paths_literal() -> None:
+    file = _file("-old", "+new", path="skills\\windows\\SKILL.md")
+    lines = _text_lines(file)
+    assert lines[0].startswith("--- skills\\windows\\SKILL.md")
+    assert "│ +++ skills\\windows\\SKILL.md" in lines[0]
+    assert all(display_width(line) <= 100 for line in lines)
+
+
 def test_layout_rejects_width_below_threshold() -> None:
     with pytest.raises(ValueError, match="at least 100"):
         side_by_side_file_lines(_file(" same"), 99)
