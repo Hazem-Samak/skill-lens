@@ -536,6 +536,18 @@ def test_cli_html_output_refuses_existing_file_race_and_bad_parent(
     assert race.read_text(encoding="utf-8") == "appeared during discovery"
 
 
+def test_html_keeps_windows_and_unicode_paths_literal_and_escaped() -> None:
+    model = _malicious_model()
+    document = html_text(model, lambda raw: raw)
+    # Backslashes and Unicode are not rewritten; angle brackets stay escaped.
+    visible = html_module.unescape(re.sub(r"<[^>]+>", " ", document))
+    assert "/home/<user>" in visible
+    assert "日本語" in visible
+    windows = html_text(model, lambda raw: r"C:\Users\me\<skill>&")
+    assert r"C:\Users\me\&lt;skill&gt;&amp;" in windows
+    assert "<skill>" not in windows
+
+
 def test_html_escape_helper_escapes_quotes_ampersands_and_unicode() -> None:
     assert escape_html("<&>\"'日本語") == "&lt;&amp;&gt;&quot;&#x27;日本語"
     model = _malicious_model()
