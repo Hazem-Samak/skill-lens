@@ -47,6 +47,102 @@ if TYPE_CHECKING:
     from skill_lens.core.snapshot_models import CapturedInput
 
 
+#: Claude Code's documented fixed character-budget override (environment/settings env).
+CLAUDE_LISTING_BUDGET_ENV = "SLASH_COMMAND_TOOL_CHAR_BUDGET"
+#: Claude Code's documented per-entry description cap setting (default 1,536).
+CLAUDE_LISTING_MAX_DESC_SETTING = "skillListingMaxDescChars"
+CLAUDE_LISTING_DESC_CAP_DEFAULT = 1_536
+_MAX_BUDGET_DIGITS = 18
+
+
+def _parse_positive_char_count(value: object) -> int | None:
+    """Conservatively parse one positive character-count override."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text or len(text) > _MAX_BUDGET_DIGITS:
+            return None
+        if not (text.isascii() and text.isdigit()):
+            return None
+        try:
+            parsed = int(text)
+        except ValueError:
+            return None
+        return parsed if parsed > 0 else None
+    return None
+
+
+def _decode_claude_settings_document(
+    data: bytes | None,
+) -> tuple[dict[str, object] | None, str | None]:
+    """Parse one Claude settings document with existing malformed semantics."""
+    if data is None:
+        return None, None
+    if len(data) == 0:
+        return None, "malformed"
+    try:
+        text = data.decode("utf-8")
+        clean_text = strip_jsonc_comments_and_trailing_commas(text)
+        parsed = json.loads(clean_text)
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None, "malformed"
+    if not isinstance(parsed, dict):
+        return None, "malformed"
+    return parsed, None
+
+
+@dataclass(frozen=True, slots=True)
+class ClaudeListingPolicy:
+    """Listing budget inputs decoded from one Claude settings document."""
+
+    char_budget: int | None = None
+    char_budget_seen: bool = False
+    char_budget_invalid: bool = False
+    max_desc_chars: int | None = None
+    max_desc_chars_seen: bool = False
+    max_desc_chars_invalid: bool = False
+    error: str | None = None
+
+
+def decode_claude_listing_policy(data: bytes | None) -> ClaudeListingPolicy:
+    """Decode listing-budget values without leaking unrelated settings."""
+    if data is None:
+        return ClaudeListingPolicy()
+    document, error = _decode_claude_settings_document(data)
+    if error is not None or document is None:
+        return ClaudeListingPolicy(error=error or "malformed")
+    env = document.get("env")
+    budget = None
+    budget_seen = False
+    budget_invalid = False
+    if env is not None:
+        if isinstance(env, dict):
+            if CLAUDE_LISTING_BUDGET_ENV in env:
+                budget_seen = True
+                budget = _parse_positive_char_count(env[CLAUDE_LISTING_BUDGET_ENV])
+                budget_invalid = budget is None
+        else:
+            budget_invalid = True
+    max_desc_seen = False
+    max_desc_invalid = False
+    max_desc = None
+    if CLAUDE_LISTING_MAX_DESC_SETTING in document:
+        max_desc_seen = True
+        max_desc = _parse_positive_char_count(document[CLAUDE_LISTING_MAX_DESC_SETTING])
+        max_desc_invalid = max_desc is None
+    return ClaudeListingPolicy(
+        char_budget=budget,
+        char_budget_seen=budget_seen,
+        char_budget_invalid=budget_invalid,
+        max_desc_chars=max_desc,
+        max_desc_chars_seen=max_desc_seen,
+        max_desc_chars_invalid=max_desc_invalid,
+    )
+
+
 def strip_jsonc_comments_and_trailing_commas(text: str) -> str:
     """Pure, string-aware preprocessor for JSONC text.
 
@@ -139,18 +235,9 @@ def decode_claude_settings_with_status(
     data: bytes | None,
 ) -> tuple[dict[str, str | bool], str | None]:
     """Pure decoder for Claude settings JSON bytes, preserving error status."""
-    if data is None:
-        return {}, None
-    if len(data) == 0:
-        return {}, "malformed"
-    try:
-        text = data.decode("utf-8")
-        clean_text = strip_jsonc_comments_and_trailing_commas(text)
-        parsed = json.loads(clean_text)
-    except (UnicodeDecodeError, ValueError):
-        return {}, "malformed"
-    if not isinstance(parsed, dict):
-        return {}, "malformed"
+    parsed, error = _decode_claude_settings_document(data)
+    if error is not None or parsed is None:
+        return {}, error
     overrides = parsed.get("skillOverrides")
     if overrides is None:
         return {}, None
@@ -493,6 +580,9 @@ class ResolvedAgentControls:
     unsupported_controls: tuple[str, ...] = ()
     errors: tuple[str, ...] = ()
     notes: tuple[str, ...] = ()
+    claude_listing_char_budget: int | None = None
+    claude_listing_max_desc_chars: int | None = None
+    claude_listing_uncertain: bool = False
     _codex_disabled_keys: frozenset[str] = field(
         default=frozenset(), init=False, repr=False, compare=False
     )
@@ -816,6 +906,9 @@ def resolve_agent_controls(
     notes: list[str] = []
     unsupported: list[str] = []
     claude_settings_map: dict[str, str | bool] | None = None
+    claude_listing_budget: int | None = None
+    claude_listing_max_desc: int | None = None
+    claude_listing_uncertain = False
     codex_paths_map: dict[str, bool] | None = None
     opencode_rules_list: list[OpenCodePermissionRule] = []
 
@@ -838,6 +931,13 @@ def resolve_agent_controls(
     # 1. Claude
     if agent.id == "claude":
         claude_settings_map = {}
+        raw_env_budget = os.environ.get(CLAUDE_LISTING_BUDGET_ENV)
+        if raw_env_budget is not None and raw_env_budget.strip() != "":
+            parsed_budget = _parse_positive_char_count(raw_env_budget)
+            if parsed_budget is None:
+                claude_listing_uncertain = True
+            else:
+                claude_listing_budget = parsed_budget
         for source in plan:
             config_path = source.path
             label = {
@@ -849,6 +949,7 @@ def resolve_agent_controls(
             if read_err == "unreadable":
                 errors.append(f"Unreadable {label} settings: {config_path}")
                 notes.append(f"Settings file '{config_path}' could not be read.")
+                claude_listing_uncertain = True
             elif raw_bytes is not None:
                 parsed_map, dec_err = decode_claude_settings_with_status(raw_bytes)
                 if dec_err:
@@ -857,7 +958,17 @@ def resolve_agent_controls(
                         f"Settings file '{config_path}' is malformed; "
                         f"configuration confidence is unknown."
                     )
+                    claude_listing_uncertain = True
                 claude_settings_map.update(parsed_map)
+                policy = decode_claude_listing_policy(raw_bytes)
+                if policy.error is not None or policy.char_budget_invalid:
+                    claude_listing_uncertain = True
+                elif policy.char_budget_seen and policy.char_budget is not None:
+                    claude_listing_budget = policy.char_budget
+                if policy.max_desc_chars_invalid:
+                    claude_listing_uncertain = True
+                elif policy.max_desc_chars_seen and policy.max_desc_chars is not None:
+                    claude_listing_max_desc = policy.max_desc_chars
 
         for name, val in claude_settings_map.items():
             if val is False or val == "off":
@@ -981,6 +1092,9 @@ def resolve_agent_controls(
         unsupported_controls=tuple(unsupported),
         errors=tuple(errors),
         notes=tuple(notes),
+        claude_listing_char_budget=claude_listing_budget,
+        claude_listing_max_desc_chars=claude_listing_max_desc,
+        claude_listing_uncertain=claude_listing_uncertain,
     )
 
 
