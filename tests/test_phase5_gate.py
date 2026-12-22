@@ -38,7 +38,7 @@ CHANGELOG = REPO_ROOT / "CHANGELOG.md"
 # Kept in step with the ``packaging`` job in .github/workflows/ci.yml, which
 # asserts the built wheel carries exactly this many registry files. If an agent
 # is added or removed, both places must change together and this fails first.
-EXPECTED_AGENT_COUNT = 10
+EXPECTED_AGENT_COUNT = 12
 
 
 def _pyproject() -> dict:
