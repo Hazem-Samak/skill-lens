@@ -24,6 +24,7 @@ from skill_lens.models.report import ReportMeta, ReportModel
 from skill_lens.presentation.html import escape_html, html_text
 from skill_lens.presentation.report import markdown_text
 from tests.fixtures.farm import build_acceptance_farm
+from tests.fixtures.plain_runner import PlainRunner
 
 runner = CliRunner()
 FIXED_NOW = datetime(2026, 11, 19, 14, 20, tzinfo=UTC)
@@ -481,10 +482,13 @@ def test_cli_json_wins_over_both_formats_and_unknown_format_is_usage_error(
     assert plain.stdout == with_md.stdout == with_html.stdout
     assert json.loads(plain.stdout)["compare"] is None
 
-    bad = runner.invoke(app, ["report", "--sandbox", str(mock_home), "--format", "pdf", "--json"])
+    bad = PlainRunner().invoke(
+        app, ["report", "--sandbox", str(mock_home), "--format", "pdf", "--json"]
+    )
     assert bad.exit_code == 2
+    assert "\x1b" not in bad.stderr
     normalized = " ".join(re.sub(r"[│╭╮╰╯─]", " ", bad.stderr).split())
-    assert "only 'md' and 'html' are supported" in normalized
+    assert "only 'md' and 'html' are supported (use --json for JSON)." in normalized
 
 
 def test_cli_html_output_refuses_existing_file_race_and_bad_parent(

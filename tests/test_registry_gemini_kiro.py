@@ -420,11 +420,9 @@ def test_kiro_workspace_override_no_upward_walk_and_unrelated_workspace(
 
     # The workspace is the effective cwd, not an invented upward git-root walk.
     from_nested = resolve_skill("deploy", "kiro", nested, home)
-    assert all(
-        ".kiro/skills/deploy" in c.installation.entrypoint_path
-        and "project" not in c.installation.entrypoint_path
-        for c in from_nested.candidates
-    )
+    assert [c.installation.entrypoint_path for c in from_nested.candidates] == [
+        str(home / ".kiro" / "skills" / "deploy")
+    ]
     # An unrelated workspace sees only the global copy.
     unrelated = resolve_skill("deploy", "kiro", other, home)
     assert [c.installation.entrypoint_path for c in unrelated.candidates] == [
