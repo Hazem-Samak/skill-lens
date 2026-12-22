@@ -40,6 +40,8 @@ def _normalize(value: object, home: Path) -> object:
 def _write_codex_config(home: Path, config_kind: str) -> None:
     if config_kind == "deep":
         text = "unrelated = " + "[" * 600 + "1" + "]" * 600 + "\n"
+    elif config_kind == "bigint":
+        text = "n = " + "9" * 5000 + "\n"
     else:
         path_value = toml_text(home / ".codex" / "skills" / "ship") + "\\u0000bad"
         text = f'[[skills.config]]\npath = "{path_value}"\nenabled = false\n'
@@ -203,7 +205,7 @@ def test_envelope_round_trip_and_registry_order() -> None:
     assert WhyEnvelope.from_dict(envelope.to_dict()) == envelope
 
 
-@pytest.mark.parametrize("config_kind", ["deep", "nul"])
+@pytest.mark.parametrize("config_kind", ["deep", "bigint", "nul"])
 def test_multi_agent_skips_unrelated_codex_config_errors(
     mock_home: Path, monkeypatch: pytest.MonkeyPatch, config_kind: str
 ) -> None:
@@ -233,6 +235,7 @@ def test_multi_agent_skips_unrelated_codex_config_errors(
         assert json.loads(explicit.stdout) == report
     assert "unrelated =" not in result.stdout
     assert "\\u0000" not in result.stdout
+    assert "9" * 100 not in result.stdout
 
     resolved_agents.clear()
     missing = _invoke(home, "missing", "--json")
@@ -241,7 +244,7 @@ def test_multi_agent_skips_unrelated_codex_config_errors(
     assert resolved_agents == []
 
 
-@pytest.mark.parametrize("config_kind", ["deep", "nul"])
+@pytest.mark.parametrize("config_kind", ["deep", "bigint", "nul"])
 def test_multi_agent_reached_codex_config_errors_match_explicit(
     mock_home: Path, config_kind: str
 ) -> None:
@@ -249,7 +252,7 @@ def test_multi_agent_reached_codex_config_errors_match_explicit(
     make_skill(home / ".codex" / "skills" / "ship", "ship", "Codex ship.")
     _write_codex_config(home, config_kind)
     controls = resolve_agent_controls(load_registry()["codex"], home, home)
-    if config_kind == "deep":
+    if config_kind in ("deep", "bigint"):
         assert controls.errors
         assert any("malformed" in note for note in controls.notes)
     else:
@@ -268,16 +271,22 @@ def test_multi_agent_reached_codex_config_errors_match_explicit(
     assert [candidate["permission"] for candidate in codex_report["candidates"]] == ["unknown"]
     expected_note = (
         "is malformed; configuration confidence is unknown."
-        if config_kind == "deep"
+        if config_kind in ("deep", "bigint")
         else "Path in Codex config could not be resolved"
     )
     assert any(expected_note in note for note in codex_report["notes"])
     assert "unrelated =" not in result.stdout
     assert "\\u0000" not in result.stdout
+    assert "9" * 100 not in result.stdout
 
 
 def test_codex_config_decoder_treats_excessive_nesting_as_malformed() -> None:
     data = b"unrelated = " + b"[" * 600 + b"1" + b"]" * 600 + b"\n"
+    assert decode_codex_config_with_status(data) == ({}, [], "malformed")
+
+
+def test_codex_config_decoder_treats_integer_limit_as_malformed() -> None:
+    data = b"n = " + b"9" * 5000 + b"\n"
     assert decode_codex_config_with_status(data) == ({}, [], "malformed")
 
 

@@ -217,7 +217,7 @@ def decode_codex_config_with_status(
         # is the same TOML, not a malformed one.
         text = data.decode("utf-8-sig")
         parsed = tomllib.loads(text)
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError, RecursionError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return {}, [], "malformed"
     if not isinstance(parsed, dict):
         return {}, [], "malformed"
