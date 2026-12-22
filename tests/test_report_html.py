@@ -548,6 +548,37 @@ def test_html_keeps_windows_and_unicode_paths_literal_and_escaped() -> None:
     assert "<skill>" not in windows
 
 
+def _relative_luminance(hex_colour: str) -> float:
+    value = hex_colour.lstrip("#")
+    channels = [int(value[index : index + 2], 16) / 255 for index in (0, 2, 4)]
+    linear = [
+        channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4
+        for channel in channels
+    ]
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+
+def _contrast(first: str, second: str) -> float:
+    a, b = sorted(
+        (_relative_luminance(first), _relative_luminance(second)),
+        reverse=True,
+    )
+    return (a + 0.05) / (b + 0.05)
+
+
+def test_html_palette_has_accessible_contrast_in_light_and_dark_modes() -> None:
+    document = html_text(_malicious_model(), lambda raw: raw)
+    blocks = re.findall(r":root\s*\{(.*?)\}", document, flags=re.S)
+    assert len(blocks) >= 2  # light root and dark media root
+    for block in blocks[:2]:
+        variables = dict(re.findall(r"--([a-z]+):\s*(#[0-9a-fA-F]{6})", block))
+        assert {"bg", "fg", "surface", "accent", "error", "warning", "info"} <= set(variables)
+        for foreground in ("fg", "accent", "error", "warning", "info"):
+            for background in ("bg", "surface"):
+                ratio = _contrast(variables[foreground], variables[background])
+                assert ratio >= 4.5, (foreground, background, ratio)
+
+
 def test_html_escape_helper_escapes_quotes_ampersands_and_unicode() -> None:
     assert escape_html("<&>\"'日本語") == "&lt;&amp;&gt;&quot;&#x27;日本語"
     model = _malicious_model()
