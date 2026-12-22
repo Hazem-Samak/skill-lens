@@ -118,26 +118,6 @@ hash mismatches and missing recorded skills are warnings, unrecorded shared
 copies are informational, and unsupported or inconclusive cases are explicitly
 unverified.
 
-
-Doctor also checks the Agent Skills standard (`name` format and folder match
-are informational; descriptions over 1,024 characters are warnings), reports
-clear local file references that point to missing skill files, and adds
-observational notes for always-shadowed copies, uneven symlink farms and
-identical copies with different names. Codex keeps its existing approximate
-8,000-character context-budget warning. Claude Code is checked for a fixed
-listing budget only when `SLASH_COMMAND_TOOL_CHAR_BUDGET` is set to a positive
-character count (in the environment or `settings.json` `env`); its default
-budget scales with context and is not guessed. Antigravity and Qoder, the
-planned Gemini CLI and Kiro IDE entries, and agents with no actionable
-documented character threshold, get no numeric budget warning. Budget suggestions and `doctor --suggest` can name the longest
-counted descriptions to shorten first; the findings themselves always state
-what was counted without claiming which skills an agent removed.
-
-Claude Code `settings.json` and OpenCode `opencode.json` are parsed as
-JSON/JSONC only when nested at most 64 containers deep (the root counts as one);
-deeper settings are treated as malformed on every Python version, and brackets
-inside comments or strings do not count.
-
 ## Exit codes and CI use
 
 `scan` and `doctor` can fail a pipeline when findings reach your chosen threshold.
@@ -152,6 +132,26 @@ skill-lens doctor --fail-on error
 | `0` | The command completed and no configured threshold was reached. |
 | `1` | Findings reached the configured threshold. |
 | `2` | Bad usage or a user-actionable input or output error. |
+
+Doctor also checks the Agent Skills standard (`name` format and folder match
+are informational; descriptions over 1,024 characters are warnings), reports
+clear local file references that point to missing skill files, and adds
+observational notes for always-shadowed copies, uneven symlink farms and
+identical copies with different names. Codex keeps its existing approximate
+8,000-character context-budget warning. Claude Code is checked for a fixed
+listing budget only when `SLASH_COMMAND_TOOL_CHAR_BUDGET` is set to a positive
+character count (in the environment or `settings.json` `env`); its default
+budget scales with context and is not guessed. Antigravity and Qoder, the
+planned Gemini CLI and Kiro IDE entries, and agents with no actionable
+documented character threshold, get no numeric budget warning. Budget
+suggestions and `doctor --suggest` can name the longest counted descriptions to
+shorten first; the findings themselves always state what was counted without
+claiming which skills an agent removed.
+
+Claude Code `settings.json` and OpenCode `opencode.json` are parsed as
+JSON/JSONC only when nested at most 64 containers deep (the root counts as one);
+deeper settings are treated as malformed on every Python version, and brackets
+inside comments or strings do not count.
 
 ## Windows notes
 

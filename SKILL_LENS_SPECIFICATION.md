@@ -328,11 +328,7 @@ Unified syntax diff between the differing variants that share one name.
 > **not** added to `pyproject.toml`.
 
 ### 6. `skill-lens doctor [--json] [--suggest]`
-Performs hygiene and ecosystem health diagnostics. Claude Code settings and
-OpenCode config are decoded as JSONC after stripping comments and trailing
-commas; documents nested more than 64 containers deep (the root counts as one,
-checked iteratively before decoding) are treated as malformed on every Python
-version, while brackets inside comments and strings do not count.
+Performs hygiene and ecosystem health diagnostics:
 - ❌ Dangling symlinks and symlink cycles.
 - ❌ Malformed frontmatter (invalid YAML or missing required `description`).
 - ⚠️ Codex Context Budget (`codex_context_budget`, rule `doctor_codex_context_budget`,
@@ -406,6 +402,11 @@ version, while brackets inside comments and strings do not count.
   Unsupported agents, including future registry additions, emit no budget warning;
   no guessed token conversion is performed. Findings, JSON, snapshots and the TUI
   Doctor view remain stable and read only captured data.
+- **Settings JSON bound.** Claude Code settings and OpenCode config are decoded
+  as JSONC after stripping comments and trailing commas; documents nested more
+  than 64 containers deep (the root counts as one, checked iteratively before
+  decoding) are treated as malformed on every Python version, while brackets
+  inside comments and strings do not count.
 - ⚠️ Advisory installer record checks for version 3 global records
   (`~/.agents/.skill-lock.json`, shared library `~/.agents/skills`), using the
   pinned writer/hash sources from `vercel-labs/skills` commit
