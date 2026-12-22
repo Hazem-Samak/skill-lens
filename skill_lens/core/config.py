@@ -33,7 +33,7 @@ from skill_lens.core.discovery import (
     RootHit,
     find_walk_boundary,
 )
-from skill_lens.core.system import installer_lockfile
+from skill_lens.core.system import _json_nesting_within_limit, installer_lockfile
 from skill_lens.models.enums import (
     InvocationPolicy,
     LoadabilityStatus,
@@ -146,6 +146,8 @@ def decode_claude_settings_with_status(
     try:
         text = data.decode("utf-8")
         clean_text = strip_jsonc_comments_and_trailing_commas(text)
+        if not _json_nesting_within_limit(clean_text):
+            return {}, "malformed"
         parsed = json.loads(clean_text)
     except (UnicodeDecodeError, ValueError, RecursionError):
         return {}, "malformed"
@@ -285,6 +287,8 @@ def decode_opencode_permissions_with_status(
     try:
         text = data.decode("utf-8")
         clean_text = strip_jsonc_comments_and_trailing_commas(text)
+        if not _json_nesting_within_limit(clean_text):
+            return [], [], "malformed"
         parsed = json.loads(clean_text)
     except (UnicodeDecodeError, ValueError, RecursionError):
         return [], [], "malformed"

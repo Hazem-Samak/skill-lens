@@ -55,8 +55,11 @@ dated evidence below distinguishes those results from the historical records.
   `reports` array. Configuration controls are read only for agents that reach
   the skill, so malformed or unresolvable Codex config for an unrelated agent
   cannot break the command; a reached Codex agent keeps the existing
-  malformed-config and unresolvable-path diagnostics. Explicit `--agent` output,
-  errors and sandbox behavior are unchanged.
+  malformed-config and unresolvable-path diagnostics. Claude and OpenCode
+  settings JSON/JSONC nested more than 64 containers deep (root counted) are
+  rejected as malformed before decoding on every Python version, while brackets
+  in comments and strings do not count. Explicit `--agent` output, errors and
+  sandbox behavior are unchanged.
 - **All-word and fuzzy search (issue #17).** `skill-lens search` now requires
   every whitespace-separated query word within one field (name alias,
   description or body) in any order, keeping case-folded substring matching and

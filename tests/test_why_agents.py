@@ -332,6 +332,87 @@ def test_claude_and_opencode_decoders_treat_deep_json_as_malformed() -> None:
     assert decode_opencode_permissions_with_status(deep) == ([], [], "malformed")
 
 
+def test_claude_and_opencode_decoders_treat_decoder_recursion_as_malformed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import skill_lens.core.config as config_module
+
+    def raise_recursion(*args: object, **kwargs: object) -> object:
+        raise RecursionError
+
+    monkeypatch.setattr(config_module.json, "loads", raise_recursion)
+    assert decode_claude_settings_with_status(b'{"ok":true}') == ({}, "malformed")
+    assert decode_opencode_permissions_with_status(b'{"ok":true}') == ([], [], "malformed")
+
+
+def test_claude_and_opencode_decoders_check_nesting_before_json_loads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import skill_lens.core.config as config_module
+
+    calls = 0
+    original_loads = config_module.json.loads
+
+    def counting_loads(*args: object, **kwargs: object) -> object:
+        nonlocal calls
+        calls += 1
+        return original_loads(*args, **kwargs)
+
+    monkeypatch.setattr(config_module.json, "loads", counting_loads)
+    over_limit = b'{"extra":' + b"[" * 64 + b"0" + b"]" * 64 + b"}"
+    assert decode_claude_settings_with_status(over_limit) == ({}, "malformed")
+    assert decode_opencode_permissions_with_status(over_limit) == ([], [], "malformed")
+    assert calls == 0
+    assert decode_claude_settings_with_status(b'{"ok":true}') == ({}, None)
+    assert calls == 1
+
+
+def test_claude_and_opencode_decoders_enforce_64_container_nesting_bound() -> None:
+    # The root object counts as the first container.
+    arrays_at_limit = "[" * 63 + "0" + "]" * 63
+    arrays_over_limit = "[" * 64 + "0" + "]" * 64
+    claude_allowed = ('{"skillOverrides":{"dup":"off"},"extra":' + arrays_at_limit + "}").encode()
+    claude_rejected = (
+        '{"skillOverrides":{"dup":"off"},"extra":' + arrays_over_limit + "}"
+    ).encode()
+    assert decode_claude_settings_with_status(claude_allowed) == ({"dup": "off"}, None)
+    assert decode_claude_settings_with_status(claude_rejected) == ({}, "malformed")
+
+    opencode_prefix = (
+        '{"permissions":[{"action":"skill","resource":"dup","effect":"deny"}],"extra":'
+    )
+    opencode_allowed = (opencode_prefix + arrays_at_limit + "}").encode()
+    opencode_rejected = (opencode_prefix + arrays_over_limit + "}").encode()
+    rules, unsupported, status = decode_opencode_permissions_with_status(opencode_allowed)
+    assert [(rule.resource, rule.effect) for rule in rules] == [("dup", "deny")]
+    assert unsupported == []
+    assert status is None
+    assert decode_opencode_permissions_with_status(opencode_rejected) == ([], [], "malformed")
+
+
+def test_claude_and_opencode_decoders_ignore_brackets_in_jsonc_comments_and_strings() -> None:
+    brackets = "[" * 2_000 + "]" * 2_000
+    note = 'escaped "quotes" and \\ slash ' + brackets
+    valid = (
+        '// line comment with a quote " and ' + brackets + "\n"
+        '/* block comment with a quote " and ' + brackets + " */\n"
+        "{\n"
+        '  "skillOverrides": {"dup": "off"},\n'
+        '  "note": ' + json.dumps(note) + ",\n"
+        '  "extra": ' + "[" * 63 + "0" + "]" * 63 + ",\n"
+        "}\n"
+    ).encode()
+    assert decode_claude_settings_with_status(valid) == ({"dup": "off"}, None)
+    assert decode_opencode_permissions_with_status(valid) == ([], [], None)
+
+    over_limit = (
+        '// comment with a quote " and brackets ' + brackets + "\n"
+        '{"extra":' + "[" * 64 + "0" + "]" * 64 + "}"
+    ).encode()
+    assert decode_claude_settings_with_status(over_limit) == ({}, "malformed")
+    assert decode_opencode_permissions_with_status(over_limit) == ([], [], "malformed")
+
+
 def test_codex_config_decoder_treats_integer_limit_as_malformed() -> None:
     data = b"n = " + b"9" * 5000 + b"\n"
     assert decode_codex_config_with_status(data) == ({}, [], "malformed")
