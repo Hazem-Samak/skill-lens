@@ -291,6 +291,37 @@ def test_side_by_side_json_mode_is_inert_and_toggle_read_only(
     asyncio.run(_run())
 
 
+def test_side_by_side_preference_survives_resize_while_json_is_open(
+    mock_home: Path,
+) -> None:
+    project = _diff_fixture(mock_home.resolve())
+
+    async def _run() -> None:
+        app = SkillLensApp(home=mock_home, cwd=project)
+        async with app.run_test(size=(120, 30)) as pilot:
+            await _wait_ready(pilot, app)
+            screen = await _open_diff(pilot, app)
+            await pilot.press("s")
+            await pilot.pause()
+            assert screen.side_by_side_active is True
+            await pilot.press("J")
+            await pilot.pause()
+            assert screen.json_mode is True
+            await pilot.resize_terminal(60, 24)
+            await pilot.pause(0.15)
+            await pilot.resize_terminal(120, 30)
+            await pilot.pause(0.15)
+            await pilot.press("J")
+            await pilot.pause()
+            assert screen.json_mode is False
+            assert screen.side_by_side is True
+            assert screen.side_by_side_active is True
+            assert "│ +++ SKILL.md" in _body_text(app)
+            await pilot.press("q")
+
+    asyncio.run(_run())
+
+
 def test_side_by_side_identical_copies_unchanged_no_notice(mock_home: Path) -> None:
     project = mock_home / "project"
     (project / ".git").mkdir(parents=True, exist_ok=True)

@@ -58,6 +58,7 @@ from skill_lens.presentation import (
     no_differences_message,
     not_found_message,
     report_truncation_notice,
+    safe_display_text,
     side_by_side_file_lines,
     unified_text,
 )
@@ -110,11 +111,11 @@ def _heading_content(parts: HeadingParts) -> Content:
     return Content.assemble(
         _span(parts.mark, parts.style),
         " ",
-        parts.path,
-        parts.variant,
-        f" ({parts.scope}, {parts.parse_status})",
+        safe_display_text(parts.path),
+        safe_display_text(parts.variant),
+        f" ({safe_display_text(parts.scope)}, {safe_display_text(parts.parse_status)})",
         "  ",
-        _span(parts.status, parts.style),
+        _span(safe_display_text(parts.status), parts.style),
     )
 
 
@@ -979,7 +980,7 @@ class DiffScreen(Screen[None]):
         lines = [
             Content.assemble(
                 "  ",
-                Content.styled(file.path, "bold"),
+                Content.styled(safe_display_text(file.path), "bold"),
                 " ",
                 Content.styled(file.change.value, "yellow"),
                 marker,
@@ -1062,6 +1063,9 @@ class DiffScreen(Screen[None]):
             return
         self._json_mode = False
         self.remove_class("json-mode")
+        # A resize while JSON was open rendered the hidden ordinary body using
+        # JSON-suppressed side-by-side state; reconcile it now that JSON closed.
+        self._render_body()
         body = self._body_or_none()
         if body is not None:
             body.can_focus = True
