@@ -726,6 +726,113 @@ def test_broken_reference_inline_code_spans_require_exact_closing_run() -> None:
     assert list(_iter_reference_targets(line)) == ["demo.md"]
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        '[ref]: https://example.com\n  "docs/v2.md"\n\nHere is [ref].\n',
+        "> ~~~markdown\n> [example](demo.md)\n> ~~~\n",
+        "<!-- [example](demo.md) -->\n",
+        "<!--\n[example](demo.md)\n-->\n",
+    ],
+    ids=["continuation-title", "quoted-fence", "html-comment", "multiline-html-comment"],
+)
+def test_broken_reference_excludes_comment_quote_and_title_contexts(
+    mock_home: Path, body: str
+) -> None:
+    from skill_lens.cli import app
+    from tests.fixtures.plain_runner import PlainRunner
+
+    home = mock_home.resolve()
+    make_skill(home / ".claude" / "skills" / "sample", "sample", "Sample.", body=body)
+    assert _by_code(build_doctor_report(home, home), "broken_reference") == []
+    result = PlainRunner().invoke(
+        app,
+        [
+            "doctor",
+            "--sandbox",
+            str(home),
+            "--cwd",
+            str(home),
+            "--fail-on",
+            "warning",
+            "--json",
+        ],
+    )
+    assert result.exit_code == 0, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    assert all(finding["code"] != "broken_reference" for finding in payload["findings"])
+
+
+def test_broken_reference_preserves_prose_quotes_and_local_definition_targets(
+    mock_home: Path,
+) -> None:
+    from skill_lens.cli import app
+    from tests.fixtures.plain_runner import PlainRunner
+
+    home = mock_home.resolve()
+    body = (
+        '[ref]: scripts/missing.md\n  "docs/v2.md"\n'
+        "> See [quote-real](quote.md).\n"
+        "> ~~~\n> [ignored](ignored.md)\n> ~~~\n"
+        "<!-- [ignored](ignored.md) -->\n"
+        "Before [before](before.md) <!-- [ignored](ignored.md) -->\n"
+        "After [after](after.md).\n"
+    )
+    make_skill(home / ".claude" / "skills" / "sample", "sample", "Sample.", body=body)
+    report = build_doctor_report(home, home)
+    assert sorted(finding.detail or "" for finding in _by_code(report, "broken_reference")) == [
+        "missing=after.md",
+        "missing=before.md",
+        "missing=quote.md",
+        "missing=scripts/missing.md",
+    ]
+    result = PlainRunner().invoke(
+        app,
+        [
+            "doctor",
+            "--sandbox",
+            str(home),
+            "--cwd",
+            str(home),
+            "--fail-on",
+            "warning",
+            "--json",
+        ],
+    )
+    assert result.exit_code == 1, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    assert {
+        finding["detail"]
+        for finding in payload["findings"]
+        if finding["code"] == "broken_reference"
+    } == {
+        "missing=after.md",
+        "missing=before.md",
+        "missing=quote.md",
+        "missing=scripts/missing.md",
+    }
+
+
+def test_broken_reference_comment_and_quote_contexts_stay_bounded(
+    mock_home: Path,
+) -> None:
+    import tracemalloc
+
+    from skill_lens.core.cancellation import CaptureCancelled
+    from skill_lens.core.doctor import _iter_reference_targets
+
+    body = "<!-- [example](demo.md) -->\n" * 100_000
+    tracemalloc.start()
+    try:
+        assert list(_iter_reference_targets(body)) == []
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 2_000_000, f"comment context scan allocated {peak} bytes"
+    with pytest.raises(CaptureCancelled):
+        list(_iter_reference_targets(body, cancelled=lambda: True))
+
+
 def test_broken_reference_keeps_adjacent_real_missing_after_new_exclusions(
     mock_home: Path,
 ) -> None:

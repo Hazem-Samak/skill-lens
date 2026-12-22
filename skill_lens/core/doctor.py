@@ -1301,6 +1301,59 @@ def _position_in_spans(
     return (current is not None and current[0] <= position < current[1]), current
 
 
+_DEFINITION_TITLE_LINE = re.compile(r"^[ \t]*(?:\"[^\"\n]*\"|'[^'\n]*'|\([^)\n]*\))[ \t]*$")
+
+
+def _strip_blockquote_prefixes(line: str) -> str:
+    """Remove Markdown blockquote markers so a quoted fence can be recognized."""
+    rest = line
+    while True:
+        indent = 0
+        while indent < len(rest) and indent < 3 and rest[indent] == " ":
+            indent += 1
+        if indent >= len(rest) or rest[indent] != ">":
+            return rest
+        rest = rest[indent + 1 :]
+        if rest.startswith((" ", "\t")):
+            rest = rest[1:]
+
+
+def _mask_html_comments(
+    line: str,
+    in_comment: bool,
+    cancelled: Callable[[], bool] | None = None,
+) -> tuple[str, bool]:
+    """Remove HTML comment spans while keeping prose before/after them."""
+    if not in_comment and "<!--" not in line:
+        return line, False
+    length = len(line)
+    index = 0
+    out: list[str] = []
+    if in_comment:
+        check_cancelled(cancelled)
+        close = line.find("-->")
+        if close < 0:
+            return "", True
+        index = close + 3
+    while index < length:
+        check_cancelled(cancelled)
+        open_pos = line.find("<!--", index)
+        if open_pos < 0:
+            out.append(line[index:])
+            break
+        if open_pos > index:
+            out.append(line[index:open_pos])
+        close = line.find("-->", open_pos + 4)
+        if close < 0:
+            if out and out[-1] and not out[-1][-1].isspace():
+                out.append(" ")
+            return "".join(out), True
+        if out and out[-1] and not out[-1][-1].isspace() and close + 3 < length:
+            out.append(" ")
+        index = close + 3
+    return "".join(out), False
+
+
 def _iter_reference_targets(
     body: str, cancelled: Callable[[], bool] | None = None
 ) -> Iterator[str]:
@@ -1308,15 +1361,20 @@ def _iter_reference_targets(
     check_cancelled(cancelled)
     fence_char: str | None = None
     fence_length = 0
+    fence_quoted = False
     inline_fence: int | None = None
+    in_html_comment = False
+    definition_title_pending = False
     in_indented_code = False
     previous_blank = True
     for line in _iter_body_lines(body, cancelled=cancelled):
         check_cancelled(cancelled)
         if fence_char is not None:
-            if _fence_closes(line, fence_char, fence_length):
+            candidate = _strip_blockquote_prefixes(line) if fence_quoted else line
+            if _fence_closes(candidate, fence_char, fence_length):
                 fence_char = None
                 fence_length = 0
+                fence_quoted = False
                 previous_blank = False
             continue
         if inline_fence is not None:
@@ -1332,6 +1390,15 @@ def _iter_reference_targets(
             inline_fence = None
             if not line:
                 continue
+        line, in_html_comment = _mask_html_comments(line, in_html_comment, cancelled)
+        if not line:
+            previous_blank = True
+            continue
+        if definition_title_pending:
+            if _DEFINITION_TITLE_LINE.fullmatch(line):
+                definition_title_pending = False
+                continue
+            definition_title_pending = False
         if not line.strip():
             previous_blank = True
             continue
@@ -1344,9 +1411,17 @@ def _iter_reference_targets(
             in_indented_code = True
             continue
         previous_blank = False
+        stripped_quote = _strip_blockquote_prefixes(line)
+        if stripped_quote != line:
+            quoted_opening = _fence_opening(stripped_quote)
+            if quoted_opening is not None:
+                fence_char, fence_length = quoted_opening
+                fence_quoted = True
+                continue
         opening = _fence_opening(line)
         if opening is not None:
             fence_char, fence_length = opening
+            fence_quoted = False
             continue
         check_cancelled(cancelled)
         unmatched: list[int | None] = [None]
@@ -1378,6 +1453,8 @@ def _iter_reference_targets(
                 continue
             if in_code:
                 continue
+            if not line[match.end(1) :].strip():
+                definition_title_pending = True
             raw = match.group(1).strip()
             if raw.startswith("<") and raw.endswith(">"):
                 raw = raw[1:-1]
