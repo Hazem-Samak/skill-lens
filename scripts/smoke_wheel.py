@@ -5,7 +5,7 @@ Verifies:
 1. Wheel and sdist archive integrity:
    - All 13 required TUI modules (entrypoint, controller, theme, compatibility
      adapter and the eight screen/view modules)
-   - All 10 agent registry TOML files
+   - All 12 agent registry TOML files
    - py.typed typing marker
 2. Base installation lane (lean fallback without [tui] extra):
    - Provenance strictly inside clean virtualenv
@@ -59,7 +59,7 @@ REQUIRED_TUI_MODULES: tuple[str, ...] = (
     "skill_lens/tui/help.py",
 )
 
-REQUIRED_REGISTRY_COUNT: int = 10
+REQUIRED_REGISTRY_COUNT: int = 12
 REQUIRED_TYPED_MARKER: str = "skill_lens/py.typed"
 
 INSTALLED_TUI_TEST_SUITES: tuple[str, ...] = (
@@ -68,6 +68,7 @@ INSTALLED_TUI_TEST_SUITES: tuple[str, ...] = (
     "tests/test_phase3_gate.py",
     "tests/test_phase4_gate.py",
     "tests/test_report.py",
+    "tests/test_registry_gemini_kiro.py",
     "tests/test_matrix.py::test_matrix_golden_groups_copies_and_cli_json",
     "tests/test_matrix.py::test_matrix_text_snapshot_pins_wide_table",
     "tests/test_changes.py::test_changes_golden_all_groups_and_frozen_round_trip",

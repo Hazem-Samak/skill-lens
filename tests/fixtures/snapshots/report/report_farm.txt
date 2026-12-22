@@ -28,7 +28,9 @@
 | claude | Claude Code | Personal \> Project | documented | 2 | yes |
 | codex | OpenAI Codex | Unverified / Merged | empirical | 6 | yes |
 | dsh | DSH | Shadow (Project \> User) | documented | 5 | yes |
+| gemini | Gemini CLI | Shadow (Workspace \> User; .agents/skills before .gemini/skills) | documented | 4 | no |
 | grok | Grok CLI | Shadow (Project \> Global) | empirical | 3 | no |
+| kiro | Kiro IDE | Shadow (Workspace \> Global) | documented | 2 | no |
 | omp | Oh My Pi | Namespace (higher precedence keeps the bare name) | documented | 5 | yes |
 | opencode | OpenCode V2 | Shadow (Later-registered source wins) | documented | 6 | yes |
 | pi | Pi Agent | Shadow (User \> Project) | documented | 4 | yes |

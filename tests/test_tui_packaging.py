@@ -77,6 +77,8 @@ GOLDEN_DIR = Path(__file__).parent / "fixtures" / "golden"
 # entry or a silently dropped installed test selection; it only proves the tuple
 # equals itself. When the manifest legitimately grows, update this list and the
 # harness together — one of the equality guards failing is the intended alarm.
+EXPECTED_REGISTRY_COUNT = 12
+
 EXPECTED_TUI_MODULES: tuple[str, ...] = (
     "skill_lens/tui/__init__.py",
     "skill_lens/tui/app.py",
@@ -100,6 +102,7 @@ EXPECTED_INSTALLED_TEST_SUITES: tuple[str, ...] = (
     "tests/test_phase3_gate.py",
     "tests/test_phase4_gate.py",
     "tests/test_report.py",
+    "tests/test_registry_gemini_kiro.py",
     "tests/test_matrix.py::test_matrix_golden_groups_copies_and_cli_json",
     "tests/test_matrix.py::test_matrix_text_snapshot_pins_wide_table",
     "tests/test_changes.py::test_changes_golden_all_groups_and_frozen_round_trip",
@@ -243,7 +246,7 @@ def _synthetic_sdist(path: Path, omit: str | None = None) -> Path:
         for module in EXPECTED_TUI_MODULES:
             if module != omit:
                 _add_sdist_entry(tf, f"{SYNTHETIC_SDIST_PREFIX}{module}")
-        for index in range(10):
+        for index in range(REQUIRED_REGISTRY_COUNT):
             _add_sdist_entry(
                 tf, f"{SYNTHETIC_SDIST_PREFIX}skill_lens/registry/agents/agent_{index}.toml"
             )
@@ -382,6 +385,10 @@ def test_required_tui_module_manifest_matches_the_hand_maintained_list() -> None
     )
 
 
+def test_registry_count_matches_the_independent_expectation() -> None:
+    assert REQUIRED_REGISTRY_COUNT == EXPECTED_REGISTRY_COUNT
+
+
 def test_manifest_covers_every_shipped_tui_source_module() -> None:
     """Every ``skill_lens/tui/*.py`` that ships must be in the manifest.
 
@@ -448,13 +455,13 @@ def test_synthetic_clean_wheel_passes_verification(tmp_path: Path) -> None:
     with zipfile.ZipFile(wheel_path, "w") as zf:
         for mod in REQUIRED_TUI_MODULES:
             zf.writestr(mod, "# valid\n")
-        for i in range(10):
+        for i in range(REQUIRED_REGISTRY_COUNT):
             zf.writestr(f"skill_lens/registry/agents/agent_{i}.toml", "name = 'test'\n")
         zf.writestr(REQUIRED_TYPED_MARKER, "")
 
     meta = verify_wheel_contents(wheel_path)
     assert meta["typed_marker"] is True
-    assert meta["registry_count"] == 10
+    assert meta["registry_count"] == REQUIRED_REGISTRY_COUNT
     assert len(meta["tui_modules"]) == len(REQUIRED_TUI_MODULES)
 
 
@@ -473,14 +480,14 @@ def test_synthetic_clean_sdist_passes_verification(tmp_path: Path) -> None:
             ti = tarfile.TarInfo(name=f"{prefix}{mod}")
             ti.size = len(data)
             tf.addfile(ti, io.BytesIO(data))
-        for i in range(10):
+        for i in range(REQUIRED_REGISTRY_COUNT):
             data = b"name = 'test'\n"
             ti = tarfile.TarInfo(name=f"{prefix}skill_lens/registry/agents/agent_{i}.toml")
             ti.size = len(data)
             tf.addfile(ti, io.BytesIO(data))
 
     meta = verify_sdist_contents(sdist_path)
-    assert meta["registry_count"] == 10
+    assert meta["registry_count"] == REQUIRED_REGISTRY_COUNT
     assert len(meta["tui_modules"]) == len(REQUIRED_TUI_MODULES)
 
 
@@ -488,7 +495,7 @@ def test_synthetic_stale_wheel_zero_tui_modules_fails(tmp_path: Path) -> None:
     """A synthetic stale wheel with 0 TUI modules is rejected by canonical validator."""
     wheel_path = tmp_path / "synthetic_stale_zero_tui.whl"
     with zipfile.ZipFile(wheel_path, "w") as zf:
-        for i in range(10):
+        for i in range(REQUIRED_REGISTRY_COUNT):
             zf.writestr(f"skill_lens/registry/agents/agent_{i}.toml", "name = 'test'\n")
         zf.writestr(REQUIRED_TYPED_MARKER, "")
 
@@ -504,7 +511,7 @@ def test_synthetic_wheel_missing_tui_module_fails(tmp_path: Path, omitted_module
         for mod in EXPECTED_TUI_MODULES:
             if mod != omitted_module:
                 zf.writestr(mod, "# mock\n")
-        for i in range(10):
+        for i in range(REQUIRED_REGISTRY_COUNT):
             zf.writestr(f"skill_lens/registry/agents/agent_{i}.toml", "name = 'test'\n")
         zf.writestr(REQUIRED_TYPED_MARKER, "")
 
@@ -513,7 +520,7 @@ def test_synthetic_wheel_missing_tui_module_fails(tmp_path: Path, omitted_module
 
 
 def test_synthetic_wheel_missing_registry_files_fails(tmp_path: Path) -> None:
-    """A disposable wheel with fewer than 10 registry agent TOMLs fails canonical verification."""
+    """A disposable wheel with fewer than 12 registry agent TOMLs fails canonical verification."""
     wheel_path = tmp_path / "synthetic_missing_registry.whl"
     with zipfile.ZipFile(wheel_path, "w") as zf:
         for mod in REQUIRED_TUI_MODULES:
@@ -522,7 +529,10 @@ def test_synthetic_wheel_missing_registry_files_fails(tmp_path: Path) -> None:
             zf.writestr(f"skill_lens/registry/agents/agent_{i}.toml", "name = 'test'\n")
         zf.writestr(REQUIRED_TYPED_MARKER, "")
 
-    with pytest.raises(ValueError, match="contains 5 agent registry TOMLs; expected exactly 10"):
+    expected_message = (
+        f"contains 5 agent registry TOMLs; expected exactly {REQUIRED_REGISTRY_COUNT}"
+    )
+    with pytest.raises(ValueError, match=expected_message):
         verify_wheel_contents(wheel_path)
 
 
@@ -532,7 +542,7 @@ def test_synthetic_wheel_missing_typed_marker_fails(tmp_path: Path) -> None:
     with zipfile.ZipFile(wheel_path, "w") as zf:
         for mod in REQUIRED_TUI_MODULES:
             zf.writestr(mod, "# mock\n")
-        for i in range(10):
+        for i in range(REQUIRED_REGISTRY_COUNT):
             zf.writestr(f"skill_lens/registry/agents/agent_{i}.toml", "name = 'test'\n")
 
     with pytest.raises(ValueError, match="missing typing marker: skill_lens/py.typed"):
@@ -575,14 +585,14 @@ def test_synthetic_complete_sdist_passes_the_module_guard(tmp_path: Path) -> Non
     """Control for the omission cases: the same builder with nothing omitted passes."""
     meta = verify_sdist_contents(_synthetic_sdist(tmp_path / "synthetic_complete.tar.gz"))
     assert meta["tui_modules"] == list(REQUIRED_TUI_MODULES)
-    assert meta["registry_count"] == 10
+    assert meta["registry_count"] == REQUIRED_REGISTRY_COUNT
 
 
 def test_installed_extra_output_parity(mock_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Focused in-process output parity check: verifying core command renders
     and goldens remain unchanged with Textual installed.
 
-    Full comprehensive parity across all 22 snapshots and 18 goldens is executed
+    Full comprehensive parity across all 22 snapshots and 20 goldens is executed
     by the installed wheel packaging lanes in CI and smoke_wheel.py.
     """
     assert importlib.util.find_spec("textual") is not None, (
@@ -660,7 +670,7 @@ def test_installed_extra_output_parity(mock_home: Path, monkeypatch: pytest.Monk
             + list((GOLDEN_DIR / "matrix").glob("*.json"))
             + list((GOLDEN_DIR / "changes").glob("*.json"))
         )
-        assert len(goldens) == 18, f"Expected 18 golden JSON files; found {len(goldens)}"
+        assert len(goldens) == 20, f"Expected 18 golden JSON files; found {len(goldens)}"
     finally:
         paths.set_sandbox(None)
 

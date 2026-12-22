@@ -35,6 +35,7 @@ class AgentRoot:
     base: RootBase = RootBase.HOME
     entry_format: EntryFormat = EntryFormat.DIRECTORY
     loadability: str | None = None
+    shared_alias: bool = False
 
     @property
     def is_project(self) -> bool:
@@ -100,6 +101,7 @@ def _parse_root(raw: dict[str, Any]) -> AgentRoot:
         base=base,
         entry_format=entry_format,
         loadability=raw.get("loadability"),
+        shared_alias=bool(raw.get("shared_alias", False)),
     )
 
 

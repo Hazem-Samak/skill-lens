@@ -29,11 +29,25 @@
       "roots": 5
     },
     {
+      "collision_policy": "Shadow (Workspace > User; .agents/skills before .gemini/skills)",
+      "id": "gemini",
+      "name": "Gemini CLI",
+      "policy_evidence": "documented",
+      "roots": 4
+    },
+    {
       "collision_policy": "Shadow (Project > Global)",
       "id": "grok",
       "name": "Grok CLI",
       "policy_evidence": "empirical",
       "roots": 3
+    },
+    {
+      "collision_policy": "Shadow (Workspace > Global)",
+      "id": "kiro",
+      "name": "Kiro IDE",
+      "policy_evidence": "documented",
+      "roots": 2
     },
     {
       "collision_policy": "Namespace (higher precedence keeps the bare name)",
@@ -178,6 +192,7 @@
           "claude",
           "codex",
           "dsh",
+          "gemini",
           "omp",
           "opencode",
           "pi",
@@ -208,6 +223,7 @@
           "claude",
           "codex",
           "dsh",
+          "gemini",
           "omp",
           "opencode",
           "pi",
@@ -238,6 +254,7 @@
           "claude",
           "codex",
           "dsh",
+          "gemini",
           "omp",
           "opencode",
           "pi",
@@ -268,6 +285,7 @@
           "claude",
           "codex",
           "dsh",
+          "gemini",
           "omp",
           "opencode",
           "pi",
@@ -298,6 +316,7 @@
           "claude",
           "codex",
           "dsh",
+          "gemini",
           "omp",
           "opencode",
           "pi",

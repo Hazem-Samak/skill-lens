@@ -148,6 +148,19 @@ def _agents_of(entry: DiscoveredEntry) -> tuple[str, ...]:
     return tuple(sorted({hit.agent_id for hit in entry.hits}))
 
 
+def _is_shared_alias_hit(registry: dict[str, AgentDefinition], hit: RootHit) -> bool:
+    """True when a root is a generic shared alias rather than agent-specific evidence.
+
+    A skill reached only through ``.agents/skills`` proves the directory exists,
+    not that a particular client is installed. Such roots still contribute to
+    the row's reachable agents, but they must not put the agent in
+    ``summary.detected_agents``.
+    """
+    agent = registry.get(hit.agent_id)
+    root = agent.root_by_id(hit.root_id) if agent is not None else None
+    return bool(root is not None and root.shared_alias)
+
+
 def validate_scan_filters(
     agents: Iterable[str] | None,
     scopes: Iterable[str | Scope] | None,
@@ -283,6 +296,7 @@ def build_scan_report(
     labels = _variant_labels(indexed)
 
     skills: list[ScanEntry] = []
+    detected_set: set[str] = set()
     symlink_entrypoints = 0
     for entry, scope in indexed:
         if selected_scopes and scope not in selected_scopes:
@@ -295,6 +309,11 @@ def build_scan_report(
         if selected_agents:
             selected_hits = [hit for hit in entry.hits if hit.agent_id in selected_agents]
             row_agents = tuple(sorted({hit.agent_id for hit in selected_hits}))
+            detected_set.update(
+                hit.agent_id
+                for hit in selected_hits
+                if not _is_shared_alias_hit(agent_registry, hit)
+            )
             selected_paths = _selected_entrypoint_paths(entry, selected_hits)
             link_flags = [is_link(Path(path)) for path in selected_paths]
             entrypoint_count = len(selected_paths)
@@ -302,6 +321,9 @@ def build_scan_report(
             symlink_entrypoints += sum(link_flags)
         else:
             row_agents = _agents_of(entry)
+            detected_set.update(
+                hit.agent_id for hit in entry.hits if not _is_shared_alias_hit(agent_registry, hit)
+            )
             entrypoint_count = len(entry.entrypoint_paths) or len(entry.hits)
             is_symlink = entry.is_symlink
             symlink_entrypoints += _symlink_entrypoint_count(entry)
@@ -331,7 +353,7 @@ def build_scan_report(
         )
     skills.sort(key=lambda s: (_SCOPE_ORDER.get(s.scope, 9), s.name))
 
-    detected = sorted({agent for skill in skills for agent in skill.agents})
+    detected = sorted(detected_set)
     counts = {scope: 0 for scope in Scope}
     for skill in skills:
         counts[skill.scope] += 1

@@ -47,11 +47,16 @@ if TYPE_CHECKING:
     from skill_lens.core.snapshot_models import CapturedInput
 
 
-def strip_jsonc_comments_and_trailing_commas(text: str) -> str:
+def strip_jsonc_comments_and_trailing_commas(
+    text: str, *, strip_trailing_commas: bool = True
+) -> str:
     """Pure, string-aware preprocessor for JSONC text.
 
     Strips // line comments and /* ... */ block comments outside string literals.
-    Strips trailing commas before } and ] outside string literals.
+    When ``strip_trailing_commas`` is true (the default), strips trailing commas
+    before } and ] outside string literals. Gemini CLI's ``strip-json-comments``
+    accepts comments without accepting trailing commas, so its decoder passes
+    false to keep malformed JSON malformed.
     Does not alter https:// or other characters within string literals.
     """
     out: list[str] = []
@@ -93,7 +98,7 @@ def strip_jsonc_comments_and_trailing_commas(text: str) -> str:
                 i += 2
                 continue
 
-        if c == ",":
+        if c == "," and strip_trailing_commas:
             j = i + 1
             is_trailing = False
             while j < n:
@@ -364,6 +369,58 @@ def decode_opencode_permissions(data: bytes | None) -> list[OpenCodePermissionRu
     return rules
 
 
+# --- 3b. Gemini CLI settings decoder ---------------------------------------
+
+
+def decode_gemini_settings_with_status(
+    data: bytes | None,
+) -> tuple[tuple[str, ...], bool | None, str | None]:
+    """Pure decoder for Gemini CLI settings JSON bytes.
+
+    Gemini CLI accepts JSON with comments (``strip-json-comments``) and reads
+    only ``skills.disabled`` (array of skill names, matched case-insensitively)
+    and ``skills.enabled`` (boolean). Returns ``(disabled_names, enabled,
+    error_status)``; unrelated keys are ignored and never retained.
+    """
+    if data is None:
+        return (), None, None
+    if len(data) == 0:
+        return (), None, "malformed"
+    try:
+        text = data.decode("utf-8")
+        clean_text = strip_jsonc_comments_and_trailing_commas(text, strip_trailing_commas=False)
+        parsed = json.loads(clean_text)
+    except (UnicodeDecodeError, ValueError):
+        return (), None, "malformed"
+    if not isinstance(parsed, dict):
+        return (), None, "malformed"
+    skills = parsed.get("skills")
+    if skills is None:
+        return (), None, None
+    if not isinstance(skills, dict):
+        return (), None, "malformed"
+    names: list[str] = []
+    error_status: str | None = None
+    raw_disabled = skills.get("disabled")
+    if raw_disabled is not None:
+        if not isinstance(raw_disabled, list):
+            error_status = "malformed"
+        else:
+            for item in raw_disabled:
+                if isinstance(item, str):
+                    names.append(item)
+                else:
+                    error_status = "malformed"
+    enabled: bool | None = None
+    raw_enabled = skills.get("enabled")
+    if raw_enabled is not None:
+        if type(raw_enabled) is bool:
+            enabled = raw_enabled
+        else:
+            error_status = "malformed"
+    return tuple(names), enabled, error_status
+
+
 # --- 4. Agent-Specific Loadability & Portability Separation ----------------
 
 
@@ -438,6 +495,17 @@ def is_loadable_for_agent(
             )
         return LoadabilityStatus.INVALID, f"{agent.name} requires description"
 
+    # 5. Agent-specific identity rules documented by the vendor loader.
+    if agent.id == "gemini" and not parse.frontmatter_name:
+        return LoadabilityStatus.INVALID, "Gemini CLI requires a frontmatter name"
+    if agent.id == "kiro" and (
+        not parse.frontmatter_name or parse.frontmatter_name != parse.directory_name
+    ):
+        return (
+            LoadabilityStatus.INVALID,
+            "Kiro requires the frontmatter name to match the folder name",
+        )
+
     return LoadabilityStatus.LOADABLE, None
 
 
@@ -490,6 +558,7 @@ class ResolvedAgentControls:
     claude_settings: MappingProxyType[str, str | bool] | None = None
     codex_disabled_paths: MappingProxyType[str, bool] | None = None
     opencode_rules: tuple[OpenCodePermissionRule, ...] = ()
+    gemini_skills_disabled_all: bool = False
     unsupported_controls: tuple[str, ...] = ()
     errors: tuple[str, ...] = ()
     notes: tuple[str, ...] = ()
@@ -644,7 +713,7 @@ def _safe_config_ceiling(
         return max(containing, key=lambda path: len(path.parts))
     if sandbox is not None:
         return None
-    return find_walk_boundary(cwd, walk_boundary)
+    return find_walk_boundary(cwd, walk_boundary, home=home)
 
 
 def _nearest_boundary_within(cwd: Path, ceiling: Path, walk_boundary: str) -> Path | None:
@@ -758,6 +827,14 @@ def _agent_config_plan(
             )
         return _dedupe_last(sources)
 
+    if agent.id == "gemini":
+        sources.append(_ConfigSource(home / ".gemini" / "settings.json", "gemini_user"))
+        if sandbox is None or _is_within(cwd, sandbox):
+            workspace_settings = cwd / ".gemini" / "settings.json"
+            if workspace_settings != home / ".gemini" / "settings.json":
+                sources.append(_ConfigSource(workspace_settings, "gemini_workspace"))
+        return sources
+
     if agent.disabled_settings:
         return [_ConfigSource(home / agent.disabled_settings, "settings")]
     return []
@@ -818,6 +895,7 @@ def resolve_agent_controls(
     claude_settings_map: dict[str, str | bool] | None = None
     codex_paths_map: dict[str, bool] | None = None
     opencode_rules_list: list[OpenCodePermissionRule] = []
+    gemini_skills_disabled_all = False
 
     def get_input(path: Path) -> tuple[bytes | None, str | None]:
         path_str = str(path)
@@ -948,7 +1026,34 @@ def resolve_agent_controls(
             for u in unsupported:
                 notes.append(f"Unsupported OpenCode configuration detected: {u}")
 
-    # 4. Standard agent.disabled_settings
+    # 4. Gemini CLI settings (user + workspace; union of skills.disabled,
+    # workspace wins for skills.enabled; requires workspace trust in the CLI,
+    # while static discovery assumes the workspace is trusted).
+    elif agent.id == "gemini":
+        gemini_enabled: bool | None = None
+        for source in plan:
+            config_path = source.path
+            label = "user" if source.kind == "gemini_user" else "workspace"
+            raw_bytes, read_err = get_input(config_path)
+            if read_err == "unreadable":
+                errors.append(f"Unreadable Gemini {label} settings: {config_path}")
+                notes.append(f"Settings file '{config_path}' could not be read.")
+            elif read_err == "missing":
+                continue
+            elif raw_bytes is not None:
+                names, enabled, dec_err = decode_gemini_settings_with_status(raw_bytes)
+                disabled.update(names)
+                if enabled is not None:
+                    gemini_enabled = enabled
+                if dec_err:
+                    errors.append(f"Malformed Gemini {label} settings: {config_path}")
+                    notes.append(
+                        f"Settings file '{config_path}' is malformed; "
+                        f"configuration confidence is unknown."
+                    )
+        gemini_skills_disabled_all = gemini_enabled is False
+
+    # 5. Standard agent.disabled_settings
     elif agent.disabled_settings:
         sett_p = plan[0].path
         d_bytes, d_err = get_input(sett_p)
@@ -978,6 +1083,7 @@ def resolve_agent_controls(
         if codex_paths_map is not None
         else None,
         opencode_rules=tuple(opencode_rules_list),
+        gemini_skills_disabled_all=gemini_skills_disabled_all,
         unsupported_controls=tuple(unsupported),
         errors=tuple(errors),
         notes=tuple(notes),
@@ -1189,7 +1295,26 @@ def resolve_candidate_controls(
             permission=perm,
         )
 
-    # 4. OMP
+    # 4. Gemini CLI
+    if agent.id == "gemini":
+        lowered_disabled = {name.lower() for name in controls.disabled_names}
+        if controls.gemini_skills_disabled_all or any(
+            name.lower() in lowered_disabled for name in hit_names
+        ):
+            return ResolvedCandidateControls(
+                is_disabled=True,
+                invocation=InvocationPolicy.NONE,
+                permission=PermissionEffect.DENY,
+                qualification="Disabled by Gemini settings",
+            )
+        perm = PermissionEffect.UNKNOWN if has_config_error else PermissionEffect.ALLOW
+        return ResolvedCandidateControls(
+            is_disabled=False,
+            invocation=InvocationPolicy.ALL,
+            permission=perm,
+        )
+
+    # 5. OMP
     if agent.id == "omp":
         fm = (
             entry.parse.frontmatter

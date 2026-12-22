@@ -548,6 +548,7 @@ class RootHit:
     entrypoint_path: str = ""
     is_file: bool = False
     loadability: str | None = None
+    shared_alias: bool = False
 
     def rule_for(self, is_file: bool) -> str:
         if self.nested and self.nested_rule_id:
@@ -624,7 +625,7 @@ class DiscoveryIndex:
 # --- Boundary detection ----------------------------------------------------
 
 
-def find_walk_boundary(cwd: Path, kind: str) -> Path | None:
+def find_walk_boundary(cwd: Path, kind: str, *, home: Path | None = None) -> Path | None:
     """Find the directory that bounds an upward project walk, if any.
 
     Looks for ``.git`` (a directory for a normal checkout, a file for a linked
@@ -632,7 +633,24 @@ def find_walk_boundary(cwd: Path, kind: str) -> Path | None:
     "this working directory is not inside a project" -- so project-scoped roots
     do not apply. This prevents a machine-wide ``scan`` from mislabelling
     global roots as project roots.
+
+    ``workspace_root`` names the current directory itself: clients such as
+    Gemini CLI and Kiro IDE read workspace skills from the directory they were
+    started in, with no upward walk. Returning ``cwd`` keeps that vendor rule
+    without inventing parent-directory discovery or requiring a git marker.
+    The user's own home is never treated as a workspace: scanning the home as
+    cwd must keep its ``.agents/skills`` library user-scoped, not re-label it
+    as project-scoped through a second workspace root.
     """
+    if kind == "workspace_root":
+        effective_home = home if home is not None else paths.home()
+        try:
+            if cwd.resolve() == effective_home.resolve():
+                return None
+        except (OSError, RuntimeError):
+            if cwd == effective_home:
+                return None
+        return cwd
     markers = (".git",) if kind != "project_root_markers" else (".git", "pyproject.toml")
     for directory in (cwd, *cwd.parents):
         for marker in markers:
@@ -1619,7 +1637,9 @@ def discover(
     for agent in agents.values():
         check_cancelled(cancelled)
         if agent.walk_boundary not in boundaries:
-            boundaries[agent.walk_boundary] = find_walk_boundary(cwd, agent.walk_boundary)
+            boundaries[agent.walk_boundary] = find_walk_boundary(
+                cwd, agent.walk_boundary, home=home
+            )
         boundary = boundaries[agent.walk_boundary]
         for root in agent.roots:
             check_cancelled(cancelled)
@@ -1743,6 +1763,7 @@ def discover(
                         entrypoint_path=str(entrypoint),
                         is_file=is_file,
                         loadability=root.loadability,
+                        shared_alias=root.shared_alias,
                     )
                     if budgeted or capture_prepare is not None or deferred_build:
                         pending.append(

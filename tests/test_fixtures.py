@@ -51,7 +51,7 @@ def test_scenario_never_escapes_mock_home(name: str, mock_home: Path) -> None:
 
 
 def test_all_scenarios_present() -> None:
-    assert len(SCENARIO_NAMES) == 13
+    assert len(SCENARIO_NAMES) == 15
     # ``diff_*.json`` goldens pin the Phase 3 diff contract and are keyed by the
     # scenario they are built on, so they are not scenario goldens themselves.
     golden = {p.stem for p in GOLDEN_DIR.glob("*.json") if not p.stem.startswith("diff_")}

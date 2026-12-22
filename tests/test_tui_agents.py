@@ -263,7 +263,7 @@ def test_home_shortcuts_preserve_filter_typing_and_open_empty_catalog_screens(
             await pilot.press("c")
             await pilot.pause()
             assert isinstance(app.screen, app_module.CompareScreen)
-            assert app.screen.query_one("#compare-a-table", DataTable).row_count == 10
+            assert app.screen.query_one("#compare-a-table", DataTable).row_count == 12
             await pilot.press("escape")
             await pilot.pause()
             await pilot.press("J")

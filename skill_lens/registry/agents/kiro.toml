@@ -1,0 +1,56 @@
+id = "kiro"
+name = "Kiro IDE"
+identity_source = "hybrid"
+collision_policy = "Shadow (Workspace > Global)"
+policy_evidence = "documented"
+coexist_policy = "shadow"
+walk_boundary = "workspace_root"
+unsearched_rule_id = "kiro_search_roots"
+source = "https://kiro.dev/docs/skills/"
+
+# Vendor evidence checked 2026-12-21:
+# - Official docs https://kiro.dev/docs/skills/ ("Skill scope", "SKILL.md
+#   format", "Custom agents and skills", "Troubleshooting"): the default agent
+#   loads workspace `.kiro/skills/` and global `~/.kiro/skills/`; workspace
+#   skills take priority over global skills on a name collision. Frontmatter
+#   `name` is required and "Must match folder name" (lowercase letters, numbers
+#   and hyphens, max 64 chars); `description` is required too. The page also
+#   says Kiro CLI 3.7.1+ loads `.agents/skills/` aliases, and custom agents do
+#   not load skills unless their profile lists `skill://` resources. This
+#   entry deliberately models only the default IDE agent and the `.kiro/skills`
+#   roots: the CLI-only `.agents/skills` alias and custom-agent profiles are
+#   excluded rather than imported into IDE behavior.
+# - No documented per-skill disable list or settings file is published for the
+#   IDE default agent; permissions capabilities (including `skill`) gate use
+#   but are not static discovery controls, so no disabled_settings/key is
+#   declared. Workspace skills in an untrusted workspace are not loaded by
+#   Kiro; static discovery assumes the scanned workspace is trusted.
+# - A frontmatter `name` that does not match the folder name is reported as
+#   INVALID (loadability invalid, rule kiro_name_directory_mismatch) rather
+#   than silently resolved under a guessed identity.
+#
+# Static discovery limits: workspace means the scan's effective cwd
+# (walk_boundary = "workspace_root"), with no invented upward parent walk.
+# Power/MCP-served skills, cloud configuration and custom agents are outside
+# this static filesystem model. Root files are directory skills only
+# (SKILL.md inside a skill folder), matching the documented format.
+
+[[roots]]
+id = "kiro_workspace"
+kind = "project"
+path = ".kiro/skills"
+scope = "project"
+rank = 90
+rule_id = "kiro_workspace_skills"
+evidence = "documented"
+entry_format = "directory"
+
+[[roots]]
+id = "kiro_global"
+kind = "global"
+path = ".kiro/skills"
+scope = "user"
+rank = 70
+rule_id = "kiro_global_skills"
+evidence = "documented"
+entry_format = "directory"

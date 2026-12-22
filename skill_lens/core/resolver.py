@@ -541,6 +541,18 @@ def _reason(
         if qualification and "Denied" in qualification:
             return qualification
         return "Disabled by agent configuration override."
+    if state is HeadlineState.INVALID:
+        if (
+            agent.id == "kiro"
+            and entry.parse is not None
+            and (
+                not entry.parse.frontmatter_name
+                or entry.parse.frontmatter_name != entry.parse.directory_name
+            )
+        ):
+            return "Kiro requires the frontmatter name to match the folder name."
+        if agent.id == "gemini" and entry.parse is not None and not entry.parse.frontmatter_name:
+            return "Gemini CLI requires a frontmatter name."
     if state is HeadlineState.UNSEARCHED:
         return f"Not searched by {agent.name} (found via another agent's root)."
     if state is HeadlineState.AMBIGUOUS:
@@ -622,6 +634,15 @@ def _rule_and_evidence(
     if not _is_valid_for_agent(agent, entry, candidate.hit):
         if candidate.hit.nested and candidate.hit.nested_rule_id:
             return candidate.hit.nested_rule_id, Evidence(candidate.hit.evidence)
+        if (
+            agent.id == "kiro"
+            and entry.parse is not None
+            and (
+                not entry.parse.frontmatter_name
+                or entry.parse.frontmatter_name != entry.parse.directory_name
+            )
+        ):
+            return "kiro_name_directory_mismatch", Evidence.DOCUMENTED
         return "parser_requires_valid_frontmatter", Evidence.DOCUMENTED
     if state is HeadlineState.AMBIGUOUS and agent.ambiguous_rule_id:
         return agent.ambiguous_rule_id, Evidence(agent.policy_evidence)

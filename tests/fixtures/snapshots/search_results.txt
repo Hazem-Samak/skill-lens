@@ -12,6 +12,7 @@
 │ alias-one (shared-datab… │ name        │ Global  │ codex: ACTIVE    │ Codex alias.               │
 │ db-migrate               │ description │ Global  │ codex: ACTIVE    │ Plan DATABASE moves.       │
 │                          │             │         │ dsh: ACTIVE      │                            │
+│                          │             │         │ gemini: ACTIVE   │                            │
 │                          │             │         │ omp: ACTIVE      │                            │
 │                          │             │         │ opencode: ACTIVE │                            │
 │ deploy                   │ body        │ Global  │ claude: ACTIVE   │ …ry database check in the… │

@@ -77,6 +77,20 @@ dated evidence below distinguishes those results from the historical records.
   declared documents. It reuses one inventory listing, caches controls and
   resolutions, and folds into a readable block layout on narrow terminals. Unknown agents exit `2` before any folder walk; there is no
   `--fail-on`.
+- **Evidence-backed registry additions: Gemini CLI and Kiro IDE (issue #20).**
+  `skill-lens agents`, `scan`, `why`, `compare`, `search`, `matrix`, `doctor`
+  and `report` now know `gemini` and `kiro`. Gemini CLI follows vendor-stated
+  precedence (workspace over user; `.agents/skills` alias over `.gemini/skills`
+  within a tier), requires frontmatter name/description, reads
+  case-insensitive `skills.disabled` unions and `skills.enabled=false` from
+  user/workspace settings, and never reports Gemini as detected from a generic
+  shared `.agents/skills` directory alone. Kiro IDE models the default agent's
+  workspace and global `.kiro/skills` roots with workspace precedence, excludes
+  the CLI-only `.agents/skills` alias and custom-agent assumptions, and rejects
+  a declared name that does not match its folder. Both use the cwd-only
+  `workspace_root` boundary without upward walking, preserve existing agents'
+  reach/precedence/detection, and record vendor sources, dates and static
+  discovery limits in registry comments and specification §3.
 - **Model namespaced coexistence for Oh My Pi (issue #42).** `omp` now uses the
   documented `namespace` coexistence policy: a unique highest-ranked eligible
   copy is `ACTIVE` with `winning_entry` and keeps the bare name, while lower

@@ -1,0 +1,91 @@
+{
+  "schema_version": 1,
+  "scenario": "kiro_precedence",
+  "description": "Kiro workspace skills override global skills; a declared name that differs from its folder is invalid.",
+  "installations": [
+    {
+      "name": "deploy",
+      "canonical_path": "project/.kiro/skills/deploy",
+      "scope": "project",
+      "parse_status": "valid",
+      "is_symlink": false,
+      "variant_label": "A",
+      "agent_entrypoints": [
+        "project/.kiro/skills/deploy"
+      ]
+    },
+    {
+      "name": "mismatch",
+      "canonical_path": "project/.kiro/skills/mismatch",
+      "scope": "project",
+      "parse_status": "valid",
+      "is_symlink": false,
+      "variant_label": "A",
+      "agent_entrypoints": [
+        "project/.kiro/skills/mismatch"
+      ]
+    },
+    {
+      "name": "deploy",
+      "canonical_path": ".kiro/skills/deploy",
+      "scope": "user",
+      "parse_status": "valid",
+      "is_symlink": false,
+      "variant_label": "B",
+      "agent_entrypoints": [
+        ".kiro/skills/deploy"
+      ]
+    }
+  ],
+  "resolutions": [
+    {
+      "skill": "deploy",
+      "agent": "kiro",
+      "cwd": "project",
+      "headline": "ACTIVE",
+      "candidates": [
+        {
+          "state": "ACTIVE",
+          "canonical_path": "project/.kiro/skills/deploy",
+          "entrypoint_path": "project/.kiro/skills/deploy",
+          "scope": "project",
+          "visibility": "active_root",
+          "collision": "winning_entry",
+          "variant_label": "A",
+          "rule_id": "kiro_workspace_skills",
+          "reason": "Highest-priority copy (Workspace Kiro deploy.)."
+        },
+        {
+          "state": "SHADOWED",
+          "canonical_path": ".kiro/skills/deploy",
+          "entrypoint_path": ".kiro/skills/deploy",
+          "scope": "user",
+          "visibility": "active_root",
+          "collision": "suppressed_shadow",
+          "variant_label": "B",
+          "rule_id": "kiro_workspace_skills",
+          "reason": "Suppressed by the higher-priority copy in the project root .kiro/skills."
+        }
+      ]
+    },
+    {
+      "skill": "mismatch",
+      "agent": "kiro",
+      "cwd": "project",
+      "headline": "INVALID",
+      "candidates": [
+        {
+          "state": "INVALID",
+          "canonical_path": "project/.kiro/skills/mismatch",
+          "entrypoint_path": "project/.kiro/skills/mismatch",
+          "scope": "project",
+          "visibility": "active_root",
+          "collision": "unverified_policy",
+          "variant_label": "A",
+          "rule_id": "kiro_name_directory_mismatch",
+          "reason": "Kiro requires the frontmatter name to match the folder name."
+        }
+      ]
+    }
+  ]
+}

@@ -71,6 +71,11 @@ streams are interactive. Use `skill-lens --plain` for command help.
 Every command supports `--json`. Doctor findings in JSON include a
 nullable `suggestion` field. Suggestions are advice you can act on yourself.
 
+Known agents currently include Antigravity CLI, Claude Code, OpenAI Codex,
+DSH, Gemini CLI, Grok CLI, Kiro IDE, Oh My Pi, OpenCode V2, Pi Agent, Qoder
+CLI and Windsurf. `skill-lens agents` prints each agent's precedence policy,
+root count, evidence and source.
+
 ```sh
 skill-lens report --agent claude --agent codex
 skill-lens report --json --output diagnostics.json

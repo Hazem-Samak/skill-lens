@@ -1,0 +1,135 @@
+{
+  "schema_version": 1,
+  "scenario": "gemini_precedence",
+  "description": "Gemini CLI prefers workspace over user and .agents/skills over .gemini/skills within a tier; skills.disabled names are case-insensitive.",
+  "installations": [
+    {
+      "name": "deploy",
+      "canonical_path": "project/.agents/skills/deploy",
+      "scope": "project",
+      "parse_status": "valid",
+      "is_symlink": false,
+      "variant_label": "A",
+      "agent_entrypoints": [
+        "project/.agents/skills/deploy"
+      ]
+    },
+    {
+      "name": "deploy",
+      "canonical_path": "project/.gemini/skills/deploy",
+      "scope": "project",
+      "parse_status": "valid",
+      "is_symlink": false,
+      "variant_label": "B",
+      "agent_entrypoints": [
+        "project/.gemini/skills/deploy"
+      ]
+    },
+    {
+      "name": "deploy",
+      "canonical_path": ".agents/skills/deploy",
+      "scope": "user",
+      "parse_status": "valid",
+      "is_symlink": false,
+      "variant_label": "C",
+      "agent_entrypoints": [
+        ".agents/skills/deploy"
+      ]
+    },
+    {
+      "name": "deploy",
+      "canonical_path": ".gemini/skills/deploy",
+      "scope": "user",
+      "parse_status": "valid",
+      "is_symlink": false,
+      "variant_label": "D",
+      "agent_entrypoints": [
+        ".gemini/skills/deploy"
+      ]
+    },
+    {
+      "name": "paused",
+      "canonical_path": ".gemini/skills/paused",
+      "scope": "user",
+      "parse_status": "valid",
+      "is_symlink": false,
+      "variant_label": "A",
+      "agent_entrypoints": [
+        ".gemini/skills/paused"
+      ]
+    }
+  ],
+  "resolutions": [
+    {
+      "skill": "deploy",
+      "agent": "gemini",
+      "cwd": "project",
+      "headline": "ACTIVE",
+      "candidates": [
+        {
+          "state": "ACTIVE",
+          "canonical_path": "project/.agents/skills/deploy",
+          "entrypoint_path": "project/.agents/skills/deploy",
+          "scope": "project",
+          "visibility": "active_root",
+          "collision": "winning_entry",
+          "variant_label": "A",
+          "rule_id": "gemini_workspace_agent_skills_alias",
+          "reason": "Highest-priority copy (workspace-alias deploy.)."
+        },
+        {
+          "state": "SHADOWED",
+          "canonical_path": "project/.gemini/skills/deploy",
+          "entrypoint_path": "project/.gemini/skills/deploy",
+          "scope": "project",
+          "visibility": "active_root",
+          "collision": "suppressed_shadow",
+          "variant_label": "B",
+          "rule_id": "gemini_workspace_agent_skills_alias",
+          "reason": "Suppressed by the higher-priority copy in the project root .agents/skills."
+        },
+        {
+          "state": "SHADOWED",
+          "canonical_path": ".agents/skills/deploy",
+          "entrypoint_path": ".agents/skills/deploy",
+          "scope": "user",
+          "visibility": "active_root",
+          "collision": "suppressed_shadow",
+          "variant_label": "C",
+          "rule_id": "gemini_workspace_agent_skills_alias",
+          "reason": "Suppressed by the higher-priority copy in the project root .agents/skills."
+        },
+        {
+          "state": "SHADOWED",
+          "canonical_path": ".gemini/skills/deploy",
+          "entrypoint_path": ".gemini/skills/deploy",
+          "scope": "user",
+          "visibility": "active_root",
+          "collision": "suppressed_shadow",
+          "variant_label": "D",
+          "rule_id": "gemini_workspace_agent_skills_alias",
+          "reason": "Suppressed by the higher-priority copy in the project root .agents/skills."
+        }
+      ]
+    },
+    {
+      "skill": "paused",
+      "agent": "gemini",
+      "cwd": "project",
+      "headline": "DISABLED",
+      "candidates": [
+        {
+          "state": "DISABLED",
+          "canonical_path": ".gemini/skills/paused",
+          "entrypoint_path": ".gemini/skills/paused",
+          "scope": "user",
+          "visibility": "disabled",
+          "collision": "unverified_policy",
+          "variant_label": "A",
+          "rule_id": "gemini_skills_disabled",
+          "reason": "Disabled by agent configuration override."
+        }
+      ]
+    }
+  ]
+}
