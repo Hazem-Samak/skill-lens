@@ -50,9 +50,8 @@ def scan_summary_text(
         first = f"Found {copy_text} across {agent_text}."
     unreadable_count = unreadable if isinstance(unreadable, int) else len(unreadable)
     if unreadable_count > 0:
-        verb = "was" if unreadable_count == 1 else "were"
-        root_text = _count_word(unreadable_count, "root")
-        second = f"{root_text} {verb} unreadable, so totals may be incomplete."
+        folder_text = _count_word(unreadable_count, "folder")
+        second = f"{folder_text} could not be read, so totals may be incomplete."
         return f"{first} {second}"
     return first
 

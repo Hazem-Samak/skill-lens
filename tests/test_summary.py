@@ -60,12 +60,12 @@ def test_scan_summary_singular_zero_filtered_and_unreadable() -> None:
     )
     assert (
         scan_summary_text(_summary(3, 2), unreadable=1) == "Found 3 skill copies across 2 agents. "
-        "1 root was unreadable, so totals may be incomplete."
+        "1 folder could not be read, so totals may be incomplete."
     )
     assert (
         scan_summary_text(_summary(1, 1), unreadable=[{"path": "a"}, {"path": "b"}], filtered=True)
         == "Showing 1 skill copy across 1 agent for the active filters. "
-        "2 roots were unreadable, so totals may be incomplete."
+        "2 folders could not be read, so totals may be incomplete."
     )
 
 
@@ -83,7 +83,7 @@ def test_scan_summary_distinguishes_reach_from_detection_without_agents() -> Non
     assert scan_summary_text(_summary(1, 0), filtered=True, unreadable=1) == (
         "Showing 1 skill copy for the active filters; "
         "it is reachable, but no agents are detected. "
-        "1 root was unreadable, so totals may be incomplete."
+        "1 folder could not be read, so totals may be incomplete."
     )
 
 
@@ -293,7 +293,7 @@ def test_home_header_reports_unreadable_roots_without_claiming_complete(
             app.controller.current = dataclasses.replace(snapshot, scan=scan)
             home.sync_from_controller()
             title = str(home.query_one("#home-title", Static).content)
-            assert "1 root was unreadable, so totals may be incomplete." in title
+            assert "1 folder could not be read, so totals may be incomplete." in title
             await pilot.press("q")
 
     asyncio.run(_run())
