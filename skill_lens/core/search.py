@@ -208,20 +208,95 @@ def refit_at(excerpt: str, offset: int, width: int) -> str:
     return _window_at(excerpt, offset, width=width, lead=4)[0]
 
 
+#: Raw characters scanned per chunk when cleaning the prefix before a match.
+_SNIPPET_PREFIX_CHUNK = 8192
+
+
 def _snippet_at_folded(text: str, folded_offset: int) -> tuple[str, int | None]:
-    """Excerpt around an event's folded offset without re-finding its token."""
+    """Excerpt around an event's folded offset without re-finding its token.
+
+    The line before the match can be megabytes long, so it is collapsed in
+    bounded chunks from the line boundary rather than copied and regex-cleaned
+    as one string. Only the last ``SNIPPET_WIDTH`` cleaned characters before
+    the match are kept for the window; the bounded lookahead after the match is
+    cleaned separately. Whitespace and control runs that cross chunk, prefix or
+    lookahead boundaries are still collapsed to one space, exactly like
+    ``_clean`` on the old whole-line slice, so excerpts, ellipses and offsets
+    stay unchanged.
+    """
     if not text:
         return "", None
     original = _original_offset(text, folded_offset)
     start = text.rfind("\n", 0, original) + 1
-    source = text[start : original + _SNIPPET_SOURCE_LOOKAHEAD]
-    cleaned = _clean(source)
-    if not cleaned:
+    keep = SNIPPET_WIDTH + 1
+    total_len = 0
+    suffix = ""
+    starts_space = False
+    pending_space = False
+    seen_output = False
+    position = start
+    while position < original:
+        raw_chunk = text[position : min(original, position + _SNIPPET_PREFIX_CHUNK)]
+        position += len(raw_chunk)
+        chunk = _SPACES.sub(" ", _CONTROL.sub(" ", raw_chunk))
+        if pending_space and chunk.startswith(" "):
+            chunk = chunk[1:]
+        if not chunk:
+            continue
+        if not seen_output:
+            starts_space = chunk.startswith(" ")
+            seen_output = True
+        total_len += len(chunk)
+        suffix = chunk[-keep:] if len(chunk) >= keep else (suffix + chunk)[-keep:]
+        pending_space = chunk.endswith(" ")
+    ends_space = pending_space and total_len > 0
+    prefix_lstrip_len = total_len - (1 if starts_space else 0)
+    if starts_space and total_len <= keep and suffix:
+        suffix = suffix[1:]
+
+    tail_raw = text[original : original + _SNIPPET_SOURCE_LOOKAHEAD]
+    tail_collapsed = _SPACES.sub(" ", _CONTROL.sub(" ", tail_raw))
+    merge = total_len > 0 and ends_space and tail_collapsed.startswith(" ")
+    tail_after_merge = tail_collapsed[1:] if merge else tail_collapsed
+    combined_len = prefix_lstrip_len + len(tail_after_merge)
+    lead_strip = 1 if prefix_lstrip_len == 0 and tail_after_merge.startswith(" ") else 0
+    if tail_after_merge:
+        combined_ends_space = tail_after_merge.endswith(" ")
+    else:
+        combined_ends_space = prefix_lstrip_len > 0 and ends_space
+    trail_strip = 1 if combined_ends_space else 0
+    cleaned_len = max(0, combined_len - lead_strip - trail_strip)
+    if cleaned_len == 0:
         return "", None
-    raw_match = original - start
-    prefix = _SPACES.sub(" ", _CONTROL.sub(" ", source[:raw_match])).lstrip()
-    at = min(len(prefix), len(cleaned))
-    return _window_at(cleaned, at)
+    at = min(prefix_lstrip_len, cleaned_len)
+    prefix_trailing_strip = (
+        trail_strip and not tail_after_merge and prefix_lstrip_len > 0 and ends_space
+    )
+    if prefix_trailing_strip and suffix:
+        suffix = suffix[:-1]
+    suffix = suffix[-SNIPPET_WIDTH:]
+    cleaned_prefix_len = prefix_lstrip_len - (1 if prefix_trailing_strip else 0)
+    context_start = cleaned_prefix_len - len(suffix)
+    bounded = suffix + tail_after_merge
+    if lead_strip and bounded:
+        bounded = bounded[1:]
+    if trail_strip and tail_after_merge and bounded:
+        bounded = bounded[:-1]
+    if cleaned_len <= SNIPPET_WIDTH:
+        return bounded, at
+    window_start = max(0, at - _SNIPPET_LEAD)
+    window_end = window_start + SNIPPET_WIDTH
+    if window_end > cleaned_len:
+        window_end = cleaned_len
+        window_start = window_end - SNIPPET_WIDTH
+    local_start = window_start - context_start
+    local_end = window_end - context_start
+    segment = bounded[local_start:local_end]
+    if window_start > 0:
+        segment = _ELLIPSIS + segment[1:]
+    if window_end < cleaned_len:
+        segment = segment[:-1] + _ELLIPSIS
+    return segment, at - window_start
 
 
 def _require_agent(agent_id: str, agents: dict[str, AgentDefinition]) -> AgentDefinition:

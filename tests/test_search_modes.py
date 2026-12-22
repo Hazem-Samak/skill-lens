@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import tracemalloc
 from pathlib import Path
 
 import pytest
@@ -10,9 +11,13 @@ from rich.console import Console
 
 import skill_lens.core.search as search_module
 from skill_lens.cli import app
+from skill_lens.core import paths
+from skill_lens.core.discovery import discover
 from skill_lens.core.search import SNIPPET_WIDTH, build_search_report, run_search
+from skill_lens.registry.loader import load_registry
 from skill_lens.render import render_search
 from tests.fixtures.builders import make_skill, symlink
+from tests.fixtures.oshelpers import set_test_home
 from tests.fixtures.plain_runner import PlainRunner
 
 runner = PlainRunner()
@@ -176,6 +181,45 @@ def test_fuzzy_text_marks_approximate_hit_and_excerpt_shows_earliest_word(
     multi_hit = next(hit for hit in multi if hit["name"] == "multi")
     assert "beta" in multi_hit["snippet"]
     assert len(multi_hit["snippet"]) <= SNIPPET_WIDTH
+
+
+@pytest.mark.parametrize("n", [32768, 524288, 2097152])
+def test_new_mode_excerpt_memory_stays_bounded_on_a_long_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, n: int
+) -> None:
+    """A multi-megabyte line before a new-mode match must not be copied/cleaned."""
+    home = (tmp_path / f"home-{n}").resolve()
+    home.mkdir()
+    set_test_home(monkeypatch, home)
+    paths.set_sandbox(home)
+    try:
+        make_skill(
+            home / ".claude" / "skills" / "ship",
+            "ship",
+            "Deploy",
+            body="a " * n + "release notes",
+        )
+        registry = load_registry()
+        index = discover(home, home, registry)
+        tracemalloc.start()
+        try:
+            report = build_search_report(
+                "notes release", home, home, index=index, registry=registry
+            )
+            _current, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+    finally:
+        paths.set_sandbox(None)
+
+    assert len(report.results) == 1
+    hit = report.results[0]
+    assert hit.name == "ship"
+    assert hit.snippet.startswith("…")
+    assert hit.snippet.endswith("release notes")
+    assert len(hit.snippet) == SNIPPET_WIDTH
+    assert hit.snippet_match_offset == 67
+    assert peak < 1_000_000, f"new-mode excerpt allocated {peak} bytes for {n} raw chars"
 
 
 def test_alias_split_and_actual_matching_alias_state(mock_home: Path) -> None:
