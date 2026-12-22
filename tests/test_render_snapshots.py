@@ -69,33 +69,10 @@ def _render(renderer: Callable[..., None], model: object) -> str:
     return console.export_text()
 
 
-def _render_width(renderer: Callable[..., None], model: object, width: int) -> str:
-    """Render at an explicit width (for fallback/wide diff snapshots)."""
-    console = Console(
-        record=True,
-        width=width,
-        no_color=True,
-        force_terminal=False,
-        highlight=False,
-    )
-    assert console.width == width
-    renderer(model, console)
-    return console.export_text()
-
-
-def _check(
-    name: str,
-    update: bool,
-    render: Callable[[], str],
-    home: Path,
-    *,
-    trim_trailing_blank: bool = False,
-) -> str:
+def _check(name: str, update: bool, render: Callable[[], str], home: Path) -> str:
     """Compare a rendered snapshot against its golden, or rewrite the golden."""
     path = SNAPSHOT_DIR / f"{name}.txt"
     rendered = render()
-    if trim_trailing_blank:
-        rendered = rendered.rstrip("\n") + "\n"
     if update:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(rendered, encoding="utf-8")
@@ -313,11 +290,45 @@ def test_diff_snapshot_keeps_markup_in_content_literal(
     assert "[link=http://example.test]click[/link]" in rendered
 
 
+SIDE_BY_SIDE_SNAPSHOT_DIR = SNAPSHOT_DIR / "side_by_side"
+
+
+def _render_width(renderer: Callable[..., None], model: object, width: int) -> str:
+    """Render at an explicit width (for fallback/wide diff snapshots)."""
+    console = Console(
+        record=True,
+        width=width,
+        no_color=True,
+        force_terminal=False,
+        highlight=False,
+    )
+    assert console.width == width
+    renderer(model, console)
+    return console.export_text()
+
+
+def _check_side_by_side(name: str, update: bool, render: Callable[[], str], home: Path) -> str:
+    """Compare a dedicated side-by-side snapshot; trim blank edge spaces only."""
+    path = SIDE_BY_SIDE_SNAPSHOT_DIR / f"{name}.txt"
+    rendered = "\n".join(line.rstrip() for line in render().splitlines()).strip("\n") + "\n"
+    if update:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(rendered, encoding="utf-8")
+        return rendered
+    assert path.exists(), f"missing snapshot {path.name}; run with --update-snapshots"
+    assert rendered == path.read_text(encoding="utf-8"), (
+        f"snapshot {path.name} changed. Review the difference, then re-run with "
+        "--update-snapshots if the new output is correct."
+    )
+    assert str(home) not in rendered, "a snapshot must not embed a machine path"
+    return rendered
+
+
 def test_diff_side_by_side_snapshot(mock_home: Path, update_snapshots: bool) -> None:
     """Issue #24: the same DiffReport laid out in two columns at 100 columns."""
     build_scenario("variant_hash_detection", mock_home)
     home = mock_home.resolve()
-    _check(
+    _check_side_by_side(
         "diff_side_by_side_variant_hash_detection",
         update_snapshots,
         lambda: _render_width(
@@ -326,7 +337,6 @@ def test_diff_side_by_side_snapshot(mock_home: Path, update_snapshots: bool) -> 
             SNAPSHOT_WIDTH,
         ),
         home,
-        trim_trailing_blank=True,
     )
 
 
@@ -355,7 +365,7 @@ def test_diff_side_by_side_edge_snapshot(mock_home: Path, update_snapshots: bool
         "+++ literal header\nplain\nnew one\nlast\n+++ added line\n",
         encoding="utf-8",
     )
-    _check(
+    _check_side_by_side(
         "diff_side_by_side_edge_cases",
         update_snapshots,
         lambda: _render_width(
@@ -364,7 +374,6 @@ def test_diff_side_by_side_edge_snapshot(mock_home: Path, update_snapshots: bool
             SNAPSHOT_WIDTH,
         ),
         home,
-        trim_trailing_blank=True,
     )
 
 

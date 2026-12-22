@@ -33,30 +33,25 @@ from skill_lens.core.discovery import (
     RootHit,
     find_walk_boundary,
 )
-from skill_lens.core.system import installer_lockfile
+from skill_lens.core.system import _json_nesting_within_limit, installer_lockfile
 from skill_lens.models.enums import (
     InvocationPolicy,
     LoadabilityStatus,
     ParseStatus,
     PermissionEffect,
 )
-from skill_lens.models.parsing import ERR_MISSING_DESCRIPTION, ERR_MISSING_FRONTMATTER
+from skill_lens.models.parsing import ERR_MISSING_DESCRIPTION, ERR_MISSING_FRONTMATTER, ParseResult
 from skill_lens.registry.loader import AgentDefinition
 
 if TYPE_CHECKING:
     from skill_lens.core.snapshot_models import CapturedInput
 
 
-def strip_jsonc_comments_and_trailing_commas(
-    text: str, *, strip_trailing_commas: bool = True
-) -> str:
+def strip_jsonc_comments_and_trailing_commas(text: str) -> str:
     """Pure, string-aware preprocessor for JSONC text.
 
     Strips // line comments and /* ... */ block comments outside string literals.
-    When ``strip_trailing_commas`` is true (the default), strips trailing commas
-    before } and ] outside string literals. Gemini CLI's ``strip-json-comments``
-    accepts comments without accepting trailing commas, so its decoder passes
-    false to keep malformed JSON malformed.
+    Strips trailing commas before } and ] outside string literals.
     Does not alter https:// or other characters within string literals.
     """
     out: list[str] = []
@@ -98,7 +93,7 @@ def strip_jsonc_comments_and_trailing_commas(
                 i += 2
                 continue
 
-        if c == "," and strip_trailing_commas:
+        if c == ",":
             j = i + 1
             is_trailing = False
             while j < n:
@@ -372,6 +367,57 @@ def decode_opencode_permissions(data: bytes | None) -> list[OpenCodePermissionRu
 # --- 3b. Gemini CLI settings decoder ---------------------------------------
 
 
+def _strip_gemini_jsonc_comments(text: str) -> str:
+    """Strip // and /* */ comments outside strings, keeping commas literal.
+
+    Gemini CLI's ``strip-json-comments`` accepts comments but not trailing
+    commas, so its decoder lets :func:`json.loads` reject trailing commas.
+    """
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    in_string = False
+    escape = False
+
+    while i < n:
+        c = text[i]
+        if in_string:
+            out.append(c)
+            if escape:
+                escape = False
+            elif c == "\\":
+                escape = True
+            elif c == '"':
+                in_string = False
+            i += 1
+            continue
+
+        if c == '"':
+            in_string = True
+            out.append(c)
+            i += 1
+            continue
+
+        if c == "/" and i + 1 < n:
+            next_c = text[i + 1]
+            if next_c == "/":
+                i += 2
+                while i < n and text[i] != "\n":
+                    i += 1
+                continue
+            elif next_c == "*":
+                i += 2
+                while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
+                    i += 1
+                i += 2
+                continue
+
+        out.append(c)
+        i += 1
+
+    return "".join(out)
+
+
 def decode_gemini_settings_with_status(
     data: bytes | None,
 ) -> tuple[tuple[str, ...], bool | None, str | None]:
@@ -388,9 +434,11 @@ def decode_gemini_settings_with_status(
         return (), None, "malformed"
     try:
         text = data.decode("utf-8")
-        clean_text = strip_jsonc_comments_and_trailing_commas(text, strip_trailing_commas=False)
+        clean_text = _strip_gemini_jsonc_comments(text)
+        if not _json_nesting_within_limit(clean_text):
+            return (), None, "malformed"
         parsed = json.loads(clean_text)
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return (), None, "malformed"
     if not isinstance(parsed, dict):
         return (), None, "malformed"
@@ -422,6 +470,32 @@ def decode_gemini_settings_with_status(
 
 
 # --- 4. Agent-Specific Loadability & Portability Separation ----------------
+
+
+_KIRO_NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-")
+
+
+def kiro_name_invalid_reason(parse: ParseResult | None) -> str | None:
+    """Return Kiro's documented identity/format failure, or ``None`` if valid."""
+    if (
+        parse is None
+        or not parse.frontmatter_name
+        or parse.frontmatter_name != parse.directory_name
+    ):
+        return "Kiro requires the frontmatter name to match the folder name"
+    name = parse.frontmatter_name
+    if (
+        len(name) > 64
+        or name.startswith("-")
+        or name.endswith("-")
+        or "--" in name
+        or any(ch not in _KIRO_NAME_CHARS for ch in name)
+    ):
+        return (
+            "Kiro requires lowercase letters, numbers and hyphens only "
+            "(max 64 characters, no leading, trailing or repeated hyphens)"
+        )
+    return None
 
 
 def is_loadable_for_agent(
@@ -498,13 +572,10 @@ def is_loadable_for_agent(
     # 5. Agent-specific identity rules documented by the vendor loader.
     if agent.id == "gemini" and not parse.frontmatter_name:
         return LoadabilityStatus.INVALID, "Gemini CLI requires a frontmatter name"
-    if agent.id == "kiro" and (
-        not parse.frontmatter_name or parse.frontmatter_name != parse.directory_name
-    ):
-        return (
-            LoadabilityStatus.INVALID,
-            "Kiro requires the frontmatter name to match the folder name",
-        )
+    if agent.id == "kiro":
+        reason = kiro_name_invalid_reason(parse)
+        if reason is not None:
+            return LoadabilityStatus.INVALID, reason
 
     return LoadabilityStatus.LOADABLE, None
 

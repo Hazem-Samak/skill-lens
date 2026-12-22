@@ -27,7 +27,10 @@ source = "https://kiro.dev/docs/skills/"
 #   Kiro; static discovery assumes the scanned workspace is trusted.
 # - A frontmatter `name` that does not match the folder name is reported as
 #   INVALID (loadability invalid, rule kiro_name_directory_mismatch) rather
-#   than silently resolved under a guessed identity.
+#   than silently resolved under a guessed identity. A matching name that
+#   breaks the documented 1-64 lowercase ASCII letter/digit/hyphen rule (or
+#   the linked Agent Skills rule against leading, trailing or consecutive
+#   hyphens) is INVALID with rule kiro_name_format_invalid.
 #
 # Static discovery limits: workspace means the scan's effective cwd
 # (walk_boundary = "workspace_root"), with no invented upward parent walk.

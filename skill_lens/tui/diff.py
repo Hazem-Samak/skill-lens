@@ -44,11 +44,8 @@ from skill_lens.presentation import (
     BINARY_MARKER,
     COPIES_LABEL,
     NOTE_LABEL,
-    SIDE_BY_SIDE_FALLBACK_NOTICE,
-    SIDE_BY_SIDE_MIN_WIDTH,
     HeadingParts,
     NoticeParts,
-    SideBySideLine,
     baseline_text,
     copy_body,
     copy_heading,
@@ -59,8 +56,13 @@ from skill_lens.presentation import (
     not_found_message,
     report_truncation_notice,
     safe_display_text,
-    side_by_side_file_lines,
     unified_text,
+)
+from skill_lens.presentation.side_by_side import (
+    SIDE_BY_SIDE_FALLBACK_NOTICE,
+    SIDE_BY_SIDE_MIN_WIDTH,
+    SideBySideLine,
+    side_by_side_file_lines,
 )
 from skill_lens.tui import clipboard
 from skill_lens.tui.help import HelpContext, HelpRow

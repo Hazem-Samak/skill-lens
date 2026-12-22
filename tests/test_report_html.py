@@ -21,7 +21,8 @@ from skill_lens.models.compare import CompareEntry, CompareReport
 from skill_lens.models.doctor import DoctorFinding, DoctorReport
 from skill_lens.models.enums import CompareRelation, Evidence, Severity
 from skill_lens.models.report import ReportMeta, ReportModel
-from skill_lens.presentation import escape_html, html_text, markdown_text
+from skill_lens.presentation.html import escape_html, html_text
+from skill_lens.presentation.report import markdown_text
 from tests.fixtures.farm import build_acceptance_farm
 
 runner = CliRunner()
@@ -462,9 +463,13 @@ def test_cli_html_stdout_and_output_bytes_match_exactly(
 
 
 def test_cli_json_wins_over_both_formats_and_unknown_format_is_usage_error(
-    mock_home: Path,
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     build_acceptance_farm(mock_home)
+    monkeypatch.setattr(
+        report_module, "utc_timestamp", lambda value=None: "2026-11-19T14:20:00+00:00"
+    )
+    monkeypatch.setattr(report_module.platform, "platform", lambda: FIXED_PLATFORM)
     plain = runner.invoke(app, ["report", "--sandbox", str(mock_home), "--json"])
     with_md = runner.invoke(
         app, ["report", "--sandbox", str(mock_home), "--json", "--format", "md"]

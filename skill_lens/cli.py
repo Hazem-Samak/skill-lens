@@ -33,7 +33,8 @@ from skill_lens.core.search import run_search
 from skill_lens.core.snapshot import DEFAULT_MAX_SNAPSHOT_BYTES
 from skill_lens.models import dumps
 from skill_lens.models.enums import Severity
-from skill_lens.presentation import agents_payload, html_text, markdown_text
+from skill_lens.presentation import agents_payload, markdown_text
+from skill_lens.presentation.html import html_text
 from skill_lens.registry.loader import AgentDefinition, list_agents, load_registry
 from skill_lens.render import (
     _safe,

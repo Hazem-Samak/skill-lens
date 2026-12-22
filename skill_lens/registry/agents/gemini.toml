@@ -23,17 +23,22 @@ source = "https://geminicli.com/docs/cli/skills/"
 #   https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/config/storage.ts
 #   shows getUserSkillsDir()/getUserAgentSkillsDir() and
 #   getProjectSkillsDir()/getProjectAgentSkillsDir() (targetDir = process cwd).
-# - Identity/settings implementation checked 2026-12-21:
+# - Identity/settings implementation checked 2026-12-21/22:
 #   https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/skills/skillLoader.ts
 #   loads SKILL.md / */SKILL.md and names the skill from frontmatter `name`
-#   (sanitising a few characters); it requires frontmatter `name` and
-#   `description`. The settings schema/docs
+#   (sanitising `: \\ / < > * ? " |` to `-`); it requires frontmatter `name` and
+#   `description`. Skill Lens models that sanitized name for Gemini lookup and
+#   disabled matching. Static discovery models `*/SKILL.md` directory skills
+#   only: a root `SKILL.md` directly inside a skills directory is an
+#   unsupported form and is not discovered. The settings schema/docs
 #   https://geminicli.com/docs/reference/configuration/ define
 #   skills.disabled (string array) and skills.enabled (boolean); skillManager
 #   setDisabledSkills compares disabled names case-insensitively against the
 #   effective skill name. skills.disabled merges as a UNION across user and
 #   workspace settings and skills.enabled is last-wins (workspace over user);
-#   comments are accepted via strip-json-comments but trailing commas are not.
+#   comments are accepted via strip-json-comments but trailing commas are not,
+#   and settings nested more than 64 containers deep are malformed via an
+#   iterative pre-decode guard independent of Python's JSON recursion limit.
 #
 # Static discovery limits (not guessed): workspace means the scan's effective
 # cwd (walk_boundary = "workspace_root"); Skill Lens does not invent upward

@@ -7,6 +7,7 @@ discovery boundaries for both additions.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -218,6 +219,80 @@ def test_gemini_settings_decoder_is_tolerant_only_where_vendor_is(
     assert decode_gemini_settings_with_status(body) == expected
 
 
+def test_gemini_settings_nesting_bound_comments_strings_and_decoder_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import skill_lens.core.config as config_module
+
+    at_limit = "[" * 63 + "0" + "]" * 63
+    over_limit = "[" * 64 + "0" + "]" * 64
+    brackets = "[" * 2000 + "]" * 2000
+    valid = (
+        '// comment quote " and ' + brackets + "\n"
+        '/* block quote " and ' + brackets + " */\n"
+        "{\n"
+        '  "skills": {"disabled": ["deploy"], "enabled": true},\n'
+        '  "url": "https://example.test",\n'
+        '  "note": ' + json.dumps('escaped "quotes" \\ slash ' + brackets) + ",\n"
+        '  "extra": ' + at_limit + "\n"
+        "}\n"
+    ).encode()
+    assert decode_gemini_settings_with_status(valid) == (("deploy",), True, None)
+    rejected = ('// comment quote "\n{"ignored":' + over_limit + "}").encode()
+    assert decode_gemini_settings_with_status(rejected) == ((), None, "malformed")
+    deep = ('{"ignored":' + "[" * 10000 + "]" * 10000 + "}").encode()
+    assert decode_gemini_settings_with_status(deep) == ((), None, "malformed")
+
+    calls = 0
+    original_loads = config_module.json.loads
+
+    def counting_loads(*args: object, **kwargs: object) -> object:
+        nonlocal calls
+        calls += 1
+        return original_loads(*args, **kwargs)
+
+    monkeypatch.setattr(config_module.json, "loads", counting_loads)
+    assert decode_gemini_settings_with_status(rejected) == ((), None, "malformed")
+    assert calls == 0
+    assert decode_gemini_settings_with_status(b'{"skills": {"enabled": false}}') == (
+        (),
+        False,
+        None,
+    )
+    assert calls == 1
+
+    def raise_recursion(*args: object, **kwargs: object) -> object:
+        raise RecursionError
+
+    monkeypatch.setattr(config_module.json, "loads", raise_recursion)
+    assert decode_gemini_settings_with_status(b'{"skills": {"disabled": ["deploy"]}}') == (
+        (),
+        None,
+        "malformed",
+    )
+
+
+def test_gemini_deep_settings_do_not_crash_resolve_or_capture(
+    mock_home: Path,
+) -> None:
+    home = mock_home.resolve()
+    project = home / "project"
+    (project / ".git").mkdir(parents=True)
+    make_skill(project / ".gemini" / "skills" / "deploy", "deploy", "Gemini deploy.")
+    write_text(
+        home / ".gemini" / "settings.json",
+        '{"ignored":' + "[" * 10000 + "]" * 10000 + "}",
+    )
+    controls = resolve_agent_controls(load_agent("gemini"), home, project)
+    assert any("Malformed Gemini" in error for error in controls.errors)
+    report = resolve_skill("deploy", "gemini", project, home)
+    assert report.headline is HeadlineState.ACTIVE
+    assert report.candidates[0].permission is PermissionEffect.UNKNOWN
+    snapshot = capture_session(generation=1, home=home, cwd=project)
+    assert snapshot.resolved_controls["gemini"].errors
+    assert str(home / ".gemini" / "settings.json") in snapshot.config_inputs
+
+
 def test_gemini_malformed_settings_mark_control_confidence_unknown(
     mock_home: Path,
 ) -> None:
@@ -244,6 +319,37 @@ def test_gemini_requires_frontmatter_name(mock_home: Path) -> None:
     assert candidate.loadability is LoadabilityStatus.INVALID
     assert "frontmatter name" in candidate.reason
     assert candidate.invocation.value == "none"
+
+
+def test_gemini_sanitizes_special_name_characters_and_documents_root_skill_limit(
+    mock_home: Path,
+) -> None:
+    home = mock_home.resolve()
+    make_skill(home / ".gemini" / "skills" / "ship", "tools:ship", "Colon skill.")
+    report = resolve_skill("tools-ship", "gemini", home, home)
+    assert report.headline is HeadlineState.ACTIVE
+    assert report.candidates[0].installation.entrypoint_path == str(
+        home / ".gemini" / "skills" / "ship"
+    )
+    assert resolve_skill("tools:ship", "gemini", home, home).found is False
+    write_text(
+        home / ".gemini" / "settings.json",
+        '{"skills": {"disabled": ["tools-ship"]}}',
+    )
+    disabled = resolve_skill("tools-ship", "gemini", home, home)
+    assert disabled.headline is HeadlineState.DISABLED
+    assert disabled.candidates[0].rule_id == "gemini_skills_disabled"
+    # The vendor loader globs a root SKILL.md too; directory-only static
+    # discovery documents that unsupported form instead of claiming it.
+    write_text(
+        home / ".gemini" / "skills" / "SKILL.md",
+        "---\nname: native\ndescription: Root skill.\n---\n# Body\n",
+    )
+    assert resolve_skill("native", "gemini", home, home).found is False
+    toml = (
+        Path(__file__).parent.parent / "skill_lens" / "registry" / "agents" / "gemini.toml"
+    ).read_text(encoding="utf-8")
+    assert "root `SKILL.md`" in toml
 
 
 def test_gemini_alias_reach_never_detects_or_breaks_other_agents(
@@ -352,6 +458,35 @@ def test_kiro_name_directory_mismatch_and_missing_name_are_invalid(
     assert missing.headline is HeadlineState.INVALID
     assert missing.candidates[0].rule_id == "kiro_name_directory_mismatch"
     assert missing.candidates[0].loadability is LoadabilityStatus.INVALID
+
+
+def test_kiro_name_format_rules_and_matching_folder(mock_home: Path) -> None:
+    home = mock_home.resolve()
+    project = home / "project"
+    (project / ".git").mkdir(parents=True)
+    for name in ("valid", "deploy-2", "a" * 64):
+        make_skill(project / ".kiro" / "skills" / name, name, f"Valid {name}.")
+        report = resolve_skill(name, "kiro", project, home)
+        assert report.headline is HeadlineState.ACTIVE
+        assert report.candidates[0].rule_id == "kiro_workspace_skills"
+        assert report.candidates[0].loadability is LoadabilityStatus.LOADABLE
+    for name in (
+        "Bad_NAME",
+        "UPPER",
+        "under_score",
+        "bad--name",
+        "-leading",
+        "trailing-",
+        "a" * 65,
+        "with space",
+    ):
+        make_skill(project / ".kiro" / "skills" / name, name, f"Invalid {name}.")
+        report = resolve_skill(name, "kiro", project, home)
+        assert report.headline is HeadlineState.INVALID, name
+        candidate = report.candidates[0]
+        assert candidate.rule_id == "kiro_name_format_invalid", name
+        assert candidate.loadability is LoadabilityStatus.INVALID, name
+        assert "lowercase letters, numbers and hyphens" in candidate.reason, name
 
 
 def test_gemini_settings_captured_session_parity_and_sandbox_boundary(

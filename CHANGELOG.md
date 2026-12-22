@@ -112,10 +112,14 @@ dated evidence below distinguishes those results from the historical records.
   shared `.agents/skills` directory alone. Kiro IDE models the default agent's
   workspace and global `.kiro/skills` roots with workspace precedence, excludes
   the CLI-only `.agents/skills` alias and custom-agent assumptions, and rejects
-  a declared name that does not match its folder. Both use the cwd-only
-  `workspace_root` boundary without upward walking, preserve existing agents'
-  reach/precedence/detection, and record vendor sources, dates and static
-  discovery limits in registry comments and specification §3.
+  a declared name that does not match its folder or breaks Kiro's lowercase,
+  length or hyphen format rules. Gemini name sanitization is modeled for lookup
+  and disabled matching; root `SKILL.md` is documented as an unsupported static
+  limit, and deeply nested Gemini settings are malformed before decoding on
+  every Python version. Both use the cwd-only `workspace_root` boundary without
+  upward walking, preserve existing agents' reach/precedence/detection, and
+  record vendor sources, dates and static discovery limits in registry comments
+  and specification §3.
 - **Model namespaced coexistence for Oh My Pi (issue #42).** `omp` now uses the
   documented `namespace` coexistence policy: a unique highest-ranked eligible
   copy is `ACTIVE` with `winning_entry` and keeps the bare name, while lower

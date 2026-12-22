@@ -42,8 +42,6 @@ from skill_lens.presentation import (
     NOTE_LABEL,
     RELATION_LABEL,
     SCOPE_LABEL,
-    SIDE_BY_SIDE_FALLBACK_NOTICE,
-    SIDE_BY_SIDE_MIN_WIDTH,
     STATE_MARK,
     STATE_STYLE,
     NoticeParts,
@@ -57,8 +55,12 @@ from skill_lens.presentation import (
     not_found_message,
     report_truncation_notice,
     safe_display_text,
-    side_by_side_file_lines,
     unified_text,
+)
+from skill_lens.presentation.side_by_side import (
+    SIDE_BY_SIDE_FALLBACK_NOTICE,
+    SIDE_BY_SIDE_MIN_WIDTH,
+    side_by_side_file_lines,
 )
 from skill_lens.registry.loader import AgentDefinition
 

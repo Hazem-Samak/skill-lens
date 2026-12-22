@@ -14,7 +14,7 @@ from skill_lens.cli import app
 from skill_lens.core.diff import build_diff_report
 from skill_lens.models.diff import DiffChange, DiffCopy, DiffFile, DiffHunk, DiffReport
 from skill_lens.models.enums import Scope
-from skill_lens.presentation import (
+from skill_lens.presentation.side_by_side import (
     SIDE_BY_SIDE_FALLBACK_NOTICE,
     SIDE_BY_SIDE_MIN_WIDTH,
     display_width,
@@ -225,6 +225,29 @@ def test_layout_wraps_long_path_and_asymmetric_content() -> None:
     assert joined.count("x") == 60 and "-x" in joined
     right = "".join(line.split("│", 1)[1] if "│" in line else "" for line in lines)
     assert right.count("y") == 60 and "+y" in right
+
+
+def test_layout_preserves_right_source_spaces_at_a_wrap_boundary() -> None:
+    base = "+" + "x" * 47
+    without_space = _file("-old", base + "界")
+    with_space = _file("-old", base + " 界")
+
+    def right_reassembly(file: DiffFile) -> str:
+        cells: list[str] = []
+        for row in side_by_side_file_lines(file, 100):
+            if row.kind != "change":
+                continue
+            left, separator, right = row.text.partition("│")
+            assert separator
+            del left
+            cells.append(right[1:] if right.startswith(" ") else right)
+        return "".join(cells)
+
+    assert right_reassembly(without_space) == base + "界"
+    assert right_reassembly(with_space) == base + " 界"
+    assert [row.text for row in side_by_side_file_lines(without_space, 100)] != [
+        row.text for row in side_by_side_file_lines(with_space, 100)
+    ]
 
 
 def test_layout_keeps_windows_separators_and_unicode_paths_literal() -> None:

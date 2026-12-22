@@ -392,6 +392,21 @@ def test_registry_count_matches_the_independent_expectation() -> None:
     assert REQUIRED_REGISTRY_COUNT == EXPECTED_REGISTRY_COUNT
 
 
+def test_phase4_dedicated_snapshot_and_golden_manifests() -> None:
+    side_by_side_snapshots = sorted(
+        path.name for path in (SNAPSHOT_DIR / "side_by_side").glob("*.txt")
+    )
+    assert side_by_side_snapshots == [
+        "diff_side_by_side_edge_cases.txt",
+        "diff_side_by_side_variant_hash_detection.txt",
+    ], f"Unexpected side-by-side snapshots: {side_by_side_snapshots}"
+    registry_goldens = sorted(path.name for path in (GOLDEN_DIR / "registry").glob("*.json"))
+    assert registry_goldens == [
+        "gemini_precedence.json",
+        "kiro_precedence.json",
+    ], f"Unexpected registry golden JSON files: {registry_goldens}"
+
+
 def test_manifest_covers_every_shipped_tui_source_module() -> None:
     """Every ``skill_lens/tui/*.py`` that ships must be in the manifest.
 
@@ -595,7 +610,7 @@ def test_installed_extra_output_parity(mock_home: Path, monkeypatch: pytest.Monk
     """Focused in-process output parity check: verifying core command renders
     and goldens remain unchanged with Textual installed.
 
-    Full comprehensive parity across all 24 snapshots and 20 goldens is executed
+    Full comprehensive parity across all 22 snapshots and 18 goldens is executed
     by the installed wheel packaging lanes in CI and smoke_wheel.py.
     """
     assert importlib.util.find_spec("textual") is not None, (
@@ -665,7 +680,7 @@ def test_installed_extra_output_parity(mock_home: Path, monkeypatch: pytest.Monk
         )
 
         snapshots = list(SNAPSHOT_DIR.glob("*.txt"))
-        assert len(snapshots) == 24, f"Expected 24 snapshots; found {len(snapshots)}"
+        assert len(snapshots) == 22, f"Expected 22 snapshots; found {len(snapshots)}"
 
         goldens = (
             list(GOLDEN_DIR.glob("*.json"))
@@ -673,7 +688,7 @@ def test_installed_extra_output_parity(mock_home: Path, monkeypatch: pytest.Monk
             + list((GOLDEN_DIR / "matrix").glob("*.json"))
             + list((GOLDEN_DIR / "changes").glob("*.json"))
         )
-        assert len(goldens) == 20, f"Expected 18 golden JSON files; found {len(goldens)}"
+        assert len(goldens) == 18, f"Expected 18 golden JSON files; found {len(goldens)}"
     finally:
         paths.set_sandbox(None)
 

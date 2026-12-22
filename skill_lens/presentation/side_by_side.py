@@ -138,12 +138,15 @@ def _column_lines(
     lines: list[SideBySideLine] = []
     for left_row, right_row in zip_longest(left_rows, right_rows, fillvalue=""):
         if right_row:
+            # Keep right-cell source spaces verbatim, including spaces at a
+            # wrap boundary; only the separator padding for an absent right
+            # cell below is trimmed.
             text = _pad(left_row, left_width) + COLUMN_SEPARATOR + right_row
         elif left_row:
             text = _pad(left_row, left_width) + COLUMN_SEPARATOR.rstrip()
         else:
             text = ""
-        lines.append(SideBySideLine(text.rstrip(" "), kind))
+        lines.append(SideBySideLine(text, kind))
     return lines
 
 
