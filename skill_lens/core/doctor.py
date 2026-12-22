@@ -928,16 +928,13 @@ def _uneven_farm_findings(index: DiscoveryIndex | FrozenDiscoveryIndex) -> list[
     return findings
 
 
-_MARKDOWN_TARGET = re.compile(
-    r"!?\[[^\]\n]*\]\(\s*(<[^>\n]+>|[^)\s]+)(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\s*\)"
-)
 _MARKDOWN_DEFINITION = re.compile(
     r"^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*(<[^>\n]+>|[^\s]+)"
     r"(?:[ \t]+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^)\n]*\)))?[ \t]*$",
     re.MULTILINE,
 )
 _QUOTED_TARGET = re.compile(r"\"([^\"\n]+)\"|'([^'\n]+)'")
-_BAD_REFERENCE_CHARS = frozenset("@:?=&#%\\*[]{}")
+_BAD_REFERENCE_CHARS = frozenset("@:?=&#%\\*[]{}$")
 _COMMON_NONFILE_EXTENSIONS = frozenset(
     {"com", "org", "net", "io", "dev", "ai", "co", "edu", "gov", "pl", "uk", "de", "fr", "jp", "cn"}
 )
@@ -1120,9 +1117,16 @@ def _iter_body_lines(body: str, cancelled: Callable[[], bool] | None = None) -> 
 
 
 def _iter_inline_code_spans(
-    line: str, cancelled: Callable[[], bool] | None = None
+    line: str,
+    cancelled: Callable[[], bool] | None = None,
+    unmatched: list[str | None] | None = None,
 ) -> Iterator[tuple[int, int]]:
-    """Yield inline code spans lazily so long example lines stay bounded."""
+    """Yield inline code spans lazily so long example lines stay bounded.
+
+    An opener with no matching closer on this line is treated as a conservative
+    span through the line end and recorded in ``unmatched`` so following lines
+    can stay skipped until the matching multiline fence closes it.
+    """
     index = 0
     length = len(line)
     while index < length:
@@ -1136,28 +1140,127 @@ def _iter_inline_code_spans(
         fence = "`" * (run_end - index)
         close = line.find(fence, run_end)
         if close < 0:
+            if unmatched is not None:
+                unmatched[0] = fence
+            yield (index, length)
             return
         yield (index, close + len(fence))
         index = close + len(fence)
+
+
+def _iter_markdown_links(
+    line: str, cancelled: Callable[[], bool] | None = None
+) -> Iterator[tuple[int, int, str]]:
+    """Yield inline link/image spans and targets lazily with balanced parentheses.
+
+    An optional quoted or parenthesized title remains inside the yielded link
+    span, so title text is never reconsidered as a quoted file target.
+    """
+    length = len(line)
+    index = 0
+    while index < length:
+        check_cancelled(cancelled)
+        bracket = line.find("[", index)
+        if bracket < 0:
+            return
+        start = bracket - 1 if bracket > 0 and line[bracket - 1] == "!" else bracket
+        label_end = line.find("]", bracket + 1)
+        if label_end < 0:
+            return
+        if label_end + 1 >= length or line[label_end + 1] != "(":
+            index = bracket + 1
+            continue
+        cursor = label_end + 2
+        while cursor < length and line[cursor].isspace():
+            cursor += 1
+        if cursor >= length:
+            return
+        if line[cursor] == "<":
+            close_angle = line.find(">", cursor + 1)
+            if close_angle < 0:
+                index = bracket + 1
+                continue
+            target_raw = line[cursor : close_angle + 1]
+            cursor = close_angle + 1
+        else:
+            target_start = cursor
+            depth = 0
+            while cursor < length:
+                check_cancelled(cancelled)
+                char = line[cursor]
+                if char.isspace():
+                    break
+                if char == "(":
+                    depth += 1
+                elif char == ")":
+                    if depth == 0:
+                        break
+                    depth -= 1
+                cursor += 1
+            if cursor == target_start:
+                index = bracket + 1
+                continue
+            target_raw = line[target_start:cursor]
+        while cursor < length and line[cursor].isspace():
+            cursor += 1
+        if cursor < length and line[cursor] in ('"', "'", "("):
+            quote = line[cursor]
+            if quote == "(":
+                title_depth = 0
+                scan = cursor
+                while scan < length:
+                    check_cancelled(cancelled)
+                    if line[scan] == "(":
+                        title_depth += 1
+                    elif line[scan] == ")":
+                        title_depth -= 1
+                        if title_depth == 0:
+                            break
+                    scan += 1
+                if scan >= length:
+                    index = bracket + 1
+                    continue
+                cursor = scan + 1
+            else:
+                scan = cursor + 1
+                while scan < length:
+                    check_cancelled(cancelled)
+                    if line[scan] == quote and not _is_escaped(line, scan):
+                        break
+                    scan += 1
+                if scan >= length:
+                    index = bracket + 1
+                    continue
+                cursor = scan + 1
+            while cursor < length and line[cursor].isspace():
+                cursor += 1
+            if cursor >= length or line[cursor] != ")":
+                index = bracket + 1
+                continue
+        elif cursor >= length or line[cursor] != ")":
+            index = bracket + 1
+            continue
+        yield (start, cursor + 1, target_raw)
+        index = cursor + 1
 
 
 def _iter_link_spans(
     line: str, cancelled: Callable[[], bool] | None = None
 ) -> Iterator[tuple[int, int]]:
     """Yield Markdown link/definition spans in position order without a list."""
-    targets = _MARKDOWN_TARGET.finditer(line)
+    links = _iter_markdown_links(line, cancelled=cancelled)
     definitions = _MARKDOWN_DEFINITION.finditer(line)
-    target = next(targets, None)
+    link = next(links, None)
     definition = next(definitions, None)
-    while target is not None or definition is not None:
+    while link is not None or definition is not None:
         check_cancelled(cancelled)
-        if definition is not None and (target is None or definition.start() <= target.start()):
+        if definition is not None and (link is None or definition.start() <= link[0]):
             yield definition.span()
             definition = next(definitions, None)
         else:
-            assert target is not None
-            yield target.span()
-            target = next(targets, None)
+            assert link is not None
+            yield (link[0], link[1])
+            link = next(links, None)
 
 
 def _position_in_spans(
@@ -1178,6 +1281,7 @@ def _iter_reference_targets(
     check_cancelled(cancelled)
     fence_char: str | None = None
     fence_length = 0
+    inline_fence: str | None = None
     in_indented_code = False
     previous_blank = True
     for line in _iter_body_lines(body, cancelled=cancelled):
@@ -1188,6 +1292,15 @@ def _iter_reference_targets(
                 fence_length = 0
                 previous_blank = False
             continue
+        if inline_fence is not None:
+            check_cancelled(cancelled)
+            close = line.find(inline_fence)
+            if close < 0:
+                continue
+            line = line[close + len(inline_fence) :]
+            inline_fence = None
+            if not line:
+                continue
         if not line.strip():
             previous_blank = True
             continue
@@ -1205,17 +1318,21 @@ def _iter_reference_targets(
             fence_char, fence_length = opening
             continue
         check_cancelled(cancelled)
+        unmatched: list[str | None] = [None]
+        for _span in _iter_inline_code_spans(line, cancelled=cancelled, unmatched=unmatched):
+            check_cancelled(cancelled)
+        if unmatched[0] is not None:
+            inline_fence = unmatched[0]
         code_spans = _iter_inline_code_spans(line, cancelled=cancelled)
         current_code = next(code_spans, None)
-        for match in _MARKDOWN_TARGET.finditer(line):
+        for link_start, _link_end, raw_target in _iter_markdown_links(line, cancelled=cancelled):
             check_cancelled(cancelled)
-            start, end = match.span()
-            in_code, current_code = _position_in_spans(start, code_spans, current_code)
-            if _is_escaped(line, start):
+            in_code, current_code = _position_in_spans(link_start, code_spans, current_code)
+            if _is_escaped(line, link_start):
                 continue
             if in_code:
                 continue
-            raw = match.group(1).strip()
+            raw = raw_target.strip()
             if raw.startswith("<") and raw.endswith(">"):
                 raw = raw[1:-1]
             yield raw

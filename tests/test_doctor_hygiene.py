@@ -625,6 +625,81 @@ def test_broken_reference_excludes_definition_titles_nested_fences_code_and_dott
     assert result.exit_code == 0, result.stdout + result.stderr
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        'Read "$HOME/docs/guide.md".\n',
+        'Read "$PROJECT_DIR/docs/guide.md".\n',
+        "[guide](docs/(old.md)/guide.md)\n",
+        '[guide](https://site.test/a(b) "docs/guide.md")\n',
+        "Use `multi\n[x](demo.md)\nline`\n",
+    ],
+    ids=[
+        "home-variable",
+        "project-variable",
+        "balanced-parentheses",
+        "link-title",
+        "multiline-code",
+    ],
+)
+def test_broken_reference_skips_dynamic_multiline_and_nested_link_cases(
+    mock_home: Path, body: str
+) -> None:
+    from skill_lens.cli import app
+    from tests.fixtures.plain_runner import PlainRunner
+
+    home = mock_home.resolve()
+    skill = home / ".claude" / "skills" / "safe"
+    make_skill(skill, "safe", "Safe.", body=body)
+    if "docs/(old.md)/guide.md" in body:
+        nested = skill / "docs" / "(old.md)"
+        nested.mkdir(parents=True)
+        (nested / "guide.md").write_text("guide\n", encoding="utf-8")
+    assert _by_code(build_doctor_report(home, home), "broken_reference") == []
+    result = PlainRunner().invoke(
+        app,
+        [
+            "doctor",
+            "--sandbox",
+            str(home),
+            "--cwd",
+            str(home),
+            "--fail-on",
+            "warning",
+            "--json",
+        ],
+    )
+    assert result.exit_code == 0, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    assert all(finding["code"] != "broken_reference" for finding in payload["findings"])
+
+
+def test_broken_reference_keeps_adjacent_real_missing_after_new_exclusions(
+    mock_home: Path,
+) -> None:
+    home = mock_home.resolve()
+    skill = home / ".claude" / "skills" / "refs"
+    (skill / "docs" / "(old.md)").mkdir(parents=True)
+    (skill / "docs" / "(old.md)" / "guide.md").write_text("guide\n", encoding="utf-8")
+    body = (
+        'Read "$HOME/docs/generated.md".\n'
+        "Before [real](missing/before.md). Use `multi\n"
+        "[x](demo.md)\n"
+        "line`\n"
+        "[guide](docs/(old.md)/guide.md)\n"
+        "[gone](docs/(missing.md)/gone.md)\n"
+        '[guide](https://site.test/a(b) "docs/guide.md")\n'
+        "After [real](missing/after.md).\n"
+    )
+    make_skill(skill, "refs", "Refs.", body=body)
+    findings = _by_code(build_doctor_report(home, home), "broken_reference")
+    assert sorted(finding.detail or "" for finding in findings) == [
+        "missing=docs/(missing.md)/gone.md",
+        "missing=missing/after.md",
+        "missing=missing/before.md",
+    ]
+
+
 def test_broken_reference_keeps_genuine_targets_after_exclusions(mock_home: Path) -> None:
     home = mock_home.resolve()
     body = (
