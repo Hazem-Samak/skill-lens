@@ -1116,16 +1116,40 @@ def _iter_body_lines(body: str, cancelled: Callable[[], bool] | None = None) -> 
         yield line
 
 
+def _find_closing_backtick_run(
+    line: str,
+    start: int,
+    fence_length: int,
+    cancelled: Callable[[], bool] | None = None,
+) -> int:
+    """Find the next backtick run exactly as long as the opening delimiter."""
+    index = start
+    length = len(line)
+    while index < length:
+        check_cancelled(cancelled)
+        if line[index] != "`":
+            index += 1
+            continue
+        run_end = index
+        while run_end < length and line[run_end] == "`":
+            run_end += 1
+        if run_end - index == fence_length:
+            return index
+        index = run_end
+    return -1
+
+
 def _iter_inline_code_spans(
     line: str,
     cancelled: Callable[[], bool] | None = None,
-    unmatched: list[str | None] | None = None,
+    unmatched: list[int | None] | None = None,
 ) -> Iterator[tuple[int, int]]:
     """Yield inline code spans lazily so long example lines stay bounded.
 
-    An opener with no matching closer on this line is treated as a conservative
-    span through the line end and recorded in ``unmatched`` so following lines
-    can stay skipped until the matching multiline fence closes it.
+    Escaped opening backticks stay literal. Closing runs must be exactly as
+    long as the opener; longer runs are skipped as a unit. An opener with no
+    matching closer on this line spans conservatively through the line end and
+    records its run length in ``unmatched`` for multiline state.
     """
     index = 0
     length = len(line)
@@ -1137,15 +1161,18 @@ def _iter_inline_code_spans(
         run_end = index
         while run_end < length and line[run_end] == "`":
             run_end += 1
-        fence = "`" * (run_end - index)
-        close = line.find(fence, run_end)
+        if _is_escaped(line, index):
+            index = run_end
+            continue
+        fence_length = run_end - index
+        close = _find_closing_backtick_run(line, run_end, fence_length, cancelled)
         if close < 0:
             if unmatched is not None:
-                unmatched[0] = fence
+                unmatched[0] = fence_length
             yield (index, length)
             return
-        yield (index, close + len(fence))
-        index = close + len(fence)
+        yield (index, close + fence_length)
+        index = close + fence_length
 
 
 def _iter_markdown_links(
@@ -1281,7 +1308,7 @@ def _iter_reference_targets(
     check_cancelled(cancelled)
     fence_char: str | None = None
     fence_length = 0
-    inline_fence: str | None = None
+    inline_fence: int | None = None
     in_indented_code = False
     previous_blank = True
     for line in _iter_body_lines(body, cancelled=cancelled):
@@ -1294,10 +1321,14 @@ def _iter_reference_targets(
             continue
         if inline_fence is not None:
             check_cancelled(cancelled)
-            close = line.find(inline_fence)
+            if not line.strip():
+                inline_fence = None
+                previous_blank = True
+                continue
+            close = _find_closing_backtick_run(line, 0, inline_fence, cancelled)
             if close < 0:
                 continue
-            line = line[close + len(inline_fence) :]
+            line = line[close + inline_fence :]
             inline_fence = None
             if not line:
                 continue
@@ -1318,7 +1349,7 @@ def _iter_reference_targets(
             fence_char, fence_length = opening
             continue
         check_cancelled(cancelled)
-        unmatched: list[str | None] = [None]
+        unmatched: list[int | None] = [None]
         for _span in _iter_inline_code_spans(line, cancelled=cancelled, unmatched=unmatched):
             check_cancelled(cancelled)
         if unmatched[0] is not None:

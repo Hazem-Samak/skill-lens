@@ -674,6 +674,58 @@ def test_broken_reference_skips_dynamic_multiline_and_nested_link_cases(
     assert all(finding["code"] != "broken_reference" for finding in payload["findings"])
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Press \\` for the console and read [guide](docs/guide.md).\n",
+        "Press \\` for the console.\n\nRead [guide](docs/guide.md).\n",
+        "Run `sample\n\n## Next\n[guide](docs/guide.md).\n",
+        "To open a fence, type ` ``` `, then read [guide](docs/guide.md).\n",
+        "Use `multi\n`` still inside [blocked](blocked.md)\nline` then [guide](docs/guide.md).\n",
+    ],
+    ids=[
+        "escaped-backtick-same-line",
+        "escaped-backtick-paragraph",
+        "blank-paragraph-reset",
+        "triple-run-inside-single-code",
+        "longer-closing-run-skipped",
+    ],
+)
+def test_broken_reference_finds_cli_warning_after_inline_code_edge_cases(
+    mock_home: Path, body: str
+) -> None:
+    from skill_lens.cli import app
+    from tests.fixtures.plain_runner import PlainRunner
+
+    home = mock_home.resolve()
+    make_skill(home / ".claude" / "skills" / "demo", "demo", "Sample.", body=body)
+    result = PlainRunner().invoke(
+        app,
+        [
+            "doctor",
+            "--sandbox",
+            str(home),
+            "--cwd",
+            str(home),
+            "--fail-on",
+            "warning",
+            "--json",
+        ],
+    )
+    assert result.exit_code == 1, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    refs = [finding for finding in payload["findings"] if finding["code"] == "broken_reference"]
+    assert [finding["detail"] for finding in refs] == ["missing=docs/guide.md"]
+
+
+def test_broken_reference_inline_code_spans_require_exact_closing_run() -> None:
+    from skill_lens.core.doctor import _iter_inline_code_spans, _iter_reference_targets
+
+    line = "`a```b` then [x](demo.md)"
+    assert list(_iter_inline_code_spans(line)) == [(0, 7)]
+    assert list(_iter_reference_targets(line)) == ["demo.md"]
+
+
 def test_broken_reference_keeps_adjacent_real_missing_after_new_exclusions(
     mock_home: Path,
 ) -> None:
