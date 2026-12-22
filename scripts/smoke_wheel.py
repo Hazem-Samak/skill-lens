@@ -69,6 +69,8 @@ INSTALLED_TUI_TEST_SUITES: tuple[str, ...] = (
     "tests/test_phase4_gate.py",
     "tests/test_report.py",
     "tests/test_registry_gemini_kiro.py",
+    "tests/test_diff_side_by_side.py",
+    "tests/test_tui_diff_side_by_side.py",
     "tests/test_matrix.py::test_matrix_golden_groups_copies_and_cli_json",
     "tests/test_matrix.py::test_matrix_text_snapshot_pins_wide_table",
     "tests/test_changes.py::test_changes_golden_all_groups_and_frozen_round_trip",

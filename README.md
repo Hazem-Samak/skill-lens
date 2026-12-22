@@ -60,7 +60,7 @@ streams are interactive. Use `skill-lens --plain` for command help.
 | `skill-lens scan [--agent <id>]... [--scope <scope>]...` | Skills across detected agents, grouped by scope; optional repeatable filters. |
 | `skill-lens search <words> [--agent <id>] [--max-payload-bytes <bytes>]` | Matches in skill names, descriptions, and text, ranked in that order. |
 | `skill-lens why <skill> --agent <id>` | Which copy an agent uses and the evidence behind that choice. |
-| `skill-lens diff <skill>` | A unified diff between differing copies. |
+| `skill-lens diff <skill> [--side-by-side]` | A diff between differing copies: unified by default, or baseline left / other copy right when at least 100 columns are available. |
 | `skill-lens agents` | Known agents and the evidence for their precedence rules. |
 | `skill-lens compare --agent A --agent B` | Skills two agents effectively share and where their winners or availability differ. |
 | `skill-lens matrix [--agent <id>]... [--only-diverged]` | Every skill copy against every detected agent's state, with proof for each reachable cell. |
@@ -105,6 +105,12 @@ scope. `--agent` matches any agent that can reach a skill, even if that agent's
 settings disable it. Unreadable-root warnings are filtered by agent and root
 scope. Invalid agent or scope values exit `2` before discovery, and `--fail-on`
 evaluates only the filtered report.
+
+`diff --side-by-side` shows the baseline copy on the left and the other copy on the
+right, with paired deletion/insertion runs and the usual source markers. Below 100
+available columns it prints one notice and falls back to unified output. `--json` ignores
+the flag, and in the full-screen Diff screen `s` toggles the same view (re-evaluated on
+resize; Help lists the key). `y` still copies the unified plain-text diff.
 
 `search` applies the same **256 MiB** skill-payload limit as TUI capture. Use
 `--max-payload-bytes <bytes>` to raise it or `--max-payload-bytes 0` to disable

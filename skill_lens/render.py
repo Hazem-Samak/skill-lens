@@ -42,6 +42,8 @@ from skill_lens.presentation import (
     NOTE_LABEL,
     RELATION_LABEL,
     SCOPE_LABEL,
+    SIDE_BY_SIDE_FALLBACK_NOTICE,
+    SIDE_BY_SIDE_MIN_WIDTH,
     STATE_MARK,
     STATE_STYLE,
     NoticeParts,
@@ -55,6 +57,7 @@ from skill_lens.presentation import (
     not_found_message,
     report_truncation_notice,
     safe_display_text,
+    side_by_side_file_lines,
     unified_text,
 )
 from skill_lens.registry.loader import AgentDefinition
@@ -283,7 +286,13 @@ def _copy_heading(copy: DiffCopy, *, baseline_exists: bool) -> Text:
     )
 
 
-def _render_file(file: DiffFile, console: Console) -> None:
+def _render_file(
+    file: DiffFile,
+    console: Console,
+    *,
+    side_by_side: bool = False,
+    width: int | None = None,
+) -> None:
     kind = f" [red]{BINARY_MARKER}[/red]" if file.is_binary else ""
     console.print(
         f"  [bold]{escape(_safe(file.path))}[/bold] "
@@ -295,6 +304,18 @@ def _render_file(file: DiffFile, console: Console) -> None:
         # A binary payload and a text file with no printable hunk both stop here:
         # the notice says why, and the content is never printed.
         console.print(f"    [dim]{escape(_safe(notice))}[/dim]", emoji=False)
+        return
+    if side_by_side:
+        # The layout rows are literal Text, so escaping is not re-parsed; the
+        # shared pure helper already replaced controls and expanded tabs.
+        available = console.width if width is None else width
+        styles = {"header": "bold", "hunk": "cyan", "marker": "yellow"}
+        for row in side_by_side_file_lines(file, available):
+            console.print(
+                Text(row.text, style=styles.get(row.kind, "")),
+                soft_wrap=True,
+                emoji=False,
+            )
         return
     # ``Syntax`` hands the body to Pygments and never parses Rich markup, so file
     # content cannot inject markup -- the guarantee ``escape()`` provides for the
@@ -336,11 +357,19 @@ def _print_notes(report: DiffReport, console: Console) -> None:
         console.print(f"[yellow]{NOTE_LABEL}[/yellow] {escape(_safe(note))}", emoji=False)
 
 
-def render_diff(report: DiffReport, console: Console | None = None) -> None:
+def render_diff(
+    report: DiffReport,
+    console: Console | None = None,
+    *,
+    side_by_side: bool = False,
+) -> None:
     """Render a diff report: a summary panel, then one block per copy.
 
     Formatting only -- every decision (which copy is the baseline, what differs,
-    what was truncated) is already recorded in the model.
+    what was truncated) is already recorded in the model. ``side_by_side`` asks
+    for the two-column layout; below 100 available columns, or for identical /
+    single / missing reports, the ordinary unified output is used (with one
+    notice only when differing copies would have been shown side by side).
     """
     console = console or make_console()
 
@@ -366,6 +395,16 @@ def render_diff(report: DiffReport, console: Console | None = None) -> None:
     )
     console.print()
 
+    active_side_by_side = (
+        side_by_side and report.has_differences and console.width >= SIDE_BY_SIDE_MIN_WIDTH
+    )
+    fallback_notice = (
+        side_by_side and report.has_differences and console.width < SIDE_BY_SIDE_MIN_WIDTH
+    )
+    if fallback_notice:
+        console.print(_notice_line(SIDE_BY_SIDE_FALLBACK_NOTICE), emoji=False)
+        console.print()
+
     # A report with no baseline states its reason in the headline below, and the
     # model's note says the same thing for ``--json`` consumers -- so the terminal
     # skips it rather than repeating itself.
@@ -387,7 +426,12 @@ def render_diff(report: DiffReport, console: Console | None = None) -> None:
             console.print(f"  [dim]{escape(_safe(body))}[/dim]", emoji=False)
         else:
             for file in copy.files:
-                _render_file(file, console)
+                _render_file(
+                    file,
+                    console,
+                    side_by_side=active_side_by_side,
+                    width=console.width,
+                )
         truncation = copy_truncation_notice(copy)
         if truncation is not None:
             console.print(_notice_line(truncation, indent="  "), emoji=False)

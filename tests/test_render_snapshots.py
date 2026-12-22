@@ -69,10 +69,33 @@ def _render(renderer: Callable[..., None], model: object) -> str:
     return console.export_text()
 
 
-def _check(name: str, update: bool, render: Callable[[], str], home: Path) -> str:
+def _render_width(renderer: Callable[..., None], model: object, width: int) -> str:
+    """Render at an explicit width (for fallback/wide diff snapshots)."""
+    console = Console(
+        record=True,
+        width=width,
+        no_color=True,
+        force_terminal=False,
+        highlight=False,
+    )
+    assert console.width == width
+    renderer(model, console)
+    return console.export_text()
+
+
+def _check(
+    name: str,
+    update: bool,
+    render: Callable[[], str],
+    home: Path,
+    *,
+    trim_trailing_blank: bool = False,
+) -> str:
     """Compare a rendered snapshot against its golden, or rewrite the golden."""
     path = SNAPSHOT_DIR / f"{name}.txt"
     rendered = render()
+    if trim_trailing_blank:
+        rendered = rendered.rstrip("\n") + "\n"
     if update:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(rendered, encoding="utf-8")
@@ -288,6 +311,61 @@ def test_diff_snapshot_keeps_markup_in_content_literal(
     )
     assert "[bold red]PWNED[/]" in rendered
     assert "[link=http://example.test]click[/link]" in rendered
+
+
+def test_diff_side_by_side_snapshot(mock_home: Path, update_snapshots: bool) -> None:
+    """Issue #24: the same DiffReport laid out in two columns at 100 columns."""
+    build_scenario("variant_hash_detection", mock_home)
+    home = mock_home.resolve()
+    _check(
+        "diff_side_by_side_variant_hash_detection",
+        update_snapshots,
+        lambda: _render_width(
+            partial(render_diff, side_by_side=True),
+            build_diff_report("deploy", home, home),
+            SNAPSHOT_WIDTH,
+        ),
+        home,
+        trim_trailing_blank=True,
+    )
+
+
+def test_diff_side_by_side_edge_snapshot(mock_home: Path, update_snapshots: bool) -> None:
+    """Issue #24: asymmetric edits, missing newlines and header-like content."""
+    home = mock_home.resolve()
+    make_skill(
+        home / ".claude" / "skills" / "edges",
+        "edges",
+        "Baseline edge copy.",
+        body="# Instructions\n\nBaseline body.\n",
+    )
+    make_skill(
+        home / ".agents" / "skills" / "edges",
+        "edges",
+        "Other edge copy.",
+        body="# Instructions\n\nOther body.\n",
+    )
+    baseline = home / ".claude" / "skills" / "edges"
+    other = home / ".agents" / "skills" / "edges"
+    (baseline / "notes.txt").write_text(
+        "--- literal header\nplain\nold one\nold two\nlast without newline",
+        encoding="utf-8",
+    )
+    (other / "notes.txt").write_text(
+        "+++ literal header\nplain\nnew one\nlast\n+++ added line\n",
+        encoding="utf-8",
+    )
+    _check(
+        "diff_side_by_side_edge_cases",
+        update_snapshots,
+        lambda: _render_width(
+            partial(render_diff, side_by_side=True),
+            build_diff_report("edges", home, home),
+            SNAPSHOT_WIDTH,
+        ),
+        home,
+        trim_trailing_blank=True,
+    )
 
 
 # --- Phase 4: doctor ---------------------------------------------------------

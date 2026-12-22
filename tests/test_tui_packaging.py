@@ -103,6 +103,8 @@ EXPECTED_INSTALLED_TEST_SUITES: tuple[str, ...] = (
     "tests/test_phase4_gate.py",
     "tests/test_report.py",
     "tests/test_registry_gemini_kiro.py",
+    "tests/test_diff_side_by_side.py",
+    "tests/test_tui_diff_side_by_side.py",
     "tests/test_matrix.py::test_matrix_golden_groups_copies_and_cli_json",
     "tests/test_matrix.py::test_matrix_text_snapshot_pins_wide_table",
     "tests/test_changes.py::test_changes_golden_all_groups_and_frozen_round_trip",
@@ -406,7 +408,7 @@ def test_manifest_covers_every_shipped_tui_source_module() -> None:
 
 def test_installed_tui_test_selection_matches_the_hand_maintained_list() -> None:
     """The installed lane keeps every selection, including the issue-#6 report suite
-    at index 4: 20 selections."""
+    at index 4: 23 selections."""
     assert smoke_wheel.INSTALLED_TUI_TEST_SUITES == EXPECTED_INSTALLED_TEST_SUITES, (
         "scripts/smoke_wheel.INSTALLED_TUI_TEST_SUITES drifted from the independent "
         f"U9 expectation: {smoke_wheel.INSTALLED_TUI_TEST_SUITES!r}"
@@ -414,7 +416,7 @@ def test_installed_tui_test_selection_matches_the_hand_maintained_list() -> None
 
 
 def test_every_installed_selection_resolves_to_a_real_test_node() -> None:
-    """All 20 selections must name an existing file and (where given) test function."""
+    """All 23 selections must name an existing file and (where given) test function."""
     assert _selected_node_missing(EXPECTED_INSTALLED_TEST_SUITES) == []
 
 
@@ -592,7 +594,7 @@ def test_installed_extra_output_parity(mock_home: Path, monkeypatch: pytest.Monk
     """Focused in-process output parity check: verifying core command renders
     and goldens remain unchanged with Textual installed.
 
-    Full comprehensive parity across all 22 snapshots and 20 goldens is executed
+    Full comprehensive parity across all 24 snapshots and 20 goldens is executed
     by the installed wheel packaging lanes in CI and smoke_wheel.py.
     """
     assert importlib.util.find_spec("textual") is not None, (
@@ -662,7 +664,7 @@ def test_installed_extra_output_parity(mock_home: Path, monkeypatch: pytest.Monk
         )
 
         snapshots = list(SNAPSHOT_DIR.glob("*.txt"))
-        assert len(snapshots) == 22, f"Expected 22 snapshots; found {len(snapshots)}"
+        assert len(snapshots) == 24, f"Expected 24 snapshots; found {len(snapshots)}"
 
         goldens = (
             list(GOLDEN_DIR.glob("*.json"))

@@ -284,7 +284,7 @@ renderers replace control characters in comparison rows and notes with `?`.
 JSON preserves the original names and paths. The four relation values, JSON
 fields and exit codes are unchanged.
 
-### 5. `skill-lens diff <skill_name> [--sandbox <dir>] [--cwd <dir>] [--json]`
+### 5. `skill-lens diff <skill_name> [--sandbox <dir>] [--cwd <dir>] [--side-by-side] [--json]`
 Unified syntax diff between the differing variants that share one name.
 
 - **Inputs.** Built from `DiscoveryIndex` entries selected in discovery order by an
@@ -325,11 +325,21 @@ Unified syntax diff between the differing variants that share one name.
 - **Escaping.** All file content and paths pass through `rich.markup.escape()` before
   display.
 
-> **v1 is a unified diff, not side-by-side.** Rich has no native side-by-side diff, and a
-> hand-built two-column layout is width-sensitive and brittle to snapshot. v1 renders a
-> unified diff (standard-library `difflib` plus Rich `Syntax` with the `"diff"` lexer);
-> side-by-side is a deferred enhancement. `Pygments` arrives transitively via Rich and is
-> **not** added to `pyproject.toml`.
+- **Side-by-side (issue #24).** `--side-by-side` lays out the same `DiffReport` without
+  recomputing it: baseline copy on the left, the other copy on the right. Source markers
+  (` `, `-`, `+`) stay literal on their own sides, deletion/insertion runs inside each
+  hunk are paired row by row, and context lines, blank lines, missing-newline markers,
+  file lists, binary and truncation notices, headers and notes are preserved. Changes are
+  clear from the `-`/`+` markers without relying on colour. Paths, tabs, control
+  characters, wide and combining characters and long lines are made literal and wrapped
+  inside their cell without dropping text. Below **100 available columns** one notice is
+  printed and the ordinary unified output is used. Zero copies, one copy, identical
+  copies, default unified output, `--json` (the flag has no effect), the TUI copy action
+  (`y` still copies unified plain text), baseline selection and truncation limits are
+  unchanged. The full-screen Diff screen has an `s` toggle that uses the available
+  content width (screen width minus padding), shows the same single fallback notice below
+  100 columns, lists the key in Help and the key bar, and re-evaluates on resize without
+  requesting or recomputing the report. `Pygments` is not added to `pyproject.toml`.
 
 ### 6. `skill-lens doctor [--json] [--suggest]`
 Performs hygiene and ecosystem health diagnostics:

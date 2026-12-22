@@ -4,6 +4,14 @@ from __future__ import annotations
 
 from skill_lens.presentation.agents import AgentSummary, agents_payload
 from skill_lens.presentation.report import escape_markdown, markdown_text
+from skill_lens.presentation.side_by_side import (
+    COLUMN_SEPARATOR,
+    SIDE_BY_SIDE_FALLBACK_NOTICE,
+    SIDE_BY_SIDE_MIN_WIDTH,
+    SideBySideLine,
+    display_width,
+    side_by_side_file_lines,
+)
 from skill_lens.presentation.state import RELATION_LABEL, SCOPE_LABEL, STATE_MARK, STATE_STYLE
 from skill_lens.presentation.text import (
     BASELINE_ABSENT_TEXT,
@@ -42,6 +50,7 @@ __all__ = [
     "BASELINE_REFERENCE_BODY",
     "BINARY_FILE_NOTICE",
     "BINARY_MARKER",
+    "COLUMN_SEPARATOR",
     "COMPARE_EMPTY_TEXT",
     "COPIES_LABEL",
     "HUNKLESS_TEXT_NOTICE",
@@ -49,17 +58,21 @@ __all__ = [
     "NOTE_LABEL",
     "RELATION_LABEL",
     "SCOPE_LABEL",
+    "SIDE_BY_SIDE_FALLBACK_NOTICE",
+    "SIDE_BY_SIDE_MIN_WIDTH",
     "STATE_MARK",
     "STATE_STYLE",
     "TRUNCATED_LABEL",
     "UNCOMPARED_BODY",
     "HeadingParts",
     "NoticeParts",
+    "SideBySideLine",
     "agents_payload",
     "baseline_text",
     "copy_body",
     "copy_heading",
     "copy_truncation_notice",
+    "display_width",
     "escape_markdown",
     "file_notice",
     "markdown_text",
@@ -69,6 +82,7 @@ __all__ = [
     "range_text",
     "report_truncation_notice",
     "safe_display_text",
+    "side_by_side_file_lines",
     "unified_text",
     "unreadable_reason",
 ]

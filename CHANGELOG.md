@@ -77,6 +77,19 @@ dated evidence below distinguishes those results from the historical records.
   declared documents. It reuses one inventory listing, caches controls and
   resolutions, and folds into a readable block layout on narrow terminals. Unknown agents exit `2` before any folder walk; there is no
   `--fail-on`.
+- **Side-by-side diff view (issue #24).** `skill-lens diff --side-by-side`
+  renders the same `DiffReport` as two columns with the baseline on the left and
+  the other copy on the right, pairing deletion/insertion runs inside hunks
+  while preserving context, blank lines, source and missing-newline markers,
+  headers, notes, binary/truncation notices and file lists. Markers keep changes
+  clear without colour; controls, markup, tabs, wide/combining characters and
+  long lines are escaped and wrapped inside their cells without losing text.
+  Below 100 available columns one notice is printed and unified output is used;
+  zero/one/identical copies, default unified output, `--json` (which ignores
+  the flag), the copy action, baseline choice and truncation limits are
+  unchanged. The full-screen Diff screen adds an `s` toggle listed in Help and
+  the key bar, re-evaluated on resize using available content width without
+  requesting or recomputing the report, and inert in raw JSON mode.
 - **Evidence-backed registry additions: Gemini CLI and Kiro IDE (issue #20).**
   `skill-lens agents`, `scan`, `why`, `compare`, `search`, `matrix`, `doctor`
   and `report` now know `gemini` and `kiro`. Gemini CLI follows vendor-stated

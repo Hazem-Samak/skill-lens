@@ -500,6 +500,16 @@ def diff(
         bool,
         typer.Option("--json", help="Emit machine-readable JSON."),
     ] = False,
+    side_by_side: Annotated[
+        bool,
+        typer.Option(
+            "--side-by-side",
+            help=(
+                "Show the baseline and other copy in two columns; falls back to "
+                "unified below 100 columns."
+            ),
+        ),
+    ] = False,
 ) -> None:
     """Unified diff between the differing variants that share one name."""
     _apply_sandbox(sandbox)
@@ -521,7 +531,7 @@ def diff(
     if as_json:
         _emit_json(report.to_dict())
         return
-    render_diff(report, console)
+    render_diff(report, console, side_by_side=side_by_side)
 
 
 @app.command()
