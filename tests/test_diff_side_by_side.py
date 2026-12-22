@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -295,6 +296,31 @@ def test_render_side_by_side_preserves_binary_truncation_and_notes() -> None:
     assert "blob.bin modified binary" in rendered
     assert "Binary content differs and is never printed." in rendered
     assert "GLOBAL-BINARY" not in rendered
+
+
+def test_render_side_by_side_preserves_truncation_notices_and_notes() -> None:
+    base = _report()
+    truncated_copy = replace(base.copies[1], truncated=True, omitted_lines=2)
+    report = replace(
+        base,
+        copies=(base.copies[0], truncated_copy),
+        truncated=True,
+        omitted_chars=123,
+        notes=("report note stays visible",),
+    )
+    rendered = _render_text(report, width=100)
+    assert "│ +++ SKILL.md" in rendered
+    assert "Truncated: 2 changed lines omitted." in rendered
+    assert "Truncated: 123 characters of diff body were omitted" in rendered
+    assert "Note: report note stays visible" in rendered
+
+
+def test_render_side_by_side_zero_copies_is_unchanged() -> None:
+    zero = DiffReport(skill_name="none", home="/home/u", cwd="/home/u", found=True, copies=())
+    for width in (80, 100):
+        assert _render_text(zero, width=width, side_by_side=True) == _render_text(
+            zero, width=width, side_by_side=False
+        )
 
 
 def test_cli_side_by_side_flag_json_override_and_narrow_fallback(
