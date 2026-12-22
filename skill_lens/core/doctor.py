@@ -931,12 +931,165 @@ def _uneven_farm_findings(index: DiscoveryIndex | FrozenDiscoveryIndex) -> list[
 _MARKDOWN_TARGET = re.compile(
     r"!?\[[^\]\n]*\]\(\s*(<[^>\n]+>|[^)\s]+)(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\s*\)"
 )
-_MARKDOWN_DEFINITION = re.compile(r"^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*(<[^>\n]+>|[^\s]+)", re.MULTILINE)
+_MARKDOWN_DEFINITION = re.compile(
+    r"^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*(<[^>\n]+>|[^\s]+)"
+    r"(?:[ \t]+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^)\n]*\)))?[ \t]*$",
+    re.MULTILINE,
+)
 _QUOTED_TARGET = re.compile(r"\"([^\"\n]+)\"|'([^'\n]+)'")
 _BAD_REFERENCE_CHARS = frozenset("@:?=&#%\\*[]{}")
 _COMMON_NONFILE_EXTENSIONS = frozenset(
     {"com", "org", "net", "io", "dev", "ai", "co", "edu", "gov", "pl", "uk", "de", "fr", "jp", "cn"}
 )
+_COMMON_FILE_EXTENSIONS = frozenset(
+    {
+        "adoc",
+        "asc",
+        "astro",
+        "avif",
+        "bak",
+        "bash",
+        "bib",
+        "bz2",
+        "c",
+        "cc",
+        "cfg",
+        "conf",
+        "cpp",
+        "cs",
+        "css",
+        "csv",
+        "diff",
+        "dockerfile",
+        "env",
+        "fish",
+        "gif",
+        "go",
+        "gql",
+        "graphql",
+        "gz",
+        "h",
+        "hpp",
+        "htm",
+        "html",
+        "ico",
+        "ini",
+        "ipynb",
+        "java",
+        "jpeg",
+        "jpg",
+        "js",
+        "json",
+        "jsonc",
+        "jsx",
+        "kt",
+        "kts",
+        "less",
+        "lock",
+        "log",
+        "lua",
+        "md",
+        "markdown",
+        "mov",
+        "mp3",
+        "mp4",
+        "org",
+        "patch",
+        "pdf",
+        "php",
+        "pl",
+        "pm",
+        "png",
+        "proto",
+        "py",
+        "pyi",
+        "r",
+        "rb",
+        "rs",
+        "rst",
+        "scss",
+        "sh",
+        "sql",
+        "svg",
+        "svelte",
+        "swift",
+        "tar",
+        "tex",
+        "tmp",
+        "toml",
+        "ts",
+        "tsv",
+        "tsx",
+        "txt",
+        "vue",
+        "wasm",
+        "wav",
+        "webp",
+        "xml",
+        "xz",
+        "yaml",
+        "yml",
+        "zsh",
+        "7z",
+    }
+)
+
+
+def _indent_columns(line: str) -> int:
+    """Indentation width in columns, with four-column tab stops."""
+    columns = 0
+    for char in line:
+        if char == " ":
+            columns += 1
+        elif char == "\t":
+            columns += 4 - (columns % 4)
+        else:
+            break
+    return columns
+
+
+def _fence_opening(line: str) -> tuple[str, int] | None:
+    """Return ``(character, run_length)`` for a Markdown opening fence."""
+    if _indent_columns(line) > 3:
+        return None
+    stripped = line.lstrip(" ")
+    if stripped.startswith("```"):
+        char = "`"
+    elif stripped.startswith("~~~"):
+        char = "~"
+    else:
+        return None
+    run_length = 0
+    while run_length < len(stripped) and stripped[run_length] == char:
+        run_length += 1
+    if run_length < 3:
+        return None
+    info = stripped[run_length:]
+    if char == "`" and "`" in info:
+        return None
+    return char, run_length
+
+
+def _fence_closes(line: str, char: str, min_length: int) -> bool:
+    """True when ``line`` is a whitespace-only closer at least as long as the opener."""
+    if _indent_columns(line) > 3:
+        return False
+    stripped = line.lstrip(" ")
+    run_length = 0
+    while run_length < len(stripped) and stripped[run_length] == char:
+        run_length += 1
+    return run_length >= min_length and not stripped[run_length:].strip()
+
+
+def _quoted_lone_identifier(target: str) -> bool:
+    """True for an ambiguous quoted dotted token such as ``pathlib.Path``."""
+    value = target.strip()
+    if "/" in value or "\\" in value or "." not in value:
+        return False
+    extension = value.rpartition(".")[2].lower()
+    if extension.isdigit() or extension in _COMMON_NONFILE_EXTENSIONS:
+        return False
+    return extension not in _COMMON_FILE_EXTENSIONS
 
 
 def _is_escaped(text: str, position: int) -> bool:
@@ -972,19 +1125,33 @@ def _iter_reference_targets(
     body: str, cancelled: Callable[[], bool] | None = None
 ) -> Iterator[str]:
     """Yield candidate references line by line, skipping code fences/examples."""
-    fence: str | None = None
+    fence_char: str | None = None
+    fence_length = 0
+    in_indented_code = False
+    previous_blank = True
     for line in body.splitlines():
         check_cancelled(cancelled)
-        stripped = line.lstrip()
-        if stripped.startswith(("```", "~~~")):
-            marker = stripped[:3]
-            if fence is None:
-                fence = marker
+        if fence_char is not None:
+            if _fence_closes(line, fence_char, fence_length):
+                fence_char = None
+                fence_length = 0
+                previous_blank = False
+            continue
+        if not line.strip():
+            previous_blank = True
+            continue
+        indent = _indent_columns(line)
+        if in_indented_code:
+            if indent >= 4:
                 continue
-            if marker == fence:
-                fence = None
-                continue
-        if fence is not None:
+            in_indented_code = False
+        elif indent >= 4 and previous_blank:
+            in_indented_code = True
+            continue
+        previous_blank = False
+        opening = _fence_opening(line)
+        if opening is not None:
+            fence_char, fence_length = opening
             continue
         code_spans = _inline_code_spans(line)
         link_spans: list[tuple[int, int]] = []
@@ -1022,7 +1189,7 @@ def _iter_reference_targets(
             if any(span_start <= start < span_end for span_start, span_end in link_spans):
                 continue
             raw = match.group(1) if match.group(1) is not None else match.group(2)
-            if raw is not None:
+            if raw is not None and not _quoted_lone_identifier(raw):
                 yield raw
 
 

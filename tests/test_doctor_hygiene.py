@@ -496,6 +496,74 @@ def test_broken_reference_rejects_ambiguous_quoted_glob_escaped_titles_and_examp
     assert _by_code(report, "broken_reference") == []
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        '[doc]: https://example.com "docs/v2.md"\n',
+        "````markdown\n```md\n[guide](sample.md)\n```\n[also-inside](inside-again.md)\n````\n",
+        "Paragraph.\n\n    [example](examples/foo.md)\n",
+        'Use class "pathlib.Path".\n',
+    ],
+    ids=["definition-title", "nested-fence", "indented-code", "lone-dotted-identifier"],
+)
+def test_broken_reference_excludes_definition_titles_nested_fences_code_and_dotted_identifiers(
+    mock_home: Path, body: str
+) -> None:
+    from skill_lens.cli import app
+    from tests.fixtures.plain_runner import PlainRunner
+
+    home = mock_home.resolve()
+    make_skill(home / ".claude" / "skills" / "safe", "safe", "Safe.", body=body)
+    report = build_doctor_report(home, home)
+    assert _by_code(report, "broken_reference") == []
+    result = PlainRunner().invoke(
+        app, ["doctor", "--sandbox", str(home), "--cwd", str(home), "--fail-on", "warning"]
+    )
+    assert result.exit_code == 0, result.stdout + result.stderr
+
+
+def test_broken_reference_keeps_genuine_targets_after_exclusions(mock_home: Path) -> None:
+    home = mock_home.resolve()
+    body = (
+        '[ref]: references/missing.md "docs/title.md"\n'
+        "See [after](sample.md).\n"
+        "````markdown\n"
+        "```md\n"
+        "[inside](inside.md)\n"
+        "```\n"
+        "````\n"
+        'Use class "pathlib.Path" or "some.module" and "scripts/gone.py".\n'
+        "\n"
+        "    [indented](examples/foo.md)\n"
+    )
+    make_skill(home / ".claude" / "skills" / "refs", "refs", "Refs.", body=body)
+    findings = _by_code(build_doctor_report(home, home), "broken_reference")
+    assert sorted(finding.detail or "" for finding in findings) == [
+        "missing=references/missing.md",
+        "missing=sample.md",
+        "missing=scripts/gone.py",
+    ]
+
+
+def test_broken_reference_fences_need_matching_char_length_and_whitespace_closer(
+    mock_home: Path,
+) -> None:
+    home = mock_home.resolve()
+    body = (
+        "~~~~\n"
+        "```\n"
+        "[wrong](wrong.md)\n"
+        "~~~\n"
+        "~~~~ trailing text\n"
+        "[still](still.md)\n"
+        "~~~~\n"
+        "[after](after.md)\n"
+    )
+    make_skill(home / ".claude" / "skills" / "fences", "fences", "Fences.", body=body)
+    findings = _by_code(build_doctor_report(home, home), "broken_reference")
+    assert [finding.detail for finding in findings] == ["missing=after.md"]
+
+
 def test_broken_reference_cancellation_is_responsive(mock_home: Path) -> None:
     home = mock_home.resolve()
     body = "\n".join(f"See [missing](examples/missing{i}.md)." for i in range(20))
