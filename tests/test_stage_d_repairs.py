@@ -1635,8 +1635,8 @@ Missing description body.
     assert len(desc_findings) == 1
     msg = desc_findings[0]
 
-    # Codex, DSH, Pi require description on verified roots -> will skip
-    assert "codex, dsh will skip 'deploy'" in msg
+    # Codex, DSH and Gemini require description on verified roots -> will skip
+    assert "codex, dsh, gemini will skip 'deploy'" in msg
     assert "pi will skip" not in msg
     # OMP and OpenCode tolerate missing description -> accepted at runtime
     assert "accepted at runtime by omp, opencode" in msg
@@ -1661,7 +1661,7 @@ Missing description body.
     assert len(plain_findings) == 1
     plain_msg = plain_findings[0]
 
-    assert "codex, dsh, omp will skip 'plain'" in plain_msg
+    assert "codex, dsh, gemini, omp will skip 'plain'" in plain_msg
     assert "pi will skip" not in plain_msg
     assert "accepted at runtime by opencode" in plain_msg
     assert "antigravity will skip" not in plain_msg

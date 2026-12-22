@@ -500,9 +500,9 @@ def test_walk_boundaries_are_cached_per_kind(
     calls: list[str] = []
     orig_boundary = discovery_module.find_walk_boundary
 
-    def tracking_boundary(cwd: Path, kind: str) -> Path | None:
+    def tracking_boundary(cwd: Path, kind: str, *, home: Path | None = None) -> Path | None:
         calls.append(kind)
-        return orig_boundary(cwd, kind)
+        return orig_boundary(cwd, kind, home=home)
 
     monkeypatch.setattr(discovery_module, "find_walk_boundary", tracking_boundary)
     index = discover(home, home, registry)
