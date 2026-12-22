@@ -178,6 +178,52 @@ def refit(excerpt: str, query: str, width: int) -> str:
     return _window(excerpt, at, width=width, lead=4)
 
 
+def _window_at(
+    text: str, at: int, width: int = SNIPPET_WIDTH, lead: int = _SNIPPET_LEAD
+) -> tuple[str, int | None]:
+    """Like :func:`_window`, also returning the match offset in the excerpt."""
+    if len(text) <= width:
+        return text, (at if at >= 0 else None)
+    if at < 0:
+        return text[: width - 1] + _ELLIPSIS, None
+    start = max(0, at - lead)
+    end = start + width
+    if end > len(text):
+        end = len(text)
+        start = end - width
+    segment = text[start:end]
+    if start > 0:
+        segment = _ELLIPSIS + segment[1:]
+    if end < len(text):
+        segment = segment[:-1] + _ELLIPSIS
+    return segment, at - start
+
+
+def refit_at(excerpt: str, offset: int, width: int) -> str:
+    """Re-cut a new-mode excerpt around its retained matched-text offset."""
+    if width < 1:
+        return ""
+    if len(excerpt) <= width:
+        return excerpt
+    return _window_at(excerpt, offset, width=width, lead=4)[0]
+
+
+def _snippet_at_folded(text: str, folded_offset: int) -> tuple[str, int | None]:
+    """Excerpt around an event's folded offset without re-finding its token."""
+    if not text:
+        return "", None
+    original = _original_offset(text, folded_offset)
+    start = text.rfind("\n", 0, original) + 1
+    source = text[start : original + _SNIPPET_SOURCE_LOOKAHEAD]
+    cleaned = _clean(source)
+    if not cleaned:
+        return "", None
+    raw_match = original - start
+    prefix = _SPACES.sub(" ", _CONTROL.sub(" ", source[:raw_match])).lstrip()
+    at = min(len(prefix), len(cleaned))
+    return _window_at(cleaned, at)
+
+
 def _require_agent(agent_id: str, agents: dict[str, AgentDefinition]) -> AgentDefinition:
     """Fetch one definition or raise the same ``KeyError`` sentence as ``compare``."""
     definition = agents.get(agent_id)
@@ -415,8 +461,8 @@ def _iter_term_occurrences(text: str, term: str, *, fuzzy: bool) -> Iterator[_Ev
 
 def _scan_events(
     generators: list[Iterator[_Event]],
-) -> tuple[int | None, str, list[bool]]:
-    """Minimal covering span, earliest text and which terms produced events."""
+) -> tuple[int | None, str, int, list[bool]]:
+    """Minimal covering span, earliest text/offset and which terms produced events."""
     count = len(generators)
     heap: list[tuple[int, int, int, bool, str]] = []
     for index, generator in enumerate(generators):
@@ -428,12 +474,14 @@ def _scan_events(
     best_span: int | None = None
     earliest_key: tuple[int, int, int, bool] | None = None
     earliest_needle = ""
+    earliest_start = 0
     while heap:
         start, end, term_index, approximate, needle = heapq.heappop(heap)
         event_key = (start, end, term_index, approximate)
         if earliest_key is None or event_key < earliest_key:
             earliest_key = event_key
             earliest_needle = needle
+            earliest_start = start
         if latest[term_index] is None:
             seen += 1
         latest[term_index] = (start, end)
@@ -449,7 +497,7 @@ def _scan_events(
                 heap,
                 (next_item[0], next_item[1], term_index, next_item[2], next_item[3]),
             )
-    return best_span, earliest_needle, [position is not None for position in latest]
+    return best_span, earliest_needle, earliest_start, [position is not None for position in latest]
 
 
 def _match_terms_field(
@@ -457,29 +505,29 @@ def _match_terms_field(
     terms: tuple[str, ...],
     *,
     fuzzy: bool,
-) -> tuple[bool, int, str] | None:
+) -> tuple[bool, int, str, int] | None:
     """Match every term within one field.
 
-    Returns ``(approximate, minimal_span, earliest_needle)``; exact substring
-    matches always win inside the field and fuzzy token matches are considered
-    only when an exact all-term match does not exist.
+    Returns ``(approximate, minimal_span, earliest_needle, earliest_folded_offset)``;
+    exact substring matches always win inside the field and fuzzy token matches
+    are considered only when an exact all-term match does not exist.
     """
     if not text:
         return None
-    exact_span, exact_needle, exact_seen = _scan_events(
+    exact_span, exact_needle, exact_start, exact_seen = _scan_events(
         [_iter_substring_occurrences(text, term) for term in terms]
     )
     if exact_span is not None:
-        return False, exact_span, exact_needle
+        return False, exact_span, exact_needle, exact_start
     if not fuzzy:
         return None
     generators = [
         _iter_term_occurrences(text, term, fuzzy=True) if seen else _iter_fuzzy_tokens(text, term)
         for term, seen in zip(terms, exact_seen, strict=True)
     ]
-    approximate_span, approximate_needle, _ = _scan_events(generators)
+    approximate_span, approximate_needle, approximate_start, _ = _scan_events(generators)
     if approximate_span is not None:
-        return True, approximate_span, approximate_needle
+        return True, approximate_span, approximate_needle, approximate_start
     return None
 
 
@@ -503,7 +551,7 @@ def _match_aliases_new(
         found = _match_terms_field(alias, terms, fuzzy=fuzzy)
         if found is None:
             continue
-        is_approximate, span, needle = found
+        is_approximate, span, needle, _start = found
         if not is_approximate:
             if single:
                 closeness = 0 if folded_alias == term else 1 if folded_alias.startswith(term) else 2
@@ -534,22 +582,22 @@ def _match_new(
     aliases: tuple[str, ...],
     *,
     fuzzy: bool,
-) -> tuple[MatchField, bool, int, int, tuple[str, ...], str] | None:
+) -> tuple[MatchField, bool, int, int, tuple[str, ...], str, int | None] | None:
     """New-mode match: field tier, exact-before-fuzzy, shortest span."""
     name_result = _match_aliases_new(aliases, terms, fuzzy=fuzzy)
     if name_result is not None:
         approximate, closeness, span, matched_names, _ = name_result
-        return MatchField.NAME, approximate, closeness, span, matched_names, ""
+        return MatchField.NAME, approximate, closeness, span, matched_names, "", None
     description = row.description or ""
     description_result = _match_terms_field(description, terms, fuzzy=fuzzy)
     if description_result is not None:
-        approximate, span, needle = description_result
-        return MatchField.DESCRIPTION, approximate, 0, span, (), needle
+        approximate, span, needle, start = description_result
+        return MatchField.DESCRIPTION, approximate, 0, span, (), needle, start
     body = entry.parse.body if entry is not None and entry.parse is not None else ""
     body_result = _match_terms_field(body, terms, fuzzy=fuzzy)
     if body_result is not None:
-        approximate, span, needle = body_result
-        return MatchField.BODY, approximate, 0, span, (), needle
+        approximate, span, needle, start = body_result
+        return MatchField.BODY, approximate, 0, span, (), needle, start
     return None
 
 
@@ -690,13 +738,22 @@ def build_search_report(
             approximate = False
             span = 0
             snippet_needle = needle
+            snippet_start: int | None = None
             order_key = (MATCH_RANK[matched], 0, closeness, 0, position)
             hit_matched_words: tuple[str, ...] = ()
         else:
             new_found = _match_new(row, entry, terms, aliases, fuzzy=fuzzy)
             if new_found is None:
                 continue
-            matched, approximate, closeness, span, matched_names, snippet_needle = new_found
+            (
+                matched,
+                approximate,
+                closeness,
+                span,
+                matched_names,
+                snippet_needle,
+                snippet_start,
+            ) = new_found
             order_key = (
                 MATCH_RANK[matched],
                 1 if approximate else 0,
@@ -705,13 +762,22 @@ def build_search_report(
                 position,
             )
             hit_matched_words = terms
+        excerpt_offset: int | None = None
         if matched is MatchField.NAME:
             excerpt = snippet(row.description, "")
         elif matched is MatchField.DESCRIPTION:
-            excerpt = snippet(row.description, snippet_needle)
+            if legacy_mode:
+                excerpt = snippet(row.description, snippet_needle)
+            else:
+                assert snippet_start is not None
+                excerpt, excerpt_offset = _snippet_at_folded(row.description or "", snippet_start)
         else:
             body = entry.parse.body if entry is not None and entry.parse is not None else ""
-            excerpt = snippet(body, snippet_needle)
+            if legacy_mode:
+                excerpt = snippet(body, snippet_needle)
+            else:
+                assert snippet_start is not None
+                excerpt, excerpt_offset = _snippet_at_folded(body, snippet_start)
         hit = SearchHit(
             name=row.name,
             match=matched,
@@ -724,6 +790,7 @@ def build_search_report(
             variant_label=row.variant_label,
             matched_words=hit_matched_words,
             fuzzy=approximate if not legacy_mode else False,
+            snippet_match_offset=excerpt_offset,
         )
         ranked.append((*order_key, hit, matched_names))
     ranked.sort(key=lambda item: item[:5])

@@ -6,10 +6,12 @@ import json
 from pathlib import Path
 
 import pytest
+from rich.console import Console
 
 import skill_lens.core.search as search_module
 from skill_lens.cli import app
 from skill_lens.core.search import SNIPPET_WIDTH, build_search_report, run_search
+from skill_lens.render import render_search
 from tests.fixtures.builders import make_skill, symlink
 from tests.fixtures.plain_runner import PlainRunner
 
@@ -256,3 +258,61 @@ def test_default_multiword_and_fuzzy_still_refuse_oversized_inventory(
     assert "max-payload-bytes" in result.stderr
     fuzzy = _search(mock_home, "relese", "--fuzzy", "--max-payload-bytes", "10")
     assert fuzzy.exit_code == 2
+
+
+def test_fuzzy_excerpt_uses_actual_event_offset_not_substring(mock_home: Path) -> None:
+    home = mock_home.resolve()
+    make_skill(
+        home / ".claude" / "skills" / "long-one",
+        "long-one",
+        "prerelease only. " + "padding " * 18 + " Actual release here.",
+    )
+    hit = _json(home, "relese", "--fuzzy")["results"][0]
+    assert hit["fuzzy"] is True
+    assert "release" in hit["snippet"].lower()
+    assert "prerelease" not in hit["snippet"].lower()
+    assert "snippet_match_offset" not in hit
+
+
+def test_fuzzy_excerpt_maps_casefold_expansion_to_actual_event(mock_home: Path) -> None:
+    home = mock_home.resolve()
+    make_skill(
+        home / ".claude" / "skills" / "expanded",
+        "expanded",
+        "Straße " + "padding " * 18 + " release later.",
+    )
+    hit = _json(home, "relese", "--fuzzy")["results"][0]
+    assert "release" in hit["snippet"].lower()
+    assert "padding" in hit["snippet"].lower()
+
+
+def _render_search_at_width(home: Path, query: str, *, fuzzy: bool = False) -> str:
+    report = build_search_report(query, home, home, fuzzy=fuzzy)
+    console = Console(
+        record=True,
+        width=80,
+        no_color=True,
+        force_terminal=False,
+        highlight=False,
+    )
+    render_search(report, console)
+    return console.export_text()
+
+
+def test_render_refits_new_modes_around_retained_match(mock_home: Path) -> None:
+    home = mock_home.resolve()
+    make_skill(
+        home / ".claude" / "skills" / "long-second",
+        "long-second",
+        "padding " * 15 + " notes follow. " + "more " * 16 + "release later.",
+    )
+    rendered = _render_search_at_width(home, "release notes")
+    excerpt_line = next(line for line in rendered.splitlines() if "long-second" in line)
+    assert "notes" in excerpt_line.lower()
+
+    fuzzy_line = next(
+        line
+        for line in _render_search_at_width(home, "relese", fuzzy=True).splitlines()
+        if "long-second" in line
+    )
+    assert "release" in fuzzy_line.lower()

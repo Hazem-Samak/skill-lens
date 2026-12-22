@@ -73,6 +73,7 @@ class SearchHit:
     states: tuple[LookupState, ...] = ()
     matched_words: tuple[str, ...] = ()
     fuzzy: bool = False
+    snippet_match_offset: int | None = field(default=None, compare=False, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {

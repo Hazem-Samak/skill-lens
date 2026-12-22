@@ -25,7 +25,7 @@ from rich.text import Text
 from skill_lens.core import paths
 from skill_lens.core.oscompat import needs_modern_windows_console
 from skill_lens.core.scanner import ScanReport
-from skill_lens.core.search import refit
+from skill_lens.core.search import refit, refit_at
 from skill_lens.models.changes import ChangesReport, FindingChange
 from skill_lens.models.compare import CompareReport
 from skill_lens.models.diff import DiffCopy, DiffFile, DiffReport
@@ -817,7 +817,7 @@ def render_search(report: SearchReport, console: Console | None = None) -> None:
     if not report.results:
         console.print(Text.assemble("No skills match '", query, "'.", style="dim"))
     else:
-        rows: list[tuple[Text, Text, Text, Text, str]] = []
+        rows: list[tuple[Text, Text, Text, Text, str, int | None]] = []
         for hit in report.results:
             skill = Text(_safe(hit.name))
             if hit.frontmatter_name is not None:
@@ -831,6 +831,7 @@ def render_search(report: SearchReport, console: Console | None = None) -> None:
                     Text(SCOPE_LABEL.get(hit.scope, hit.scope.value)),
                     fourth,
                     hit.snippet,
+                    hit.snippet_match_offset,
                 )
             )
         fourth_header = "State" if report.agent is not None else "Agents / States"
@@ -859,13 +860,18 @@ def render_search(report: SearchReport, console: Console | None = None) -> None:
             width=fourth_width,
         )
         table.add_column("Excerpt", no_wrap=True, overflow="ellipsis", width=excerpt)
-        for skill_cell, match_cell, scope_cell, fourth_cell, excerpt_text in rows:
+        for skill_cell, match_cell, scope_cell, fourth_cell, excerpt_text, match_offset in rows:
+            fitted = (
+                refit_at(excerpt_text, match_offset, excerpt)
+                if match_offset is not None
+                else refit(excerpt_text, report.query, excerpt)
+            )
             table.add_row(
                 skill_cell,
                 match_cell,
                 scope_cell,
                 fourth_cell,
-                Text(_safe(refit(excerpt_text, report.query, excerpt)), style="dim"),
+                Text(_safe(fitted), style="dim"),
             )
         console.print(table)
 
