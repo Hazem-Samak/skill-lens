@@ -109,12 +109,13 @@ def test_empty_unrelated_and_shared_only_homes_keep_detection_honest(
     library = shared_home / ".agents" / "skills" / "shared"
     make_skill(library, "shared", "Generic shared capability.")
     full = build_scan_report(shared_home, shared_home)
-    old_registry = load_registry()
-    old_registry.pop("gemini")
-    old_registry.pop("kiro")
-    before = build_scan_report(shared_home, shared_home, registry=old_registry)
-    assert full.summary.detected_agents == before.summary.detected_agents
-    assert full.summary.detected_agents == ("codex", "dsh", "omp", "opencode")
+    for absent_ids in (("gemini",), ("kiro",), ("gemini", "kiro")):
+        reduced = load_registry()
+        for agent_id in absent_ids:
+            reduced.pop(agent_id)
+        before = build_scan_report(shared_home, shared_home, registry=reduced)
+        assert full.summary.detected_agents == before.summary.detected_agents, absent_ids
+        assert before.summary.detected_agents == ("codex", "dsh", "omp", "opencode")
     assert "gemini" not in full.summary.detected_agents
     assert "kiro" not in full.summary.detected_agents
     # Reach is preserved: the shared row still lists Gemini as a reader of its
