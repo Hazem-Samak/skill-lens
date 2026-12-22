@@ -69,6 +69,24 @@ def test_scan_summary_singular_zero_filtered_and_unreadable() -> None:
     )
 
 
+def test_scan_summary_distinguishes_reach_from_detection_without_agents() -> None:
+    assert scan_summary_text(_summary(1, 0), filtered=True) == (
+        "Showing 1 skill copy for the active filters; it is reachable, but no agents are detected."
+    )
+    assert scan_summary_text(_summary(2, 0), filtered=True) == (
+        "Showing 2 skill copies for the active filters; "
+        "they are reachable, but no agents are detected."
+    )
+    assert scan_summary_text(_summary(1, 0)) == (
+        "Found 1 skill copy; it is reachable, but no agents are detected."
+    )
+    assert scan_summary_text(_summary(1, 0), filtered=True, unreadable=1) == (
+        "Showing 1 skill copy for the active filters; "
+        "it is reachable, but no agents are detected. "
+        "1 root was unreadable, so totals may be incomplete."
+    )
+
+
 def test_doctor_summary_singular_zero_info_only_and_mixed() -> None:
     assert doctor_summary_text(DoctorReport("/h", "/c", ())) == "No problems found."
     assert (

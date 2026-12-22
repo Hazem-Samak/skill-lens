@@ -6,51 +6,9 @@
 Headline: ACTIVE
 
 * [ACTIVE]  Variant A
-  Path:   ~/.agents/skills/shared
+  Path:   ~/library/shared
   Reason: Canonical symlink entrypoint is the winning copy.
   Rule:   claude_personal_beats_project (Evidence: documented)
-  Hash:   sha256:52d5a682fed0c45f...
-
-
-╭────── Resolution: 'shared' for OpenAI Codex ──────╮
-│ Agent: OpenAI Codex                               │
-│ Working Dir: ~                                    │
-│ Collision Policy: Unverified / Merged (empirical) │
-╰───────────────────────────────────────────────────╯
-Headline: ACTIVE
-
-* [ACTIVE]  Variant A
-  Path:   ~/.agents/skills/shared
-  Reason: Canonical symlink entrypoint is the winning copy.
-  Rule:   codex_global_skills (Evidence: documented)
-  Hash:   sha256:52d5a682fed0c45f...
-
-
-╭───────────── Resolution: 'shared' for DSH ─────────────╮
-│ Agent: DSH                                             │
-│ Working Dir: ~                                         │
-│ Collision Policy: Shadow (Project > User) (documented) │
-╰────────────────────────────────────────────────────────╯
-Headline: ACTIVE
-
-* [ACTIVE]  Variant A
-  Path:   ~/.agents/skills/shared
-  Reason: Canonical symlink entrypoint is the winning copy.
-  Rule:   dsh_documented_shared (Evidence: documented)
-  Hash:   sha256:52d5a682fed0c45f...
-
-
-╭─────────────────────── Resolution: 'shared' for Oh My Pi ────────────────────────╮
-│ Agent: Oh My Pi                                                                  │
-│ Working Dir: ~                                                                   │
-│ Collision Policy: Namespace (higher precedence keeps the bare name) (documented) │
-╰──────────────────────────────────────────────────────────────────────────────────╯
-Headline: ACTIVE
-
-* [ACTIVE]  Variant A
-  Path:   ~/.agents/skills/shared
-  Reason: Canonical symlink entrypoint keeps the bare name.
-  Rule:   omp_documented_shared (Evidence: documented)
   Hash:   sha256:52d5a682fed0c45f...
 
 
@@ -62,15 +20,9 @@ Headline: ACTIVE
 Headline: ACTIVE
 
 * [ACTIVE]  Variant A
-  Path:   ~/.agents/skills/shared
+  Path:   ~/library/shared
   Reason: Canonical symlink entrypoint is the winning copy.
-  Rule:   opencode_shared_skills (Evidence: documented)
-  Hash:   sha256:52d5a682fed0c45f...
-
-o [SHADOWED]
-  Path:   ~/.agents/skills/shared
-  Reason: Suppressed by the higher-priority copy in the global root ~/.agents/skills.
-  Rule:   opencode_shared_skills (Evidence: documented)
+  Rule:   opencode_global_claude_skills (Evidence: documented)
   Hash:   sha256:52d5a682fed0c45f...
 
 Note: OpenCode evaluation assumes base 'build' agent in a new session; system/managed configuration
@@ -87,7 +39,7 @@ not read.
 Headline: ACTIVE
 
 * [ACTIVE]  Variant A
-  Path:   ~/.agents/skills/shared
+  Path:   ~/library/shared
   Reason: Canonical symlink entrypoint is the winning copy.
   Rule:   pi_global_symlink_farm (Evidence: documented)
   Hash:   sha256:52d5a682fed0c45f...
@@ -101,7 +53,7 @@ Headline: ACTIVE
 Headline: ACTIVE
 
 * [ACTIVE]  Variant A
-  Path:   ~/.agents/skills/shared
+  Path:   ~/library/shared
   Reason: Canonical symlink entrypoint is the winning copy.
   Rule:   qoder_global_symlink_farm (Evidence: documented)
   Hash:   sha256:52d5a682fed0c45f...

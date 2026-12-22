@@ -35,7 +35,16 @@ def scan_summary_text(
     agents = len(summary.detected_agents)
     copy_text = _count_word(copies, "skill copy", "skill copies")
     agent_text = _count_word(agents, "agent")
-    if filtered:
+    if copies > 0 and agents == 0:
+        shown = "it is" if copies == 1 else "they are"
+        if filtered:
+            first = (
+                f"Showing {copy_text} for the active filters; "
+                f"{shown} reachable, but no agents are detected."
+            )
+        else:
+            first = f"Found {copy_text}; {shown} reachable, but no agents are detected."
+    elif filtered:
         first = f"Showing {copy_text} across {agent_text} for the active filters."
     else:
         first = f"Found {copy_text} across {agent_text}."

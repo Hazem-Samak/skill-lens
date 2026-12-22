@@ -60,6 +60,18 @@ def symlink_farm_multi_agent(home: Path) -> None:
         symlink(canonical, home / root / "shared")
 
 
+def private_multi_agent_symlink_farm(home: Path) -> None:
+    """Three agent symlinks to one canonical copy outside generic shared roots.
+
+    Keeps the pinned multi-agent why outputs independent of later registry
+    additions that can reach ``~/.agents/skills``.
+    """
+    canonical = home / "library" / "shared"
+    make_skill(canonical, "shared", "Shared capability.")
+    for root in (".claude/skills", ".pi/agent/skills", ".qoder/skills"):
+        symlink(canonical, home / root / "shared")
+
+
 # --- 4. symlink_cycle_guard -----------------------------------------------
 
 

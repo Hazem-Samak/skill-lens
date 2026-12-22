@@ -80,9 +80,10 @@ dated evidence below distinguishes those results from the historical records.
   from pure presentation helpers over the existing `ScanSummary` and
   `DoctorReport`: `Found 3 skill copies across 2 agents.`, singular and zero
   forms, a `Showing ... for the active filters.` form for filtered scans, a
-  second unreadable-root sentence that avoids implying complete access, and
-  Doctor error/warning counts with informational notes (clean runs say
-  `No problems found.`). JSON output, other commands, suggestions, wrapping,
+  second unreadable-root sentence that avoids implying complete access, a
+  reachable-but-undetected form when shared aliases show copies without a
+  detected agent, and Doctor error/warning counts with informational notes
+  (clean runs say `No problems found.`). JSON output, other commands, suggestions, wrapping,
   exit thresholds and the rest of the rendered output after the prefix are
   unchanged. The full-screen Home title reuses the same captured-inventory
   scan summary, distinct from filter counts, with automatic refresh on a new

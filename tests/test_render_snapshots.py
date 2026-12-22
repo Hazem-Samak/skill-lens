@@ -46,7 +46,7 @@ from skill_lens.render import (
 from tests.fixtures.builders import make_skill
 from tests.fixtures.farm import build_acceptance_farm
 from tests.fixtures.oshelpers import make_link
-from tests.fixtures.scenarios import build_scenario
+from tests.fixtures.scenarios import build_scenario, private_multi_agent_symlink_farm
 
 SNAPSHOT_DIR = Path(__file__).parent / "fixtures" / "snapshots"
 
@@ -116,7 +116,7 @@ def test_why_snapshot(mock_home: Path, update_snapshots: bool) -> None:
 
 
 def test_why_multi_agent_snapshot(mock_home: Path, update_snapshots: bool) -> None:
-    build_scenario("symlink_farm_multi_agent", mock_home)
+    private_multi_agent_symlink_farm(mock_home)
     home = mock_home.resolve()
     rendered = _render(render_why_envelope, resolve_skill_for_agents("shared", home, home))
     trimmed = "\n".join(line.rstrip() for line in rendered.splitlines()).strip("\n") + "\n"

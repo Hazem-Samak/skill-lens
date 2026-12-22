@@ -21,7 +21,7 @@ from skill_lens.registry.loader import load_registry
 from tests.fixtures.builders import make_skill
 from tests.fixtures.oshelpers import toml_text
 from tests.fixtures.plain_runner import PlainRunner
-from tests.fixtures.scenarios import build_scenario
+from tests.fixtures.scenarios import build_scenario, private_multi_agent_symlink_farm
 
 runner = PlainRunner()
 GOLDEN_DIR = Path(__file__).parent / "fixtures" / "golden" / "why"
@@ -419,7 +419,7 @@ def test_codex_config_decoder_treats_integer_limit_as_malformed() -> None:
 
 
 def test_why_multi_agent_golden_matches_cli_json(mock_home: Path, update_goldens: bool) -> None:
-    build_scenario("symlink_farm_multi_agent", mock_home)
+    private_multi_agent_symlink_farm(mock_home)
     home = mock_home.resolve()
     envelope = resolver_module.resolve_skill_for_agents("shared", home, home)
     normalized = _normalize(envelope.to_dict(), home)

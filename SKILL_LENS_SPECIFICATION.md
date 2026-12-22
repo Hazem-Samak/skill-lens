@@ -147,8 +147,10 @@ Ordinary text begins with at most two short plain-English sentences over the
 existing `ScanSummary`: `Found 3 skill copies across 2 agents.` (with correct
 singular and zero forms). When `--agent` or `--scope` is active the first
 sentence starts `Showing ... for the active filters.` instead of implying the
-whole home; when roots were unreadable a second sentence states how many roots
-were unreadable and that totals may be incomplete. JSON output is unchanged.
+whole home; when copies are reachable through shared aliases but no agents are
+detected, it says the shown copies are reachable while no agents are detected.
+When roots were unreadable a second sentence states how many roots were
+unreadable and that totals may be incomplete. JSON output is unchanged.
 The full-screen Home header shows the same captured-inventory summary, distinct
 from filter counts. `--agent` and `--scope` are repeatable filters:
 

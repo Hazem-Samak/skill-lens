@@ -11,11 +11,10 @@
           "installation": {
             "agent_entrypoints": [
               ".claude/skills/shared",
-              ".agents/skills/shared",
               ".pi/agent/skills/shared",
               ".qoder/skills/shared"
             ],
-            "canonical_path": ".agents/skills/shared",
+            "canonical_path": "library/shared",
             "content_hash": "sha256:52d5a682fed0c45f24497cf6e57e6dce6f62538706f57e8aadf70f329e5b5294",
             "description": "Shared capability.",
             "entrypoint_path": ".claude/skills/shared",
@@ -46,138 +45,6 @@
       "skill_name": "shared"
     },
     {
-      "agent": "codex",
-      "agent_name": "OpenAI Codex",
-      "candidates": [
-        {
-          "collision": "winning_entry",
-          "evidence": "documented",
-          "installation": {
-            "agent_entrypoints": [
-              ".claude/skills/shared",
-              ".agents/skills/shared",
-              ".pi/agent/skills/shared",
-              ".qoder/skills/shared"
-            ],
-            "canonical_path": ".agents/skills/shared",
-            "content_hash": "sha256:52d5a682fed0c45f24497cf6e57e6dce6f62538706f57e8aadf70f329e5b5294",
-            "description": "Shared capability.",
-            "entrypoint_path": ".agents/skills/shared",
-            "errors": [],
-            "frontmatter_name": "shared",
-            "is_symlink": true,
-            "name": "shared",
-            "parse_status": "valid",
-            "scope": "user",
-            "variant_label": "A"
-          },
-          "invocation": "all",
-          "loadability": "loadable",
-          "permission": "allow",
-          "rank": 80,
-          "reason": "Canonical symlink entrypoint is the winning copy.",
-          "rule_id": "codex_global_skills",
-          "state": "ACTIVE",
-          "visibility": "active_root"
-        }
-      ],
-      "collision_policy": "Unverified / Merged",
-      "cwd": ".",
-      "found": true,
-      "headline": "ACTIVE",
-      "notes": [],
-      "policy_evidence": "empirical",
-      "skill_name": "shared"
-    },
-    {
-      "agent": "dsh",
-      "agent_name": "DSH",
-      "candidates": [
-        {
-          "collision": "winning_entry",
-          "evidence": "documented",
-          "installation": {
-            "agent_entrypoints": [
-              ".claude/skills/shared",
-              ".agents/skills/shared",
-              ".pi/agent/skills/shared",
-              ".qoder/skills/shared"
-            ],
-            "canonical_path": ".agents/skills/shared",
-            "content_hash": "sha256:52d5a682fed0c45f24497cf6e57e6dce6f62538706f57e8aadf70f329e5b5294",
-            "description": "Shared capability.",
-            "entrypoint_path": ".agents/skills/shared",
-            "errors": [],
-            "frontmatter_name": "shared",
-            "is_symlink": true,
-            "name": "shared",
-            "parse_status": "valid",
-            "scope": "user",
-            "variant_label": "A"
-          },
-          "invocation": "all",
-          "loadability": "loadable",
-          "permission": "allow",
-          "rank": 65,
-          "reason": "Canonical symlink entrypoint is the winning copy.",
-          "rule_id": "dsh_documented_shared",
-          "state": "ACTIVE",
-          "visibility": "active_root"
-        }
-      ],
-      "collision_policy": "Shadow (Project > User)",
-      "cwd": ".",
-      "found": true,
-      "headline": "ACTIVE",
-      "notes": [],
-      "policy_evidence": "documented",
-      "skill_name": "shared"
-    },
-    {
-      "agent": "omp",
-      "agent_name": "Oh My Pi",
-      "candidates": [
-        {
-          "collision": "winning_entry",
-          "evidence": "documented",
-          "installation": {
-            "agent_entrypoints": [
-              ".claude/skills/shared",
-              ".agents/skills/shared",
-              ".pi/agent/skills/shared",
-              ".qoder/skills/shared"
-            ],
-            "canonical_path": ".agents/skills/shared",
-            "content_hash": "sha256:52d5a682fed0c45f24497cf6e57e6dce6f62538706f57e8aadf70f329e5b5294",
-            "description": "Shared capability.",
-            "entrypoint_path": ".agents/skills/shared",
-            "errors": [],
-            "frontmatter_name": "shared",
-            "is_symlink": true,
-            "name": "shared",
-            "parse_status": "valid",
-            "scope": "user",
-            "variant_label": "A"
-          },
-          "invocation": "all",
-          "loadability": "loadable",
-          "permission": "allow",
-          "rank": 70,
-          "reason": "Canonical symlink entrypoint keeps the bare name.",
-          "rule_id": "omp_documented_shared",
-          "state": "ACTIVE",
-          "visibility": "active_root"
-        }
-      ],
-      "collision_policy": "Namespace (higher precedence keeps the bare name)",
-      "cwd": ".",
-      "found": true,
-      "headline": "ACTIVE",
-      "notes": [],
-      "policy_evidence": "documented",
-      "skill_name": "shared"
-    },
-    {
       "agent": "opencode",
       "agent_name": "OpenCode V2",
       "candidates": [
@@ -187,14 +54,13 @@
           "installation": {
             "agent_entrypoints": [
               ".claude/skills/shared",
-              ".agents/skills/shared",
               ".pi/agent/skills/shared",
               ".qoder/skills/shared"
             ],
-            "canonical_path": ".agents/skills/shared",
+            "canonical_path": "library/shared",
             "content_hash": "sha256:52d5a682fed0c45f24497cf6e57e6dce6f62538706f57e8aadf70f329e5b5294",
             "description": "Shared capability.",
-            "entrypoint_path": ".agents/skills/shared",
+            "entrypoint_path": ".claude/skills/shared",
             "errors": [],
             "frontmatter_name": "shared",
             "is_symlink": true,
@@ -206,41 +72,10 @@
           "invocation": "all",
           "loadability": "loadable",
           "permission": "allow",
-          "rank": 60,
-          "reason": "Canonical symlink entrypoint is the winning copy.",
-          "rule_id": "opencode_shared_skills",
-          "state": "ACTIVE",
-          "visibility": "active_root"
-        },
-        {
-          "collision": "suppressed_shadow",
-          "evidence": "documented",
-          "installation": {
-            "agent_entrypoints": [
-              ".claude/skills/shared",
-              ".agents/skills/shared",
-              ".pi/agent/skills/shared",
-              ".qoder/skills/shared"
-            ],
-            "canonical_path": ".agents/skills/shared",
-            "content_hash": "sha256:52d5a682fed0c45f24497cf6e57e6dce6f62538706f57e8aadf70f329e5b5294",
-            "description": "Shared capability.",
-            "entrypoint_path": ".claude/skills/shared",
-            "errors": [],
-            "frontmatter_name": "shared",
-            "is_symlink": true,
-            "name": "shared",
-            "parse_status": "valid",
-            "scope": "user",
-            "variant_label": null
-          },
-          "invocation": "all",
-          "loadability": "loadable",
-          "permission": "allow",
           "rank": 50,
-          "reason": "Suppressed by the higher-priority copy in the global root ~/.agents/skills.",
-          "rule_id": "opencode_shared_skills",
-          "state": "SHADOWED",
+          "reason": "Canonical symlink entrypoint is the winning copy.",
+          "rule_id": "opencode_global_claude_skills",
+          "state": "ACTIVE",
           "visibility": "active_root"
         }
       ],
@@ -264,11 +99,10 @@
           "installation": {
             "agent_entrypoints": [
               ".claude/skills/shared",
-              ".agents/skills/shared",
               ".pi/agent/skills/shared",
               ".qoder/skills/shared"
             ],
-            "canonical_path": ".agents/skills/shared",
+            "canonical_path": "library/shared",
             "content_hash": "sha256:52d5a682fed0c45f24497cf6e57e6dce6f62538706f57e8aadf70f329e5b5294",
             "description": "Shared capability.",
             "entrypoint_path": ".pi/agent/skills/shared",
@@ -308,11 +142,10 @@
           "installation": {
             "agent_entrypoints": [
               ".claude/skills/shared",
-              ".agents/skills/shared",
               ".pi/agent/skills/shared",
               ".qoder/skills/shared"
             ],
-            "canonical_path": ".agents/skills/shared",
+            "canonical_path": "library/shared",
             "content_hash": "sha256:52d5a682fed0c45f24497cf6e57e6dce6f62538706f57e8aadf70f329e5b5294",
             "description": "Shared capability.",
             "entrypoint_path": ".qoder/skills/shared",
