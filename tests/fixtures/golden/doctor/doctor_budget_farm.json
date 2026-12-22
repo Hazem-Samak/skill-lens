@@ -1,0 +1,36 @@
+{
+  "cwd": ".",
+  "findings": [
+    {
+      "code": "claude_context_budget",
+      "detail": "https://code.claude.com/docs/en/skills; counted=1400; budget=1000",
+      "evidence": "documented",
+      "message": "3 Claude-listed skill descriptions total 1,400 characters, about 400 over the configured 1,000-character listing budget -- Claude may drop descriptions from its listing.",
+      "path": null,
+      "rule_id": "doctor_claude_context_budget",
+      "severity": "warning",
+      "suggestion": "Shorten Claude-listed skill descriptions to a combined total of 1,000 characters or fewer. Start with the longest counted descriptions: 'alpha' (700), 'beta' (400), 'gamma' (300)."
+    },
+    {
+      "code": "codex_context_budget",
+      "detail": "https://developers.openai.com/codex/skills; counted=8910",
+      "evidence": "documented",
+      "message": "9 Codex-reachable skill descriptions total 8,910 characters, about 910 over the ~8,000 documented budget -- Codex may silently omit some skills.",
+      "path": null,
+      "rule_id": "doctor_codex_context_budget",
+      "severity": "warning",
+      "suggestion": "Shorten Codex-reachable skill descriptions to a combined total of 8,000 characters or fewer."
+    },
+    {
+      "code": "installer_lockfile",
+      "detail": "missing",
+      "evidence": "empirical",
+      "message": "No installer lockfile at '~/.agents/.skill-lock.json' (normal if you never ran one).",
+      "path": ".agents/.skill-lock.json",
+      "rule_id": "doctor_installer_lockfile",
+      "severity": "info",
+      "suggestion": null
+    }
+  ],
+  "home": "."
+}

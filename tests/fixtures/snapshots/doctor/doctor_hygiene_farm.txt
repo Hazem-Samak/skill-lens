@@ -1,0 +1,27 @@
+╭─────── Skill Lens: Doctor ────────╮
+│ Home: ~                           │
+│ Cwd: ~                            │
+│ 0 error(s), 2 warning(s), 8 info. │
+╰───────────────────────────────────╯
+
+! '~/.claude/skills/refs' points to 'references/GUIDE.md' but that file is missing from the skill
+folder. ~/.claude/skills/refs (missing=references/GUIDE.md)
+! '~/.claude/skills/BadSkill' description has 1,025 characters -- the Agent Skills standard allows
+at most 1,024 characters. ~/.claude/skills/BadSkill (chars=1025)
+i 'alpha', 'beta' have identical contents -- they may be duplicate copies. (names=alpha,beta)
+i No installer lockfile at '~/.agents/.skill-lock.json' (normal if you never ran one).
+~/.agents/.skill-lock.json (missing)
+i '~/.claude/skills/BadSkill' declares header name 'Bad_Skill' but its folder is 'BadSkill' --
+opencode identifies by folder; claude identifies by both. ~/.claude/skills/BadSkill
+(name=Bad_Skill;folder=BadSkill)
+i '~/.claude/skills/BadSkill' header name 'Bad_Skill' breaks the Agent Skills naming rule (must be
+lowercase) -- use 1-64 lowercase letters, digits and single internal hyphens.
+~/.claude/skills/BadSkill (name=Bad_Skill)
+i '~/.grok/bundled/skills/never' never wins for any agent that reaches it (always shadowed) -- it
+looks like a leftover copy. ~/.grok/bundled/skills/never (agents=grok)
+i '~/.claude/skills/refs' contains 1 runnable file(s): scripts/run.sh -- Skill Lens lists them and
+never runs them. ~/.claude/skills/refs (count=1)
+i 2 skills are shared through symlink farms (3 links point into one library) -- that is the
+installer's normal layout, not a defect. (library=~/.agents/skills)
+i The shared-library skill 'uneven' is linked for claude, pi but missing for qoder.
+~/.agents/skills/uneven (linked=claude, pi;missing=qoder)

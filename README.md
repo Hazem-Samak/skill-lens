@@ -118,6 +118,21 @@ hash mismatches and missing recorded skills are warnings, unrecorded shared
 copies are informational, and unsupported or inconclusive cases are explicitly
 unverified.
 
+
+Doctor also checks the Agent Skills standard (`name` format and folder match
+are informational; descriptions over 1,024 characters are warnings), reports
+clear local file references that point to missing skill files, and adds
+observational notes for always-shadowed copies, uneven symlink farms and
+identical copies with different names. Codex keeps its existing approximate
+8,000-character context-budget warning. Claude Code is checked for a fixed
+listing budget only when `SLASH_COMMAND_TOOL_CHAR_BUDGET` is set to a positive
+character count (in the environment or `settings.json` `env`); its default
+budget scales with context and is not guessed. Antigravity and Qoder, plus
+agents with no actionable documented character threshold, get no numeric
+budget warning. Budget suggestions and `doctor --suggest` can name the longest
+counted descriptions to shorten first; the findings themselves always state
+what was counted without claiming which skills an agent removed.
+
 ## Exit codes and CI use
 
 `scan` and `doctor` can fail a pipeline when findings reach your chosen threshold.

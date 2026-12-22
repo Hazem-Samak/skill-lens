@@ -612,6 +612,12 @@ def test_installed_extra_output_parity(mock_home: Path, monkeypatch: pytest.Monk
         test_render_snapshots.test_doctor_snapshot_findings(
             _make_home("snap_doctor"), update_snapshots=False
         )
+        test_render_snapshots.test_doctor_hygiene_snapshot(
+            _make_home("snap_doctor_hygiene"), update_snapshots=False
+        )
+        test_render_snapshots.test_doctor_budget_suggest_snapshot(
+            _make_home("snap_doctor_budget"), update_snapshots=False
+        )
         test_render_snapshots.test_compare_snapshot_farm(
             _make_home("snap_compare"), update_snapshots=False
         )
@@ -641,6 +647,12 @@ def test_installed_extra_output_parity(mock_home: Path, monkeypatch: pytest.Monk
         test_phase4_gate.test_doctor_golden_on_the_acceptance_farm(
             _make_home("golden_doctor"), update_goldens=False
         )
+        test_phase4_gate.test_doctor_hygiene_golden_on_farm(
+            _make_home("golden_doctor_hygiene"), update_goldens=False
+        )
+        test_phase4_gate.test_doctor_budget_golden_on_farm(
+            _make_home("golden_doctor_budget"), update_goldens=False
+        )
         test_phase4_gate.test_compare_golden_on_the_acceptance_farm(
             _make_home("golden_compare"), update_goldens=False
         )
@@ -661,6 +673,16 @@ def test_installed_extra_output_parity(mock_home: Path, monkeypatch: pytest.Monk
             + list((GOLDEN_DIR / "changes").glob("*.json"))
         )
         assert len(goldens) == 18, f"Expected 18 golden JSON files; found {len(goldens)}"
+        doctor_snapshots = sorted(path.name for path in (SNAPSHOT_DIR / "doctor").glob("*.txt"))
+        assert doctor_snapshots == [
+            "doctor_budget_suggest.txt",
+            "doctor_hygiene_farm.txt",
+        ], f"Unexpected doctor snapshots: {doctor_snapshots}"
+        doctor_goldens = sorted(path.name for path in (GOLDEN_DIR / "doctor").glob("*.json"))
+        assert doctor_goldens == [
+            "doctor_budget_farm.json",
+            "doctor_hygiene_farm.json",
+        ], f"Unexpected doctor golden JSON files: {doctor_goldens}"
     finally:
         paths.set_sandbox(None)
 

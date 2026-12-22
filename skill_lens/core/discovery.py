@@ -584,6 +584,8 @@ class DiscoveredEntry:
     traversal_complete: bool = True
     traversal_error: str | None = None
     runnable_files: tuple[str, ...] = ()
+    inventory_files: tuple[str, ...] = ()
+    inventory_links: tuple[str, ...] = ()
 
     @property
     def canonical_path(self) -> str | None:
@@ -1455,6 +1457,8 @@ class _BuiltPayload:
     traversal_error: str | None
     payload_bytes: int = 0
     runnable_files: tuple[str, ...] = ()
+    inventory_files: tuple[str, ...] = ()
+    inventory_links: tuple[str, ...] = ()
 
 
 def _measure_pending_payload(
@@ -1796,6 +1800,8 @@ def discover(
                                 traversal_complete=entry.traversal_complete,
                                 traversal_error=entry.traversal_error,
                                 runnable_files=entry.runnable_files,
+                                inventory_files=entry.inventory_files,
+                                inventory_links=entry.inventory_links,
                             )
                         index.entries.append(entry)
 
@@ -1837,6 +1843,8 @@ def discover(
                     traversal_complete=entry.traversal_complete,
                     traversal_error=entry.traversal_error,
                     runnable_files=entry.runnable_files,
+                    inventory_files=entry.inventory_files,
+                    inventory_links=entry.inventory_links,
                 )
             index.entries.append(entry)
     elif budgeted:
@@ -1909,6 +1917,8 @@ def discover(
                 traversal_complete=entry.traversal_complete,
                 traversal_error=entry.traversal_error,
                 runnable_files=entry.runnable_files,
+                inventory_files=entry.inventory_files,
+                inventory_links=entry.inventory_links,
             )
             index.entries.append(entry)
 
@@ -1946,6 +1956,8 @@ def _build_entry(
     document_path: Path | None = None
     document_data: bytes | None = None
     runnable_files: tuple[str, ...] = ()
+    inventory_files: tuple[str, ...] = ()
+    inventory_links: tuple[str, ...] = ()
 
     def record_document_size(count: int) -> None:
         nonlocal document_bytes
@@ -1986,9 +1998,15 @@ def _build_entry(
         check_cancelled(cancelled)
         relative_paths: Sequence[Path] | None = prelisted_paths
         listing_error: OSError | None = None
+        link_set: set[Path] = set()
         if not is_file and relative_paths is None:
             try:
-                relative_paths = iter_files(entrypoint, cancelled=cancelled)
+                relative_paths = iter_files(entrypoint, cancelled=cancelled, links=link_set)
+            except OSError as err:
+                listing_error = err
+        elif not is_file and relative_paths is not None:
+            try:
+                iter_files(entrypoint, cancelled=cancelled, links=link_set)
             except OSError as err:
                 listing_error = err
         try:
@@ -2058,6 +2076,16 @@ def _build_entry(
                 cancelled=cancelled,
                 relative_paths=() if listing_error is not None else relative_paths,
             )
+            if listing_error is None and relative_paths is not None:
+                inventory_files = tuple(rel.as_posix() for rel in relative_paths)
+                inventory_links = tuple(
+                    sorted(
+                        link.relative_to(entrypoint).as_posix()
+                        if link.is_absolute()
+                        else link.as_posix()
+                        for link in link_set
+                    )
+                )
 
     name = _entry_name(entrypoint, is_file, parse)
     return DiscoveredEntry(
@@ -2073,6 +2101,8 @@ def _build_entry(
         traversal_complete=traversal_complete,
         traversal_error=traversal_error,
         runnable_files=runnable_files,
+        inventory_files=inventory_files,
+        inventory_links=inventory_links,
     )
 
 
@@ -2102,6 +2132,8 @@ def _entry_from_payload(
         traversal_complete=payload.traversal_complete,
         traversal_error=payload.traversal_error,
         runnable_files=payload.runnable_files,
+        inventory_files=payload.inventory_files,
+        inventory_links=payload.inventory_links,
     )
 
 
@@ -2151,6 +2183,10 @@ def _merge_entries(entries: list[DiscoveredEntry]) -> list[DiscoveredEntry]:
             traversal_complete=existing.traversal_complete and entry.traversal_complete,
             traversal_error=existing.traversal_error or entry.traversal_error,
             runnable_files=existing.runnable_files or entry.runnable_files,
+            inventory_files=existing.inventory_files or entry.inventory_files,
+            inventory_links=tuple(
+                sorted(set(existing.inventory_links) | set(entry.inventory_links))
+            ),
         )
     return [merged[key] for key in order]
 

@@ -43,6 +43,7 @@ from skill_lens.render import (
     render_why,
 )
 from tests.fixtures.builders import make_skill
+from tests.fixtures.doctor_farm import build_budget_farm, build_hygiene_farm
 from tests.fixtures.farm import build_acceptance_farm
 from tests.fixtures.oshelpers import make_link
 from tests.fixtures.scenarios import build_scenario
@@ -71,7 +72,20 @@ def _render(renderer: Callable[..., None], model: object) -> str:
 
 def _check(name: str, update: bool, render: Callable[[], str], home: Path) -> str:
     """Compare a rendered snapshot against its golden, or rewrite the golden."""
-    path = SNAPSHOT_DIR / f"{name}.txt"
+    return _check_at(SNAPSHOT_DIR / f"{name}.txt", name, update, render, home)
+
+
+def _check_doctor(name: str, update: bool, render: Callable[[], str], home: Path) -> str:
+    """Compare a Doctor snapshot under snapshots/doctor without moving legacy files."""
+
+    def trimmed() -> str:
+        rendered = render()
+        return "\n".join(line.rstrip() for line in rendered.splitlines()) + "\n"
+
+    return _check_at(SNAPSHOT_DIR / "doctor" / f"{name}.txt", name, update, trimmed, home)
+
+
+def _check_at(path: Path, name: str, update: bool, render: Callable[[], str], home: Path) -> str:
     rendered = render()
     if update:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -365,6 +379,31 @@ def test_doctor_suggestions_are_literal_ordered_and_opt_in(mock_home: Path) -> N
     info_line = next(index for index, line in enumerate(lines) if "Third finding" in line)
     assert info_line == len(lines) - 1
     assert str(home) not in suggested
+
+
+def test_doctor_hygiene_snapshot(mock_home: Path, update_snapshots: bool) -> None:
+    build_hygiene_farm(mock_home)
+    home = mock_home.resolve()
+    _check_doctor(
+        "doctor_hygiene_farm",
+        update_snapshots,
+        lambda: _render(render_doctor, build_doctor_report(home, home)),
+        home,
+    )
+
+
+def test_doctor_budget_suggest_snapshot(mock_home: Path, update_snapshots: bool) -> None:
+    build_budget_farm(mock_home)
+    home = mock_home.resolve()
+    rendered = _check_doctor(
+        "doctor_budget_suggest",
+        update_snapshots,
+        lambda: _render(partial(render_doctor, suggest=True), build_doctor_report(home, home)),
+        home,
+    )
+    assert "Longest counted descriptions:" in rendered
+    assert "'alpha' (700)" in rendered
+    assert "'cap0' (990)" in rendered
 
 
 def test_doctor_snapshot_escapes_skill_text(mock_home: Path, update_snapshots: bool) -> None:

@@ -747,6 +747,8 @@ def capture_session(
             traversal_error=None,
             payload_bytes=sum(len(cf.data) for cf in captured),
             runnable_files=expected.runnable_files,
+            inventory_files=expected.inventory_files,
+            inventory_links=expected.inventory_links,
         )
 
     check_cancelled(cancelled)
@@ -787,6 +789,8 @@ def capture_session(
             or e1.entrypoint_paths != e2.entrypoint_paths
             or e1.variant_label != e2.variant_label
             or e1.runnable_files != e2.runnable_files
+            or e1.inventory_files != e2.inventory_files
+            or e1.inventory_links != e2.inventory_links
         ):
             raise SnapshotChanged("Files changed while scanning. Press r to retry.")
 

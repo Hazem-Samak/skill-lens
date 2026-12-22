@@ -1,0 +1,106 @@
+{
+  "cwd": ".",
+  "findings": [
+    {
+      "code": "broken_reference",
+      "detail": "missing=references/GUIDE.md",
+      "evidence": "empirical",
+      "message": "'~/.claude/skills/refs' points to 'references/GUIDE.md' but that file is missing from the skill folder.",
+      "path": ".claude/skills/refs",
+      "rule_id": "doctor_broken_reference",
+      "severity": "warning",
+      "suggestion": "Add the missing file or correct the reference in the skill document."
+    },
+    {
+      "code": "description_too_long",
+      "detail": "chars=1025",
+      "evidence": "documented",
+      "message": "'~/.claude/skills/BadSkill' description has 1,025 characters -- the Agent Skills standard allows at most 1,024 characters.",
+      "path": ".claude/skills/BadSkill",
+      "rule_id": "doctor_description_too_long",
+      "severity": "warning",
+      "suggestion": "Shorten the description to 1,024 characters or fewer."
+    },
+    {
+      "code": "identical_clones",
+      "detail": "names=alpha,beta",
+      "evidence": "empirical",
+      "message": "'alpha', 'beta' have identical contents -- they may be duplicate copies.",
+      "path": null,
+      "rule_id": "doctor_identical_clones",
+      "severity": "info",
+      "suggestion": null
+    },
+    {
+      "code": "installer_lockfile",
+      "detail": "missing",
+      "evidence": "empirical",
+      "message": "No installer lockfile at '~/.agents/.skill-lock.json' (normal if you never ran one).",
+      "path": ".agents/.skill-lock.json",
+      "rule_id": "doctor_installer_lockfile",
+      "severity": "info",
+      "suggestion": null
+    },
+    {
+      "code": "name_folder_mismatch",
+      "detail": "name=Bad_Skill;folder=BadSkill",
+      "evidence": "documented",
+      "message": "'~/.claude/skills/BadSkill' declares header name 'Bad_Skill' but its folder is 'BadSkill' -- opencode identifies by folder; claude identifies by both.",
+      "path": ".claude/skills/BadSkill",
+      "rule_id": "doctor_name_folder_mismatch",
+      "severity": "info",
+      "suggestion": "Rename the folder or header so they match."
+    },
+    {
+      "code": "name_format_invalid",
+      "detail": "name=Bad_Skill",
+      "evidence": "documented",
+      "message": "'~/.claude/skills/BadSkill' header name 'Bad_Skill' breaks the Agent Skills naming rule (must be lowercase) -- use 1-64 lowercase letters, digits and single internal hyphens.",
+      "path": ".claude/skills/BadSkill",
+      "rule_id": "doctor_name_format_invalid",
+      "severity": "info",
+      "suggestion": "Use 1-64 lowercase letters, digits and single internal hyphens."
+    },
+    {
+      "code": "never_wins",
+      "detail": "agents=grok",
+      "evidence": "empirical",
+      "message": "'~/.grok/bundled/skills/never' never wins for any agent that reaches it (always shadowed) -- it looks like a leftover copy.",
+      "path": ".grok/bundled/skills/never",
+      "rule_id": "doctor_never_wins",
+      "severity": "info",
+      "suggestion": null
+    },
+    {
+      "code": "runnable_files",
+      "detail": "count=1",
+      "evidence": "empirical",
+      "message": "'~/.claude/skills/refs' contains 1 runnable file(s): scripts/run.sh -- Skill Lens lists them and never runs them.",
+      "path": ".claude/skills/refs",
+      "rule_id": "doctor_runnable_files",
+      "severity": "info",
+      "suggestion": null
+    },
+    {
+      "code": "symlink_farm",
+      "detail": "library=~/.agents/skills",
+      "evidence": "empirical",
+      "message": "2 skills are shared through symlink farms (3 links point into one library) -- that is the installer's normal layout, not a defect.",
+      "path": null,
+      "rule_id": "doctor_symlink_farm",
+      "severity": "info",
+      "suggestion": null
+    },
+    {
+      "code": "uneven_farm",
+      "detail": "linked=claude, pi;missing=qoder",
+      "evidence": "empirical",
+      "message": "The shared-library skill 'uneven' is linked for claude, pi but missing for qoder.",
+      "path": ".agents/skills/uneven",
+      "rule_id": "doctor_uneven_farm",
+      "severity": "info",
+      "suggestion": null
+    }
+  ],
+  "home": "."
+}

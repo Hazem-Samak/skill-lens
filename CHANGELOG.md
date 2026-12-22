@@ -61,6 +61,47 @@ dated evidence below distinguishes those results from the historical records.
   constants and decoder limits, exits `2` with clean stderr and no partial
   output. The command always exits `0` when the comparison ran and has no
   `--fail-on`.
+- **Doctor hygiene checks (issue #18).** Doctor adds seven deterministic checks
+  with stable codes, unique `doctor_`-prefixed rule IDs and nullable suggestions:
+  informational `name_folder_mismatch` (canonical target folder vs declared
+  header name, explaining reaching agents' identity rules from the registry and
+  excluding standalone files/alias folders) and `name_format_invalid` (Agent
+  Skills 1–64 character NFKC lowercase alphanumeric/hyphen rule, no leading,
+  trailing or doubled hyphens; malformed headers skipped); warning
+  `description_too_long` (more than 1,024 characters, not bytes); informational
+  `never_wins` (positive evidence that every reachable lookup is shadowed; one
+  winning, coexisting, disabled, ambiguous, invalid or unknown alternative
+  prevents it); informational `uneven_farm` (participating link farms into the
+  same shared library, skipping nonparticipants, folder aliases, direct shared
+  discovery and incomplete observations); warning `broken_reference` (clear
+  Markdown links/definitions or quoted relative paths with extensions compared
+  against the complete captured inventory, rejecting schemes, absolute paths,
+  traversal, escapes, ignored subtrees, symlinks, junctions and incomplete
+  reads, with platform case and fragment/duplicate handling and no live path
+  probes); and informational `identical_clones` (distinct canonical
+  installations with different names and equal complete nonempty hashes,
+  excluding aliases, same-name copies and missing hashes). Findings keep fixed
+  severity/code/path/detail order and informational checks never trip warning
+  or error thresholds. Existing findings and goldens are unchanged; new golden
+  scenarios and snapshots cover the checks, and budget suggested-action output
+  adds a safely escaped presentation-only longest-counted-descriptions line
+  outside serialized findings.
+- **Documented context budgets (issue #19).** A dated, sourced budget table in
+  `core/budgets.py` records verified units, overflow behavior and exclusions:
+  Codex keeps its exact existing approximate 8,000-character fallback warning
+  (model-dependent limit and description shortening documented); Claude Code
+  gets one documented `claude_context_budget` warning only when a positive
+  fixed `SLASH_COMMAND_TOOL_CHAR_BUDGET` override is captured at the input
+  boundary, with eligible listed descriptions under real controls, per-entry
+  caps (`skillListingMaxDescChars`, default 1,536), exclusions for manual-only,
+  disabled, name-only/user-only and duplicate entries, conservative treatment
+  of unset/invalid/uncertain settings, longest contributors in the suggestion,
+  and wording that never claims which skills disappeared. Antigravity's shared
+  token pool and Qoder's unspecified prompt budget are explicitly excluded from
+  numeric checks, as are DSH, Grok, Oh My Pi, OpenCode, Pi and Windsurf where
+  no actionable character threshold was found. Snapshot capture preserves the
+  captured setting and contributors without rereading files; report JSON keys
+  and existing Codex output stay unchanged.
 - **Agent matrix (issue #14).** `skill-lens matrix [--agent <id>]...
   [--only-diverged] [--json]` shows every scan copy in scan order against
   detected agents in registry order, or unique explicit columns. Each cell
