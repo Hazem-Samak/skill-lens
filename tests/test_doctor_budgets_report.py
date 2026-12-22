@@ -237,12 +237,16 @@ def test_capture_session_environment_override_is_captured_once(
     assert any(f.code == "claude_context_budget" for f in snapshot.doctor.findings)
 
 
-def test_unreadable_claude_settings_make_budget_uncertain() -> None:
+def test_unreadable_claude_settings_make_budget_uncertain(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # Direct captured-input path avoids relying on filesystem permissions in tests.
     from skill_lens.core.snapshot_models import CapturedInput
 
-    home = Path("/nonexistent/home")
-    cwd = Path("/nonexistent/cwd")
+    home = mock_home.resolve()
+    cwd = home / "project"
+    cwd.mkdir()
+    monkeypatch.delenv(CLAUDE_LISTING_BUDGET_ENV, raising=False)
     plan_path = str(home / ".claude" / "settings.json")
     controls = resolve_agent_controls(
         load_registry()["claude"],
