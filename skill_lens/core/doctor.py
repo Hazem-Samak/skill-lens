@@ -1302,6 +1302,7 @@ def _position_in_spans(
 
 
 _DEFINITION_TITLE_LINE = re.compile(r"^[ \t]*(?:\"[^\"\n]*\"|'[^'\n]*'|\([^)\n]*\))[ \t]*$")
+_HTML_COMMENT_SCAN = re.compile(r"`+|<!--")
 
 
 def _strip_blockquote_prefixes(line: str) -> str:
@@ -1322,45 +1323,51 @@ def _mask_html_comments(
     line: str,
     cancelled: Callable[[], bool] | None = None,
 ) -> tuple[str, bool]:
-    """Mask HTML comments outside inline code spans; return (line, unclosed)."""
+    """Mask HTML comments outside inline code spans; return (line, unclosed).
+
+    One forward compiled scan visits delimiters. Untouched ranges are copied
+    only when a real comment is encountered, so long code-span-filled lines
+    stay linear in time and bounded in memory.
+    """
     if "<!--" not in line:
         return line, False
     length = len(line)
     out: list[str] = []
+    copy_from = 0
     index = 0
     while index < length:
         check_cancelled(cancelled)
-        tick = line.find("`", index)
-        comment = line.find("<!--", index)
-        if tick < 0 and comment < 0:
-            out.append(line[index:])
+        match = _HTML_COMMENT_SCAN.search(line, index)
+        if match is None:
             break
-        if tick >= 0 and (comment < 0 or tick < comment):
-            run_end = tick
-            while run_end < length and line[run_end] == "`":
-                run_end += 1
-            if _is_escaped(line, tick):
-                out.append(line[index:run_end])
-                index = run_end
-                continue
-            fence_length = run_end - tick
-            close = _find_closing_backtick_run(line, run_end, fence_length, cancelled)
+        if match.group() == "<!--":
+            comment_start = match.start()
+            close = line.find("-->", comment_start + 4)
             if close < 0:
-                out.append(line[index:])
-                break
-            end = close + fence_length
-            out.append(line[index:end])
-            index = end
+                if comment_start > copy_from:
+                    out.append(line[copy_from:comment_start])
+                out.append(" " * (length - comment_start))
+                return "".join(out), True
+            if comment_start > copy_from:
+                out.append(line[copy_from:comment_start])
+            out.append(" " * (close + 3 - comment_start))
+            copy_from = close + 3
+            index = copy_from
             continue
-        assert comment >= 0
-        if comment > index:
-            out.append(line[index:comment])
-        close = line.find("-->", comment + 4)
-        if close < 0:
-            out.append(" " * (length - comment))
-            return "".join(out), True
-        out.append(" " * (close + 3 - comment))
-        index = close + 3
+        tick = match.start()
+        run_end = match.end()
+        if _is_escaped(line, tick):
+            index = run_end
+            continue
+        fence_length = run_end - tick
+        close_tick = _find_closing_backtick_run(line, run_end, fence_length, cancelled)
+        if close_tick < 0:
+            break
+        index = close_tick + fence_length
+    if not out:
+        return line, False
+    if copy_from < length:
+        out.append(line[copy_from:])
     return "".join(out), False
 
 

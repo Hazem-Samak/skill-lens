@@ -866,6 +866,66 @@ def test_broken_reference_preserves_prose_quotes_and_local_definition_targets(
     }
 
 
+def test_broken_reference_comment_masker_long_line_is_linear_and_bounded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import re
+    import tracemalloc
+
+    import skill_lens.core.doctor as doctor_module
+
+    class _ScanSpy:
+        def __init__(self, pattern: re.Pattern[str]) -> None:
+            self._pattern = pattern
+            self.calls = 0
+            self.scanned = 0
+
+        def search(self, text: str, pos: int = 0) -> re.Match[str] | None:
+            self.calls += 1
+            match = self._pattern.search(text, pos)
+            self.scanned += (match.start() - pos) if match is not None else (len(text) - pos)
+            return match
+
+    class _CountingText(str):
+        def __new__(cls, value: str) -> _CountingText:
+            instance = super().__new__(cls, value)
+            instance.find_calls = 0
+            return instance
+
+        def find(self, sub: str, start: int = 0, end: int | None = None) -> int:
+            self.find_calls += 1
+            return super().find(sub, start, end)
+
+    spans = "`x` " * 50_000
+    leading_comment = "<!-- lead -->"
+    for raw_text, expected in (
+        (spans + "<!-- final -->", spans + " " * len("<!-- final -->")),
+        (leading_comment + " " + spans, " " * len(leading_comment) + " " + spans),
+    ):
+        text = _CountingText(raw_text)
+        spy = _ScanSpy(doctor_module._HTML_COMMENT_SCAN)
+        monkeypatch.setattr(doctor_module, "_HTML_COMMENT_SCAN", spy)
+        tracemalloc.start()
+        try:
+            masked, unclosed = doctor_module._mask_html_comments(text)
+            _current, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert not unclosed
+        assert masked == expected
+        assert spy.calls > 0
+        assert spy.scanned <= len(text), (spy.calls, spy.scanned, len(text))
+        assert text.find_calls <= 4, f"repeated delimiter rescans: {text.find_calls}"
+        assert peak < 2_000_000, f"masker allocated {peak} bytes"
+
+    body = "<!-- lead --> " + spans + " [doc](missing.md)\n"
+    spy = _ScanSpy(doctor_module._HTML_COMMENT_SCAN)
+    monkeypatch.setattr(doctor_module, "_HTML_COMMENT_SCAN", spy)
+    assert list(doctor_module._iter_reference_targets(body)) == ["missing.md"]
+    assert spy.calls > 0
+    assert spy.scanned <= 2 * len(body)
+
+
 def test_broken_reference_comment_and_quote_contexts_stay_bounded(
     mock_home: Path,
 ) -> None:
