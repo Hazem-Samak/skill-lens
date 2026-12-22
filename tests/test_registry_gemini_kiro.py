@@ -16,12 +16,14 @@ from skill_lens.core.config import (
     decode_gemini_settings_with_status,
     resolve_agent_controls,
 )
+from skill_lens.core.discovery import canonical_key, discover
 from skill_lens.core.doctor import build_doctor_report
 from skill_lens.core.matrix import build_matrix_report
 from skill_lens.core.report import build_report
 from skill_lens.core.resolver import resolve_skill
 from skill_lens.core.scanner import build_scan_report
 from skill_lens.core.search import build_search_report
+from skill_lens.core.snapshot import capture_session, snapshot_why
 from skill_lens.models.enums import (
     Evidence,
     HeadlineState,
@@ -259,6 +261,9 @@ def test_gemini_alias_reach_never_detects_or_breaks_other_agents(
     why = resolve_skill("proj", "gemini", project, home)
     assert why.headline is HeadlineState.ACTIVE
     assert why.candidates[0].rule_id == "gemini_workspace_agent_skills_alias"
+    filtered = build_scan_report(home, project, agents=("gemini",))
+    assert filtered.skills
+    assert filtered.summary.detected_agents == ()
 
 
 def test_kiro_workspace_override_no_upward_walk_and_unrelated_workspace(
@@ -347,6 +352,39 @@ def test_kiro_name_directory_mismatch_and_missing_name_are_invalid(
     assert missing.headline is HeadlineState.INVALID
     assert missing.candidates[0].rule_id == "kiro_name_directory_mismatch"
     assert missing.candidates[0].loadability is LoadabilityStatus.INVALID
+
+
+def test_gemini_settings_captured_session_parity_and_sandbox_boundary(
+    mock_home: Path, tmp_path: Path
+) -> None:
+    home = mock_home.resolve()
+    project = home / "project"
+    (project / ".git").mkdir(parents=True)
+    make_skill(project / ".gemini" / "skills" / "deploy", "deploy", "Gemini deploy.")
+    settings = project / ".gemini" / "settings.json"
+    write_text(settings, '{"skills": {"disabled": ["deploy"]}}')
+    registry = load_registry()
+    index = discover(home, project, registry)
+    entry = next(entry for entry in index.entries if entry.name == "deploy")
+    live = resolve_skill("deploy", "gemini", project, home, index=index, registry=registry)
+    assert live.headline is HeadlineState.DISABLED
+    snapshot = capture_session(generation=1, home=home, cwd=project, registry=registry)
+    assert str(settings) in snapshot.config_inputs
+    assert snapshot.resolved_controls["gemini"].disabled_names == frozenset({"deploy"})
+    frozen = snapshot_why(snapshot, canonical_key(entry), "gemini")
+    assert frozen.headline is HeadlineState.DISABLED
+    # A live edit after capture cannot change the frozen answer.
+    write_text(settings, '{"skills": {"disabled": []}}')
+    assert resolve_skill("deploy", "gemini", project, home).headline is HeadlineState.ACTIVE
+    assert snapshot_why(snapshot, canonical_key(entry), "gemini").headline is HeadlineState.DISABLED
+
+    # Workspace settings outside the active sandbox are never read.
+    external = tmp_path / "outside-workspace"
+    external.mkdir()
+    write_text(external / ".gemini" / "settings.json", '{"skills": {"disabled": ["deploy"]}}')
+    controls = resolve_agent_controls(load_agent("gemini"), home, external)
+    assert controls.disabled_names == frozenset()
+    assert controls.errors == ()
 
 
 def test_new_agents_check_doctor_search_compare_matrix_and_changes_inputs(
