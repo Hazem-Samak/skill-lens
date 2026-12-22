@@ -235,9 +235,18 @@ def decode_claude_settings_with_status(
     data: bytes | None,
 ) -> tuple[dict[str, str | bool], str | None]:
     """Pure decoder for Claude settings JSON bytes, preserving error status."""
-    parsed, error = _decode_claude_settings_document(data)
-    if error is not None or parsed is None:
-        return {}, error
+    if data is None:
+        return {}, None
+    if len(data) == 0:
+        return {}, "malformed"
+    try:
+        text = data.decode("utf-8")
+        clean_text = strip_jsonc_comments_and_trailing_commas(text)
+        parsed = json.loads(clean_text)
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return {}, "malformed"
+    if not isinstance(parsed, dict):
+        return {}, "malformed"
     overrides = parsed.get("skillOverrides")
     if overrides is None:
         return {}, None
@@ -373,7 +382,7 @@ def decode_opencode_permissions_with_status(
         text = data.decode("utf-8")
         clean_text = strip_jsonc_comments_and_trailing_commas(text)
         parsed = json.loads(clean_text)
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return [], [], "malformed"
     if not isinstance(parsed, dict):
         return [], [], "malformed"

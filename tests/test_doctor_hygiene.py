@@ -11,6 +11,8 @@ import skill_lens.core.doctor as doctor_module
 from skill_lens.core.config import (
     CLAUDE_LISTING_BUDGET_ENV,
     decode_claude_listing_policy,
+    decode_claude_settings_with_status,
+    decode_opencode_permissions_with_status,
     resolve_agent_controls,
 )
 from skill_lens.core.discovery import discover
@@ -318,6 +320,52 @@ def test_never_wins_ambiguous_equal_rank_copy_is_not_flagged(mock_home: Path) ->
     index = DiscoveryIndex(home=str(home), cwd=str(home), entries=entries)
     report = build_doctor_report(home, home, index=index, registry={"custom": agent})
     assert _by_code(report, "never_wins") == []
+
+
+def test_never_wins_skips_uncertain_controls_and_keeps_empty_config(mock_home: Path) -> None:
+    home = mock_home.resolve()
+    project = home / "project"
+    (project / ".git").mkdir(parents=True)
+    make_skill(home / ".config" / "opencode" / "skills" / "dup", "dup", "User dup.")
+    make_skill(project / ".opencode" / "skills" / "dup", "dup", "Project dup.")
+    config = home / ".config" / "opencode" / "opencode.json"
+    write_text(config, "{}")
+    findings = _by_code(build_doctor_report(home, project), "never_wins")
+    assert len(findings) == 1
+    assert findings[0].path == "~/.config/opencode/skills/dup"
+    assert findings[0].detail == "agents=opencode"
+
+    write_text(config, '{"permissions":')
+    assert _by_code(build_doctor_report(home, project), "never_wins") == []
+    write_text(
+        config,
+        json.dumps({"permissions": [{"action": "skill", "resource": "dup", "effect": "deny"}]}),
+    )
+    assert _by_code(build_doctor_report(home, project), "never_wins") == []
+
+
+def test_deep_claude_and_opencode_json_are_malformed_and_doctor_does_not_crash(
+    mock_home: Path,
+) -> None:
+    home = mock_home.resolve()
+    make_skill(home / ".config" / "opencode" / "skills" / "dup", "dup", "Opencode dup.")
+    config = home / ".config" / "opencode" / "opencode.json"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text('{"extra":' + "[" * 10000 + "]" * 10000 + "}", encoding="utf-8")
+    deep = b'{"extra":' + b"[" * 10000 + b"]" * 10000 + b"}"
+    assert decode_opencode_permissions_with_status(deep) == ([], [], "malformed")
+    assert decode_claude_settings_with_status(deep) == ({}, "malformed")
+
+    from skill_lens.cli import app
+    from tests.fixtures.plain_runner import PlainRunner
+
+    result = PlainRunner().invoke(
+        app, ["doctor", "--sandbox", str(home), "--cwd", str(home), "--json"]
+    )
+    assert result.exit_code == 0, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["findings"]
+    assert all(finding["code"] != "never_wins" for finding in payload["findings"])
 
 
 # --- uneven_farm (#18.5) ----------------------------------------------------

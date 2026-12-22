@@ -791,6 +791,9 @@ def _never_wins_findings(
             if controls is None:
                 all_shadowed = False
                 break
+            if controls.errors or controls.unsupported_controls:
+                all_shadowed = False
+                break
             names = lookup_names_for_entry(entry, agent) or (entry.name,)
             for name in names:
                 cache_key = (agent_id, name)
