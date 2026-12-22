@@ -726,6 +726,18 @@ def test_broken_reference_inline_code_spans_require_exact_closing_run() -> None:
     assert list(_iter_reference_targets(line)) == ["demo.md"]
 
 
+def test_broken_reference_masker_skips_escaped_comment_openers() -> None:
+    from skill_lens.core.doctor import _iter_reference_targets, _mask_html_comments
+
+    line = "Use \\<!-- escaped [a](a.md) and \\\\<!-- [b](b.md) --> [c](c.md)"
+    masked, unclosed = _mask_html_comments(line)
+    assert not unclosed
+    assert "\\<!-- escaped [a](a.md)" in masked
+    assert "[b](b.md)" not in masked
+    assert "[c](c.md)" in masked
+    assert list(_iter_reference_targets(line)) == ["a.md", "c.md"]
+
+
 @pytest.mark.parametrize(
     "body",
     [
@@ -777,12 +789,16 @@ def test_broken_reference_excludes_comment_quote_and_title_contexts(
         "    <!--\n\nRead [guide](docs/guide.md).\n",
         "> ~~~markdown\n> [example](demo.md)\n\nRead [guide](docs/guide.md).\n",
         '[ref]: https://example.com\n\n"docs/guide.md"\n',
+        "Use \\<!-- to start a comment.\n\nRead [guide](docs/guide.md).\n",
+        "> > ~~~markdown\n> > [example](demo.md)\n>\n> See [guide](docs/guide.md).\n",
     ],
     ids=[
         "inline-code-comment-opener",
         "indented-code-comment-opener",
         "quoted-fence-leaves-quote",
         "blank-expires-definition-title",
+        "escaped-comment-opener",
+        "nested-quoted-fence-leaves-quote",
     ],
 )
 def test_broken_reference_cli_warns_after_code_comment_and_title_edges(

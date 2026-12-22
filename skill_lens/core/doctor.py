@@ -1305,18 +1305,28 @@ _DEFINITION_TITLE_LINE = re.compile(r"^[ \t]*(?:\"[^\"\n]*\"|'[^'\n]*'|\([^)\n]*
 _HTML_COMMENT_SCAN = re.compile(r"`+|<!--")
 
 
+def _blockquote_prefix(line: str) -> tuple[int, int]:
+    """Count blockquote markers with an index; return (depth, content start)."""
+    count = 0
+    index = 0
+    length = len(line)
+    while True:
+        indent = index
+        limit = min(index + 3, length)
+        while indent < limit and line[indent] == " ":
+            indent += 1
+        if indent >= length or line[indent] != ">":
+            return count, index
+        count += 1
+        index = indent + 1
+        if index < length and line[index] in (" ", "\t"):
+            index += 1
+
+
 def _strip_blockquote_prefixes(line: str) -> str:
     """Remove Markdown blockquote markers so a quoted fence can be recognized."""
-    rest = line
-    while True:
-        indent = 0
-        while indent < len(rest) and indent < 3 and rest[indent] == " ":
-            indent += 1
-        if indent >= len(rest) or rest[indent] != ">":
-            return rest
-        rest = rest[indent + 1 :]
-        if rest.startswith((" ", "\t")):
-            rest = rest[1:]
+    _depth, content_start = _blockquote_prefix(line)
+    return line[content_start:]
 
 
 def _mask_html_comments(
@@ -1342,6 +1352,9 @@ def _mask_html_comments(
             break
         if match.group() == "<!--":
             comment_start = match.start()
+            if _is_escaped(line, comment_start):
+                index = match.end()
+                continue
             close = line.find("-->", comment_start + 4)
             if close < 0:
                 if comment_start > copy_from:
@@ -1379,6 +1392,7 @@ def _iter_reference_targets(
     fence_char: str | None = None
     fence_length = 0
     fence_quoted = False
+    fence_quote_depth = 0
     inline_fence: int | None = None
     in_html_comment = False
     definition_title_pending = False
@@ -1388,18 +1402,20 @@ def _iter_reference_targets(
         check_cancelled(cancelled)
         if fence_char is not None:
             if fence_quoted:
-                candidate = _strip_blockquote_prefixes(line)
-                if candidate != line:
-                    if _fence_closes(candidate, fence_char, fence_length):
+                depth, content_start = _blockquote_prefix(line)
+                if depth >= fence_quote_depth:
+                    if _fence_closes(line[content_start:], fence_char, fence_length):
                         fence_char = None
                         fence_length = 0
                         fence_quoted = False
+                        fence_quote_depth = 0
                         previous_blank = False
                     continue
-                # Leaving the blockquote ends its fence; process this outside line.
+                # Reaching a shallower quote ends its fence; process this line outside.
                 fence_char = None
                 fence_length = 0
                 fence_quoted = False
+                fence_quote_depth = 0
             else:
                 if _fence_closes(line, fence_char, fence_length):
                     fence_char = None
@@ -1446,17 +1462,19 @@ def _iter_reference_targets(
             in_indented_code = True
             continue
         previous_blank = False
-        stripped_quote = _strip_blockquote_prefixes(line)
-        if stripped_quote != line:
-            quoted_opening = _fence_opening(stripped_quote)
+        depth, content_start = _blockquote_prefix(line)
+        if depth:
+            quoted_opening = _fence_opening(line[content_start:])
             if quoted_opening is not None:
                 fence_char, fence_length = quoted_opening
                 fence_quoted = True
+                fence_quote_depth = depth
                 continue
         opening = _fence_opening(line)
         if opening is not None:
             fence_char, fence_length = opening
             fence_quoted = False
+            fence_quote_depth = 0
             continue
         line, in_html_comment = _mask_html_comments(line, cancelled)
         if not line.strip():
