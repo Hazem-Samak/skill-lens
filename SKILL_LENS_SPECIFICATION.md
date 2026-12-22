@@ -465,7 +465,7 @@ given — a pairwise compare section.
 - **Agents.** `--agent` may be passed zero times (no compare) or exactly twice.
   One or three ids, an unknown id, or a duplicate id is a usage error, decided
   before any discovery walk.
-- **Timestamp.** The Markdown metadata block and `meta.generated_at` use ISO
+- **Timestamp.** The Markdown/HTML metadata block and `meta.generated_at` use ISO
   8601 UTC with a pinned `+00:00` offset, for example
   `2026-11-19T14:20:00+00:00`.
 - **Sections (fixed order).** Metadata (timestamp, version, platform, home,
