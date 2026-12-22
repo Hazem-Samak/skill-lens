@@ -1320,36 +1320,46 @@ def _strip_blockquote_prefixes(line: str) -> str:
 
 def _mask_html_comments(
     line: str,
-    in_comment: bool,
     cancelled: Callable[[], bool] | None = None,
 ) -> tuple[str, bool]:
-    """Remove HTML comment spans while keeping prose before/after them."""
-    if not in_comment and "<!--" not in line:
+    """Mask HTML comments outside inline code spans; return (line, unclosed)."""
+    if "<!--" not in line:
         return line, False
     length = len(line)
-    index = 0
     out: list[str] = []
-    if in_comment:
-        check_cancelled(cancelled)
-        close = line.find("-->")
-        if close < 0:
-            return "", True
-        index = close + 3
+    index = 0
     while index < length:
         check_cancelled(cancelled)
-        open_pos = line.find("<!--", index)
-        if open_pos < 0:
+        tick = line.find("`", index)
+        comment = line.find("<!--", index)
+        if tick < 0 and comment < 0:
             out.append(line[index:])
             break
-        if open_pos > index:
-            out.append(line[index:open_pos])
-        close = line.find("-->", open_pos + 4)
+        if tick >= 0 and (comment < 0 or tick < comment):
+            run_end = tick
+            while run_end < length and line[run_end] == "`":
+                run_end += 1
+            if _is_escaped(line, tick):
+                out.append(line[index:run_end])
+                index = run_end
+                continue
+            fence_length = run_end - tick
+            close = _find_closing_backtick_run(line, run_end, fence_length, cancelled)
+            if close < 0:
+                out.append(line[index:])
+                break
+            end = close + fence_length
+            out.append(line[index:end])
+            index = end
+            continue
+        assert comment >= 0
+        if comment > index:
+            out.append(line[index:comment])
+        close = line.find("-->", comment + 4)
         if close < 0:
-            if out and out[-1] and not out[-1][-1].isspace():
-                out.append(" ")
+            out.append(" " * (length - comment))
             return "".join(out), True
-        if out and out[-1] and not out[-1][-1].isspace() and close + 3 < length:
-            out.append(" ")
+        out.append(" " * (close + 3 - comment))
         index = close + 3
     return "".join(out), False
 
@@ -1370,13 +1380,25 @@ def _iter_reference_targets(
     for line in _iter_body_lines(body, cancelled=cancelled):
         check_cancelled(cancelled)
         if fence_char is not None:
-            candidate = _strip_blockquote_prefixes(line) if fence_quoted else line
-            if _fence_closes(candidate, fence_char, fence_length):
+            if fence_quoted:
+                candidate = _strip_blockquote_prefixes(line)
+                if candidate != line:
+                    if _fence_closes(candidate, fence_char, fence_length):
+                        fence_char = None
+                        fence_length = 0
+                        fence_quoted = False
+                        previous_blank = False
+                    continue
+                # Leaving the blockquote ends its fence; process this outside line.
                 fence_char = None
                 fence_length = 0
                 fence_quoted = False
-                previous_blank = False
-            continue
+            else:
+                if _fence_closes(line, fence_char, fence_length):
+                    fence_char = None
+                    fence_length = 0
+                    previous_blank = False
+                continue
         if inline_fence is not None:
             check_cancelled(cancelled)
             if not line.strip():
@@ -1390,12 +1412,18 @@ def _iter_reference_targets(
             inline_fence = None
             if not line:
                 continue
-        line, in_html_comment = _mask_html_comments(line, in_html_comment, cancelled)
-        if not line:
-            previous_blank = True
-            continue
+        if in_html_comment:
+            check_cancelled(cancelled)
+            close = line.find("-->")
+            if close < 0:
+                continue
+            line = line[close + 3 :]
+            in_html_comment = False
+            if not line:
+                previous_blank = True
+                continue
         if definition_title_pending:
-            if _DEFINITION_TITLE_LINE.fullmatch(line):
+            if line and _DEFINITION_TITLE_LINE.fullmatch(line):
                 definition_title_pending = False
                 continue
             definition_title_pending = False
@@ -1422,6 +1450,10 @@ def _iter_reference_targets(
         if opening is not None:
             fence_char, fence_length = opening
             fence_quoted = False
+            continue
+        line, in_html_comment = _mask_html_comments(line, cancelled)
+        if not line.strip():
+            previous_blank = True
             continue
         check_cancelled(cancelled)
         unmatched: list[int | None] = [None]

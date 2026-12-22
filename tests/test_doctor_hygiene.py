@@ -733,8 +733,15 @@ def test_broken_reference_inline_code_spans_require_exact_closing_run() -> None:
         "> ~~~markdown\n> [example](demo.md)\n> ~~~\n",
         "<!-- [example](demo.md) -->\n",
         "<!--\n[example](demo.md)\n-->\n",
+        "<!-- `literal` [example](demo.md) -->\n",
     ],
-    ids=["continuation-title", "quoted-fence", "html-comment", "multiline-html-comment"],
+    ids=[
+        "continuation-title",
+        "quoted-fence",
+        "html-comment",
+        "multiline-html-comment",
+        "comment-with-backticks",
+    ],
 )
 def test_broken_reference_excludes_comment_quote_and_title_contexts(
     mock_home: Path, body: str
@@ -761,6 +768,52 @@ def test_broken_reference_excludes_comment_quote_and_title_contexts(
     assert result.exit_code == 0, result.stdout + result.stderr
     payload = json.loads(result.stdout)
     assert all(finding["code"] != "broken_reference" for finding in payload["findings"])
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Type `<!--` to start a comment.\n\nRead [guide](docs/guide.md).\n",
+        "    <!--\n\nRead [guide](docs/guide.md).\n",
+        "> ~~~markdown\n> [example](demo.md)\n\nRead [guide](docs/guide.md).\n",
+        '[ref]: https://example.com\n\n"docs/guide.md"\n',
+    ],
+    ids=[
+        "inline-code-comment-opener",
+        "indented-code-comment-opener",
+        "quoted-fence-leaves-quote",
+        "blank-expires-definition-title",
+    ],
+)
+def test_broken_reference_cli_warns_after_code_comment_and_title_edges(
+    mock_home: Path, body: str
+) -> None:
+    from skill_lens.cli import app
+    from tests.fixtures.plain_runner import PlainRunner
+
+    home = mock_home.resolve()
+    make_skill(home / ".claude" / "skills" / "demo", "demo", "Sample.", body=body)
+    report = build_doctor_report(home, home)
+    assert [finding.detail for finding in _by_code(report, "broken_reference")] == [
+        "missing=docs/guide.md"
+    ]
+    result = PlainRunner().invoke(
+        app,
+        [
+            "doctor",
+            "--sandbox",
+            str(home),
+            "--cwd",
+            str(home),
+            "--fail-on",
+            "warning",
+            "--json",
+        ],
+    )
+    assert result.exit_code == 1, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    refs = [finding for finding in payload["findings"] if finding["code"] == "broken_reference"]
+    assert [finding["detail"] for finding in refs] == ["missing=docs/guide.md"]
 
 
 def test_broken_reference_preserves_prose_quotes_and_local_definition_targets(
