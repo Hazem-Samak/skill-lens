@@ -297,7 +297,7 @@ def _candidates_for(
         if isinstance(slot, SearchedCandidateSlot):
             if slot.agent_id != agent.id:
                 continue
-            hit_names = slot.identity_names(agent.identity_source, agent.id)
+            hit_names = slot.identity_names(agent.identity_source)
             if name not in hit_names:
                 continue
             hit = slot.hit

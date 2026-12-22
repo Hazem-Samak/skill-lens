@@ -351,6 +351,34 @@ def test_gemini_sanitizes_special_name_characters_and_documents_root_skill_limit
     assert "root `SKILL.md`" in toml
 
 
+def test_searched_slot_one_argument_identity_names_sanitizes_gemini(
+    mock_home: Path,
+) -> None:
+    from skill_lens.core.lookup import SearchedCandidateSlot, build_candidate_lookup
+
+    home = mock_home.resolve()
+    make_skill(home / ".gemini" / "skills" / "ship", "tools:ship", "Sample.")
+    index = discover(home, home)
+    lookup = build_candidate_lookup(index.entries)
+    slots = [
+        slot
+        for slot in lookup.slots_for("tools-ship")
+        if isinstance(slot, SearchedCandidateSlot) and slot.agent_id == "gemini"
+    ]
+    assert len(slots) == 1
+    slot = slots[0]
+    assert slot.frontmatter_name == "tools:ship"
+    assert slot.identity_names("frontmatter_name") == {"tools-ship"}
+    assert "tools:ship" not in slot.identity_names("frontmatter_name")
+    raw_slots = [
+        slot
+        for slot in lookup.slots_for("tools:ship")
+        if isinstance(slot, SearchedCandidateSlot) and slot.agent_id == "gemini"
+    ]
+    assert raw_slots
+    assert raw_slots[0].identity_names("frontmatter_name") == {"tools-ship"}
+
+
 def test_gemini_alias_reach_never_detects_or_breaks_other_agents(
     mock_home: Path,
 ) -> None:

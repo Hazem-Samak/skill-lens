@@ -42,11 +42,11 @@ class SearchedCandidateSlot:
     alias: str
     frontmatter_name: str | None
 
-    def identity_names(self, identity_source: str, agent_id: str = "") -> set[str]:
+    def identity_names(self, identity_source: str) -> set[str]:
         """Exact lookup names for this hit under an agent's identity policy."""
         if self.frontmatter_name is None:
             return {self.alias}
-        if agent_id == "gemini":
+        if self.agent_id == "gemini":
             return {gemini_skill_name(self.frontmatter_name)}
         if identity_source == "frontmatter_name":
             return {self.frontmatter_name}
@@ -64,7 +64,7 @@ class UnsearchedCandidateSlot:
     frontmatter_name: str | None
     hit_agent_ids: frozenset[str]
 
-    def matches(self, identity_source: str, name: str, agent_id: str = "") -> bool:
+    def matches(self, identity_source: str, name: str, agent_id: str) -> bool:
         """Whether ``name`` matches this entry for an agent identity policy."""
         if agent_id == "gemini" and self.frontmatter_name:
             return name == gemini_skill_name(self.frontmatter_name)
@@ -78,7 +78,7 @@ class UnsearchedCandidateSlot:
             self.frontmatter_name is not None and name == self.frontmatter_name
         )
 
-    def supported_identities(self, identity_source: str, agent_id: str = "") -> set[str]:
+    def supported_identities(self, identity_source: str, agent_id: str) -> set[str]:
         """The identity name set this agent's controls should evaluate."""
         if agent_id == "gemini" and self.frontmatter_name:
             return {gemini_skill_name(self.frontmatter_name)}
