@@ -32,6 +32,7 @@ from skill_lens.models.enums import (
     PermissionEffect,
     Scope,
 )
+from skill_lens.registry import REGISTRY_DIR
 from skill_lens.registry.loader import load_agent, load_registry
 from tests.fixtures.builders import make_skill, write_skill, write_text
 
@@ -346,9 +347,7 @@ def test_gemini_sanitizes_special_name_characters_and_documents_root_skill_limit
         "---\nname: native\ndescription: Root skill.\n---\n# Body\n",
     )
     assert resolve_skill("native", "gemini", home, home).found is False
-    toml = (
-        Path(__file__).parent.parent / "skill_lens" / "registry" / "agents" / "gemini.toml"
-    ).read_text(encoding="utf-8")
+    toml = (REGISTRY_DIR / "gemini.toml").read_text(encoding="utf-8")
     assert "root `SKILL.md`" in toml
 
 
