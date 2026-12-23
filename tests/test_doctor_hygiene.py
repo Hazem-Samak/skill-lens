@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -1092,13 +1094,100 @@ def test_broken_reference_cancellation_is_responsive(mock_home: Path) -> None:
         _broken_reference_findings(index, cancelled=lambda: True)
 
 
+_DOCTOR_CANCELLATION_MEASUREMENT = r"""
+import json
+import os
+import sys
+import tracemalloc
+from pathlib import Path
+
+home = Path(sys.argv[1])
+cancel_on = int(sys.argv[2])
+os.environ["HOME"] = str(home)
+os.environ.pop("XDG_CONFIG_HOME", None)
+if os.name == "nt":
+    drive, rest = os.path.splitdrive(str(home))
+    os.environ["USERPROFILE"] = str(home)
+    os.environ["HOMEDRIVE"] = drive
+    os.environ["HOMEPATH"] = rest or "\\"
+
+from skill_lens.core import paths
+from skill_lens.core.cancellation import CaptureCancelled
+from skill_lens.core.discovery import discover
+from skill_lens.core.doctor import build_doctor_report
+
+paths.set_sandbox(home)
+index = discover(home, home)
+calls = 0
+
+
+def cancelled():
+    global calls
+    calls += 1
+    return calls >= cancel_on
+
+
+# PYTHONTRACEMALLOC can start tracing before imports and discovery.
+tracemalloc.stop()
+tracemalloc.start()
+try:
+    try:
+        build_doctor_report(home, home, index=index, cancelled=cancelled)
+    except CaptureCancelled:
+        pass
+    else:
+        raise AssertionError("expected CaptureCancelled")
+    _current, peak = tracemalloc.get_traced_memory()
+finally:
+    tracemalloc.stop()
+print(json.dumps({"calls": calls, "peak": peak}))
+"""
+
+
+def _measure_cancelled_doctor_allocation(home: Path, cancel_on: int) -> tuple[int, int]:
+    """Measure a cancelled doctor scan in a fresh interpreter.
+
+    tracemalloc counts every allocation in the process, including coverage and
+    pytest bookkeeping, so isolate the measured scan from that process noise.
+    """
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            _DOCTOR_CANCELLATION_MEASUREMENT,
+            str(home),
+            str(cancel_on),
+        ],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    return int(payload["calls"]), int(payload["peak"])
+
+
 @pytest.mark.parametrize("cancel_on", [2, 100])
 def test_broken_reference_cancellation_does_not_split_large_body(
     mock_home: Path, cancel_on: int
 ) -> None:
-    import tracemalloc
+    home = mock_home.resolve()
+    make_skill(
+        home / ".claude" / "skills" / "ship",
+        "ship",
+        "Ship.",
+        body="example\n" * 524288,
+    )
+    calls, peak = _measure_cancelled_doctor_allocation(home, cancel_on)
+    assert calls >= cancel_on
+    assert peak < 1_000_000, f"cancelled doctor reference scan allocated {peak} bytes"
 
-    from skill_lens.core.cancellation import CaptureCancelled
+
+def test_broken_reference_cancellation_measurement_is_isolated_from_process_noise(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tracemalloc
 
     home = mock_home.resolve()
     make_skill(
@@ -1107,22 +1196,18 @@ def test_broken_reference_cancellation_does_not_split_large_body(
         "Ship.",
         body="example\n" * 524288,
     )
-    index = discover(home, home)
-    calls = 0
-
-    def cancelled() -> bool:
-        nonlocal calls
-        calls += 1
-        return calls >= cancel_on
-
-    tracemalloc.start()
+    monkeypatch.setenv("PYTHONTRACEMALLOC", "1")
+    already_tracing = tracemalloc.is_tracing()
+    if not already_tracing:
+        tracemalloc.start()
     try:
-        with pytest.raises(CaptureCancelled):
-            build_doctor_report(home, home, index=index, cancelled=cancelled)
-        _current, peak = tracemalloc.get_traced_memory()
+        noise = bytearray(2_000_000)
+        assert tracemalloc.get_traced_memory()[1] >= len(noise)
+        calls, peak = _measure_cancelled_doctor_allocation(home, 100)
     finally:
-        tracemalloc.stop()
-    assert calls >= cancel_on
+        if not already_tracing:
+            tracemalloc.stop()
+    assert calls >= 100
     assert peak < 1_000_000, f"cancelled doctor reference scan allocated {peak} bytes"
 
 
