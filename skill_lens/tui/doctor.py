@@ -131,20 +131,26 @@ def _entry_paths(entry: DiscoveredEntry) -> tuple[str, ...]:
     return tuple(paths)
 
 
-def finding_detail_text(finding: DoctorFinding) -> str:
+def finding_detail_text(
+    finding: DoctorFinding,
+    contributors: tuple[tuple[str, int], ...] = (),
+) -> str:
     """Show every report field verbatim, using a clear placeholder for nulls."""
-    return "\n".join(
-        (
-            f"Severity: {finding.severity.value}",
-            f"Code: {finding.code}",
-            f"Message: {finding.message}",
-            f"Path: {finding.path if finding.path is not None else _NONE}",
-            f"Detail: {finding.detail if finding.detail is not None else _NONE}",
-            f"Suggestion: {finding.suggestion if finding.suggestion is not None else _NONE}",
-            f"Rule ID: {finding.rule_id}",
-            f"Evidence: {finding.evidence.value}",
+    lines = [
+        f"Severity: {finding.severity.value}",
+        f"Code: {finding.code}",
+        f"Message: {finding.message}",
+        f"Path: {finding.path if finding.path is not None else _NONE}",
+        f"Detail: {finding.detail if finding.detail is not None else _NONE}",
+        f"Suggestion: {finding.suggestion if finding.suggestion is not None else _NONE}",
+    ]
+    if contributors:
+        lines.append(
+            "Longest counted descriptions: "
+            + ", ".join(f"'{name}' ({length:,})" for name, length in contributors)
         )
-    )
+    lines.extend((f"Rule ID: {finding.rule_id}", f"Evidence: {finding.evidence.value}"))
+    return "\n".join(lines)
 
 
 def doctor_summary(report: DoctorReport) -> str:
@@ -438,6 +444,10 @@ class DoctorScreen(Screen[None]):
                 notes.append(
                     "Doctor Enter never opens a file, editor or application; it only"
                     " selects an existing captured Home row."
+                )
+                notes.append(
+                    "Budget findings show the captured longest counted descriptions"
+                    " in the detail pane; J still shows the CLI JSON without them."
                 )
         notes.append(clipboard.CLIPBOARD_LIMITATION)
         return HelpContext("Doctor", mode, focus, tuple(rows), tuple(notes))
@@ -754,8 +764,12 @@ class DoctorScreen(Screen[None]):
             widget = self.query_one("#doctor-detail", Static)
         except NoMatches:
             return
+        contributors: tuple[tuple[str, int], ...] = ()
+        snapshot = self._host.controller.current
+        if self._selected is not None and snapshot is not None:
+            contributors = snapshot.doctor.contributors_for(self._selected.finding)
         text = (
-            finding_detail_text(self._selected.finding)
+            finding_detail_text(self._selected.finding, contributors)
             if self._selected is not None
             else "No finding selected."
         )
@@ -871,7 +885,9 @@ class DoctorScreen(Screen[None]):
         if finding is None:
             self._show_copy_notice("Nothing to copy yet.")
             return
-        self._copy_text(finding_detail_text(finding), "Copied finding details")
+        snapshot = self._host.controller.current
+        contributors = snapshot.doctor.contributors_for(finding) if snapshot is not None else ()
+        self._copy_text(finding_detail_text(finding, contributors), "Copied finding details")
 
     def action_toggle_json(self) -> None:
         if self._suspended:

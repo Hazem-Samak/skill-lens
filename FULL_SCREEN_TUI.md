@@ -770,6 +770,11 @@ shells out, never opens a file — `subprocess` is forbidden outright.
 
 - `Enter` on a finding selects the matching skill in the Home list, when the
   finding's path corresponds to a known entry.
+- The detail pane shows every finding field and, for documented budget
+  findings, the captured presentation-only longest-counted-descriptions line
+  (up to three descriptions by name and length, safely displayed) without a
+  live file read. It is not part of `DoctorReport.to_dict()`, so `J` remains
+  byte-identical to `doctor --json` and legacy findings keep their payloads.
 - When the path is **not** in the catalog (a dangling symlink, an unreadable
   root, a cycle), the panel explains that there is no matching catalog entry and
   displays the path as literal text. There is no clipboard action in 0.2 (Q3);

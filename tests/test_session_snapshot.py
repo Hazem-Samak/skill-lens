@@ -1547,11 +1547,11 @@ def test_cancelled_capture_does_not_publish(
     orig_iter_files = snapshot_module.iter_files
     iter_files_called = False
 
-    def tracking_iter_files(root: Path, *, cancelled: Any = None) -> list[Path]:
+    def tracking_iter_files(root: Path, *, cancelled: Any = None, links: Any = None) -> list[Path]:
         nonlocal iter_files_called
         iter_files_called = True
         assert cancelled is not None, "iter_files in capture must receive cancelled predicate"
-        return orig_iter_files(root, cancelled=cancelled)
+        return orig_iter_files(root, cancelled=cancelled, links=links)
 
     monkeypatch.setattr(snapshot_module, "iter_files", tracking_iter_files)
 
@@ -2249,3 +2249,60 @@ def test_codex_budget_live_report_and_capture_agree(mock_home: Path) -> None:
     captured = capture_session(generation=1, home=home, cwd=home)
     assert live.to_dict() == combined.doctor.to_dict() == captured.doctor.to_dict()
     assert any(f.code == "codex_context_budget" for f in captured.doctor.findings)
+
+
+def test_link_added_after_doctor_during_capture_raises_snapshot_changed(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import skill_lens.core.snapshot as snapshot_module
+
+    home = mock_home.resolve()
+    skill = home / ".claude" / "skills" / "ship"
+    make_skill(skill, "ship", "Ship.", body="[guide](docs/guide.md)\n")
+    other = home / "other"
+    other.mkdir(parents=True)
+    (other / "guide.md").write_text("guide\n", encoding="utf-8")
+    before = run_doctor(cwd=home)
+    assert [f.detail for f in before.findings if f.code == "broken_reference"] == [
+        "missing=docs/guide.md"
+    ]
+    original_doctor = snapshot_module.run_doctor
+    calls = 0
+
+    def add_link_after_doctor(*args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        report = original_doctor(*args, **kwargs)
+        calls += 1
+        if calls == 1:
+            symlink(other, skill / "docs")
+        return report
+
+    monkeypatch.setattr(snapshot_module, "run_doctor", add_link_after_doctor)
+    with pytest.raises(SnapshotChanged) as exc_info:
+        capture_session(generation=1, home=home, cwd=home)
+    assert str(exc_info.value) == "Files changed while scanning. Press r to retry."
+    assert is_link(skill / "docs")
+    fresh = run_doctor(cwd=home)
+    assert all(f.code != "broken_reference" for f in fresh.findings)
+
+
+def test_capture_sizing_walk_reuses_link_metadata_without_discovery_relisting(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import skill_lens.core.discovery as discovery_module
+
+    home = mock_home.resolve()
+    skill = home / ".claude" / "skills" / "ship"
+    make_skill(skill, "ship", "Ship.", body="[guide](docs/guide.md)\n")
+    other = home / "other"
+    other.mkdir(parents=True)
+    (other / "guide.md").write_text("guide\n", encoding="utf-8")
+    symlink(other, skill / "docs")
+
+    def forbidden_relist(*args: object, **kwargs: object) -> Any:
+        raise AssertionError("discovery must reuse link metadata from the sizing walk")
+
+    monkeypatch.setattr(discovery_module, "iter_files", forbidden_relist)
+    snapshot = capture_session(generation=1, home=home, cwd=home)
+    entry = next(entry for entry in snapshot.index.entries if entry.name == "ship")
+    assert entry.inventory_links == ("docs",)

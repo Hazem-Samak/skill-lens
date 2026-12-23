@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from skill_lens.models.enums import Evidence, Severity
@@ -51,6 +51,15 @@ class DoctorFinding:
 
 
 @dataclass(frozen=True, slots=True)
+class SuggestionDetail:
+    """Presentation-only contributor detail kept outside serialized findings."""
+
+    code: str
+    detail: str | None
+    contributors: tuple[tuple[str, int], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class DoctorReport:
     """The complete answer for ``skill-lens doctor``.
 
@@ -67,6 +76,14 @@ class DoctorReport:
     home: str
     cwd: str
     findings: tuple[DoctorFinding, ...] = ()
+    suggestion_details: tuple[SuggestionDetail, ...] = field(default=(), compare=False, repr=False)
+
+    def contributors_for(self, finding: DoctorFinding) -> tuple[tuple[str, int], ...]:
+        """Return contributor metadata matching one finding, if any."""
+        for item in self.suggestion_details:
+            if item.code == finding.code and item.detail == finding.detail:
+                return item.contributors
+        return ()
 
     @property
     def healthy(self) -> bool:

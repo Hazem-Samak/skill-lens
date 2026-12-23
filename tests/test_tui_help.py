@@ -2954,7 +2954,11 @@ def test_help_restores_ordinary_detail_scroll_on_supported_screens(
             assert widget.max_scroll_y > 0, f"{target} detail must be scrollable"
             before = min(3, widget.max_scroll_y)
             widget.scroll_to(y=before, animate=False)
-            await pilot.pause()
+            await _until(
+                pilot,
+                lambda: widget.scroll_offset.y == before,
+                f"{target} detail initial scroll",
+            )
             assert widget.scroll_offset.y == before
 
             await pilot.press("f1")
@@ -2963,6 +2967,11 @@ def test_help_restores_ordinary_detail_scroll_on_supported_screens(
             await pilot.press("f1")
             await pilot.pause()
             assert app.screen is origin
+            await _until(
+                pilot,
+                lambda: widget.scroll_offset.y == before,
+                f"{target} detail scroll restored",
+            )
             assert widget.scroll_offset.y == before
             await pilot.press("q")
 

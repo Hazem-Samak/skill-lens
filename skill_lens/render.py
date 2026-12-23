@@ -486,11 +486,19 @@ def render_doctor(
         )
         if suggest:
             hint = finding.suggestion
-            if hint is None:
+            contributors = report.contributors_for(finding)
+            if hint is None and not contributors:
                 if finding.severity is Severity.INFO:
                     continue
                 hint = "Manual inspection needed."
-            console.print(f"[dim]Suggestion:[/dim] {escape(_safe(hint))}", emoji=False)
+            if hint is not None:
+                console.print(f"[dim]Suggestion:[/dim] {escape(_safe(hint))}", emoji=False)
+            if contributors:
+                listed = ", ".join(f"'{name}' ({length:,})" for name, length in contributors)
+                console.print(
+                    f"[dim]Longest counted descriptions:[/dim] {escape(_safe(listed))}",
+                    emoji=False,
+                )
 
 
 def render_compare(report: CompareReport, console: Console | None = None) -> None:

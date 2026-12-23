@@ -366,9 +366,36 @@ sentence. JSON output is unchanged, and the summary prefix does not alter the
 rest of the rendered output, suggestions, wrapping or exit thresholds.
 - ❌ Dangling symlinks and symlink cycles.
 - ❌ Malformed frontmatter (invalid YAML or missing required `description`).
-- ⚠️ Codex Context Budget: Warns if total skill descriptions exceed ~8,000 characters, causing Codex to silently omit skills.
+- ⚠️ Codex Context Budget (`codex_context_budget`, rule `doctor_codex_context_budget`,
+  documented): warns when total valid reachable descriptions exceed the ~8,000-character
+  documented fallback. Codex's real limit can scale with the model context (about 2%);
+  it shortens descriptions before it may omit skills. Disabled Codex paths are skipped
+  and distinct enabled aliases of one copy count once. The existing finding prose,
+  detail and suggestion are preserved byte for byte.
+- ⚠️ Claude Code listing budget (`claude_context_budget`, rule
+  `doctor_claude_context_budget`, documented): checks eligible descriptions only when
+  a positive fixed `SLASH_COMMAND_TOOL_CHAR_BUDGET` override is configured (in
+  `settings.json` `env` or the process environment, captured once at the input
+  boundary). Claude's default budget scales with context and is not guessed. Counts
+  valid listed descriptions, capped per entry by `skillListingMaxDescChars` (default
+  1,536), with actual Claude controls; disabled, `off`, `name-only`,
+  `user-invocable-only`/manual-only and duplicate canonical entries are excluded. Emits
+  one warning only for a demonstrable overage; unset, invalid, empty or uncertain
+  settings are skipped. The message says Claude may drop descriptions (names remain),
+  never which skills disappear; the suggestion lists the longest counted contributors.
 - ⚠️ TCC permission-blocked search roots.
 - ⚠️ Traversal hazards (e.g. `node_modules/**/SKILL.md`).
+- ⚠️ Description length (`description_too_long`, rule `doctor_description_too_long`,
+  documented): valid headers whose description exceeds 1,024 characters, counted as
+  characters rather than bytes; suggestion to shorten.
+- ⚠️ Missing local references (`broken_reference`, rule `doctor_broken_reference`,
+  empirical): clear local Markdown links/definitions or quoted relative paths with a
+  file extension in the body are normalized (fragments stripped, duplicates collapsed,
+  platform case handled) and compared with the complete captured inventory. Schemes,
+  absolute paths, traversal, escapes, ignored subtrees, symlinks, junctions,
+  ambiguous text and incomplete reads are skipped rather than guessed; no live probe
+  of a referenced document path is made. Each missing path is a warning with a
+  suggestion to add it or fix the reference.
 - ℹ️ Symlink farm health and installer lockfile (`~/.agents/.skill-lock.json`) status.
 - ℹ️ Runnable files present: code `runnable_files`, rule `doctor_runnable_files`,
   evidence `empirical`, suggestion `null`, listing the relative runnable paths
@@ -376,6 +403,45 @@ rest of the rendered output, suggestions, wrapping or exit thresholds.
 - ℹ️ Declared header metadata: code `declarations`, rule `doctor_declarations`,
   evidence `empirical`, suggestion `null`, listing only the present standard
   fields and stating that they are declared values, not enforced or verified.
+- ℹ️ Agent Skills metadata (`doctor_name_folder_mismatch`,
+  `doctor_name_format_invalid`, documented): informational checks for valid headers.
+  `name_folder_mismatch` compares the declared header name with the canonical target
+  folder for directory skills (standalone files and symlink alias folder names are
+  excluded) and explains reaching agents' identity rules from the registry.
+  `name_format_invalid` applies the standard's 1–64 character, NFKC lowercase
+  alphanumeric/hyphen rule (no leading, trailing or doubled hyphens); malformed,
+  unreadable and missing-description headers are skipped.
+- ℹ️ `never_wins` (rule `doctor_never_wins`, empirical): a copy is reported only with
+  positive evidence that every lookup name for every reaching agent resolves it as
+  `SHADOWED`; any winning, coexisting, disabled, ambiguous, invalid, unsearched or
+  unknown alternative prevents the conclusion.
+- ℹ️ `uneven_farm` (rule `doctor_uneven_farm`, empirical): compares actual
+  participating link farms into the same shared library. Requires a shared target
+  linked by multiple agents and missing from another participating farm; direct
+  shared discovery is not a link, nonparticipants, folder aliases and incomplete
+  observations are skipped.
+- ℹ️ `identical_clones` (rule `doctor_identical_clones`, empirical): distinct
+  canonical installations with different canonical names and equal complete,
+  non-empty content hashes; aliases of one target, same-name copies, missing hashes
+  and incomplete reads are excluded.
+- **Documented budget audit table.** `core/budgets.py` keeps the dated, sourced list
+  checked 2026-12-22. Codex and Claude Code have documented budgets above. Antigravity
+  (shared 20,000-token customization pool with other customizations; tokenization
+  unknown) and Qoder (prompt budget with no usable fixed character threshold) are
+  excluded from numeric warnings; DSH, Grok, Oh My Pi, OpenCode, Pi and Windsurf have
+  no actionable aggregate character threshold identified in their checked material.
+  Planned Gemini CLI and Kiro IDE additions are also recorded as sourced, dated
+  exclusions (`geminicli.com/docs/cli/skills/`, `kiro.dev/docs/skills/`) so a future
+  registry addition keeps the strict registry coverage check while emitting no
+  guessed numeric warning.
+  Unsupported agents, including future registry additions, emit no budget warning;
+  no guessed token conversion is performed. Findings, JSON, snapshots and the TUI
+  Doctor view remain stable and read only captured data.
+- **Settings JSON bound.** Claude Code settings and OpenCode config are decoded
+  as JSONC after stripping comments and trailing commas; documents nested more
+  than 64 containers deep (the root counts as one, checked iteratively before
+  decoding) are treated as malformed on every Python version, while brackets
+  inside comments and strings do not count.
 - ⚠️ Advisory installer record checks for version 3 global records
   (`~/.agents/.skill-lock.json`, shared library `~/.agents/skills`), using the
   pinned writer/hash sources from `vercel-labs/skills` commit
@@ -421,16 +487,25 @@ rest of the rendered output, suggestions, wrapping or exit thresholds.
 
 - **Advisory suggestions.** Every finding carries a nullable `suggestion`:
   `null` unless the check's own evidence supports a safe next step. Doctor
-  populates it only for a missing `description` field, invalid UTF-8 (save the
-  skill document as UTF-8), and the Codex context budget (shorten descriptions
-  to the same call-time threshold used by the finding). Broken links, loops,
-  permission problems, malformed YAML and a missing frontmatter fence carry
-  `null`. With `--suggest`, text output prints a literal `Suggestion: <text>`
-  under each finding with a tip, and `Suggestion: Manual inspection needed.`
-  under a null error or warning; a null informational finding adds no extra
-  line. `--json` always includes the field, and `--json --suggest` is
-  byte-identical to `--json`. Default text output is unchanged. Suggestions are
-  advice only: Doctor never edits a skill, runs a command or performs a repair.
+  populates it for a missing `description` field, invalid UTF-8 (save the
+  skill document as UTF-8), description length, clear missing references, the
+  metadata standard checks, and the documented context budgets. The Codex
+  suggestion remains unchanged; the Claude suggestion includes up to three
+  longest counted contributors. Broken links, loops, permission problems,
+  malformed YAML, a missing frontmatter fence and observational checks without
+  safe advice carry `null`. With `--suggest`, text output prints a literal
+  `Suggestion: <text>` under each finding with a tip, and
+  `Suggestion: Manual inspection needed.` under a null error or warning; a null
+  informational finding adds no extra line. For budget findings the suggested
+  action display also prints a separate safely escaped
+  `Longest counted descriptions: ...` line with up to three longest counted
+  descriptions by name and character length, using stable name/path ties and
+  the exact same eligible copies computed once (never serialized into findings
+  or JSON). The captured TUI Doctor detail and clipboard text show the same
+  presentation detail without rereading files. `--json` always includes the
+  finding fields, and `--json --suggest` is byte-identical to `--json`.
+  Suggestions are advice only: Doctor never edits a skill, runs a command or
+  performs a repair.
 
 ### 7. `skill-lens search <query> [--agent <agent_id>] [--phrase] [--fuzzy] [--max-payload-bytes <bytes>] [--cwd <dir>] [--sandbox <dir>] [--json]`
 Answers "which of my skills can help with X?" over one discovery pass (no skill file is read again).

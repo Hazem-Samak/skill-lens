@@ -16,6 +16,7 @@ content, so a snapshot can never smuggle in the path of whoever generated it.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
@@ -24,6 +25,7 @@ import pytest
 from rich.console import Console
 
 import skill_lens.core.diff as diff_module
+import skill_lens.render as render_module
 from skill_lens.core.compare import build_compare_report
 from skill_lens.core.diff import build_diff_report
 from skill_lens.core.doctor import build_doctor_report
@@ -44,6 +46,7 @@ from skill_lens.render import (
     render_why_envelope,
 )
 from tests.fixtures.builders import make_skill
+from tests.fixtures.doctor_farm import build_budget_farm, build_hygiene_farm
 from tests.fixtures.farm import build_acceptance_farm
 from tests.fixtures.oshelpers import make_link
 from tests.fixtures.scenarios import build_scenario, private_multi_agent_symlink_farm
@@ -72,7 +75,35 @@ def _render(renderer: Callable[..., None], model: object) -> str:
 
 def _check(name: str, update: bool, render: Callable[[], str], home: Path) -> str:
     """Compare a rendered snapshot against its golden, or rewrite the golden."""
-    path = SNAPSHOT_DIR / f"{name}.txt"
+    return _check_at(SNAPSHOT_DIR / f"{name}.txt", name, update, render, home)
+
+
+#: Independently pinned Phase 2 Doctor summary prefixes when that helper is
+#: present in a merged tree. The snapshot body stays byte-exact and prefix-free.
+_PHASE2_DOCTOR_SUMMARIES = {
+    "doctor_hygiene_farm": "2 warnings need attention. There are 8 informational notes.",
+    "doctor_budget_suggest": "2 warnings need attention. There is 1 informational note.",
+}
+
+
+def _check_doctor(name: str, update: bool, render: Callable[[], str], home: Path) -> str:
+    """Compare a Doctor snapshot under snapshots/doctor without moving legacy files."""
+
+    def body() -> str:
+        rendered = render()
+        trimmed = "\n".join(line.rstrip() for line in rendered.splitlines()) + "\n"
+        if hasattr(render_module, "doctor_summary_text"):
+            prefix = _PHASE2_DOCTOR_SUMMARIES[name] + "\n\n"
+            assert trimmed.startswith(prefix), (
+                f"snapshot {name} lost the expected Phase 2 Doctor summary prefix"
+            )
+            trimmed = trimmed[len(prefix) :]
+        return trimmed
+
+    return _check_at(SNAPSHOT_DIR / "doctor" / f"{name}.txt", name, update, body, home)
+
+
+def _check_at(path: Path, name: str, update: bool, render: Callable[[], str], home: Path) -> str:
     rendered = render()
     if update:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -374,6 +405,70 @@ def test_doctor_suggestions_are_literal_ordered_and_opt_in(mock_home: Path) -> N
     info_line = next(index for index, line in enumerate(lines) if "Third finding" in line)
     assert info_line == len(lines) - 1
     assert str(home) not in suggested
+
+
+def test_doctor_hygiene_snapshot(mock_home: Path, update_snapshots: bool) -> None:
+    build_hygiene_farm(mock_home)
+    home = mock_home.resolve()
+    _check_doctor(
+        "doctor_hygiene_farm",
+        update_snapshots,
+        lambda: _render(render_doctor, build_doctor_report(home, home)),
+        home,
+    )
+
+
+def test_doctor_budget_suggest_snapshot(mock_home: Path, update_snapshots: bool) -> None:
+    build_budget_farm(mock_home)
+    home = mock_home.resolve()
+    rendered = _check_doctor(
+        "doctor_budget_suggest",
+        update_snapshots,
+        lambda: _render(partial(render_doctor, suggest=True), build_doctor_report(home, home)),
+        home,
+    )
+    assert "Longest counted descriptions:" in rendered
+    assert "'alpha' (700)" in rendered
+    assert "'cap0' (990)" in rendered
+
+
+@pytest.mark.parametrize(
+    ("name", "prefix"),
+    [
+        ("doctor_hygiene_farm", "2 warnings need attention. There are 8 informational notes."),
+        ("doctor_budget_suggest", "2 warnings need attention. There is 1 informational note."),
+    ],
+)
+def test_check_doctor_enforces_exact_phase2_prefix_when_helper_present(
+    monkeypatch: pytest.MonkeyPatch, name: str, prefix: str
+) -> None:
+    monkeypatch.setattr(render_module, "doctor_summary_text", object(), raising=False)
+    body = (SNAPSHOT_DIR / "doctor" / f"{name}.txt").read_text(encoding="utf-8")
+    home = Path("/__phase2_prefix_home__")
+    assert _check_doctor(name, False, lambda: prefix + "\n\n" + body, home) == body
+    with pytest.raises(AssertionError, match="lost the expected Phase 2 Doctor summary prefix"):
+        _check_doctor(name, False, lambda: "1 warning needs attention.\n\n" + body, home)
+    with pytest.raises(AssertionError, match="lost the expected Phase 2 Doctor summary prefix"):
+        _check_doctor(name, False, lambda: body, home)
+
+
+def test_check_doctor_regeneration_writes_prefix_free_body_in_both_trees(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys.modules[__name__], "SNAPSHOT_DIR", tmp_path / "snapshots")
+    name = "doctor_hygiene_farm"
+    prefix = "2 warnings need attention. There are 8 informational notes."
+    body = (Path(__file__).parent / "fixtures" / "snapshots" / "doctor" / f"{name}.txt").read_text(
+        encoding="utf-8"
+    )
+    home = Path("/__phase2_prefix_home__")
+    monkeypatch.setattr(render_module, "doctor_summary_text", object(), raising=False)
+    assert _check_doctor(name, True, lambda: prefix + "\n\n" + body, home) == body
+    snapshot = tmp_path / "snapshots" / "doctor" / f"{name}.txt"
+    assert snapshot.read_text(encoding="utf-8") == body
+    monkeypatch.delattr(render_module, "doctor_summary_text")
+    assert _check_doctor(name, True, lambda: body, home) == body
+    assert snapshot.read_text(encoding="utf-8") == body
 
 
 def test_doctor_snapshot_escapes_skill_text(mock_home: Path, update_snapshots: bool) -> None:

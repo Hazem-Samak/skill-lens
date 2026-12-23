@@ -26,9 +26,11 @@ from skill_lens.core.system import (
 from skill_lens.models import dumps
 from skill_lens.models.compare import CompareReport
 from skill_lens.models.doctor import DoctorReport
+from tests.fixtures.doctor_farm import build_budget_farm, build_hygiene_farm
 from tests.fixtures.farm import build_acceptance_farm
 
 GOLDEN_DIR = Path(__file__).parent / "fixtures" / "golden" / "phase4"
+DOCTOR_GOLDEN_DIR = Path(__file__).parent / "fixtures" / "golden" / "doctor"
 
 
 def _rel(value: object, home: Path) -> object:
@@ -83,6 +85,15 @@ def _write(name: str, payload: dict) -> None:
     (GOLDEN_DIR / f"{name}.json").write_text(dumps(payload), encoding="utf-8")
 
 
+def _load_doctor(name: str) -> dict:
+    return json.loads((DOCTOR_GOLDEN_DIR / f"{name}.json").read_text(encoding="utf-8"))
+
+
+def _write_doctor(name: str, payload: dict) -> None:
+    DOCTOR_GOLDEN_DIR.mkdir(parents=True, exist_ok=True)
+    (DOCTOR_GOLDEN_DIR / f"{name}.json").write_text(dumps(payload), encoding="utf-8")
+
+
 # --- Doctor + compare goldens ------------------------------------------------
 
 
@@ -118,10 +129,45 @@ def test_compare_golden_on_the_acceptance_farm(mock_home: Path, update_goldens: 
     assert relations["plugskill"] == "only_b"
 
 
+def test_doctor_hygiene_golden_on_farm(mock_home: Path, update_goldens: bool) -> None:
+    home = mock_home.resolve()
+    build_hygiene_farm(home)
+    normalized = _normalize(build_doctor_report(home, home).to_dict(), home)
+    if update_goldens:
+        _write_doctor("doctor_hygiene_farm", normalized)
+    assert normalized == _load_doctor("doctor_hygiene_farm")
+    assert {
+        "name_folder_mismatch",
+        "name_format_invalid",
+        "description_too_long",
+        "never_wins",
+        "uneven_farm",
+        "broken_reference",
+        "identical_clones",
+    } <= {finding["code"] for finding in normalized["findings"]}
+
+
+def test_doctor_budget_golden_on_farm(mock_home: Path, update_goldens: bool) -> None:
+    home = mock_home.resolve()
+    build_budget_farm(home)
+    normalized = _normalize(build_doctor_report(home, home).to_dict(), home)
+    if update_goldens:
+        _write_doctor("doctor_budget_farm", normalized)
+    assert normalized == _load_doctor("doctor_budget_farm")
+    codes = [finding["code"] for finding in normalized["findings"]]
+    assert codes.count("claude_context_budget") == 1
+    assert codes.count("codex_context_budget") == 1
+
+
 def test_golden_json_is_canonical(tmp_path: Path) -> None:
     """Goldens must be byte-canonical, exactly like --json output."""
     for name in ("doctor_farm", "compare_claude_vs_codex"):
         path = GOLDEN_DIR / f"{name}.json"
+        text = path.read_text(encoding="utf-8")
+        assert text == json.dumps(json.loads(text), sort_keys=True, indent=2), name
+        assert str(tmp_path) not in text, "a golden must not embed a machine path"
+    for name in ("doctor_budget_farm", "doctor_hygiene_farm"):
+        path = DOCTOR_GOLDEN_DIR / f"{name}.json"
         text = path.read_text(encoding="utf-8")
         assert text == json.dumps(json.loads(text), sort_keys=True, indent=2), name
         assert str(tmp_path) not in text, "a golden must not embed a machine path"
