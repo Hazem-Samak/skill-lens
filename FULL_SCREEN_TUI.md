@@ -478,19 +478,21 @@ Home (Skill list)
 | `←` / `→` on the focused agent strip | Choose the previous / next detail agent |
 | `/` | Filter the current list (on Home: name, frontmatter name, description and `SKILL.md` text) |
 | `a` | Cycle the agent filter |
+| `s` | On Home, cycle the scope filter: All scopes, User (Global), Project, System, Plugin |
+| `p` | On Home, toggle Problems only (malformed, missing-description, unreadable and broken rows; a healthy shadowed copy is not a problem) |
 | `d` | Open diff for the selected skill |
 | `h` | Open Doctor |
 | `g` | Open Agents |
 | `c` | Open compare |
 | `J` | Toggle raw JSON for the current view |
 | `y` | Copy the focused content as plain text through the terminal clipboard (OSC 52) |
-| `R` | Export the captured session as a Markdown report through the terminal clipboard (OSC 52); the Compare screen's selected pair is not included |
+| `R` | Send the captured session's Markdown report through the terminal clipboard (OSC 52); over 75,000 UTF-8 bytes, sends only metadata and complete Doctor findings if they fit, else nothing; the Compare screen's selected pair is not included |
 | `r` | Request a new catalog/session |
 | `?` | Help overlay |
 | `F1` | Toggle the Help overlay (app-level priority; works even while typing) |
 | `q` / `Ctrl-C` | Quit |
 
-**Implemented (development, U1–U8):** Home (`Enter`, `/`, `a`, `Tab`,
+**Implemented (development, U1–U8):** Home (`Enter`, `/`, `a`, `s`, `p`, `Tab`,
 `g`, `c`), the Agents and Compare screens, the Why detail screen (`←`/`→`,
 `Tab`, `Esc`/`Backspace`) and, since U5, `d` and `J`. `d` opens one Diff over
 Home (focused, nonempty skill table) or over an
@@ -513,17 +515,32 @@ Compare mode. tmux and GNU screen are blocked with a clear notice; other
 terminals may ignore the sequence. The on-screen "Copied …" line means the
 OSC 52 sequence was sent, not that the terminal confirmed a clipboard change.
 
-Since issue #6, non-priority `R` exports the published session snapshot as one
-Markdown report through the same OSC 52 channel and decision rules. It never
-re-runs discovery or report computation, and it works on Home, Why, Diff,
-Agents, Compare and Doctor — including every raw JSON mode, where it still
-exports the Markdown report rather than the visible JSON. The export always
-uses the captured scan, doctor findings and detected agents and never includes
-the Compare screen's selected pair. An explicit `R` binding on the Help modal
-makes the key work while Help is open, like its existing `q` and `r` rebinds;
-while Home's filter input has focus, `R` is ordinary filter text. A payload
-over 75,000 UTF-8 bytes reports the normal clipboard limit and points to
-`skill-lens report --output <file>`.
+Since issue #6, and updated by issue #23, non-priority `R` sends the published
+session snapshot's Markdown report through the same OSC 52 channel and decision
+rules. It assembles one published report model and never re-runs discovery or
+report computation. It works on Home, Why, Diff, Agents, Compare and Doctor —
+including every raw JSON mode, where it still sends the report rather than the
+visible JSON. The report always uses the captured scan, doctor findings and
+detected agents and never includes the Compare screen's selected pair. An
+explicit `R` binding on the Help modal makes the key work while Help is open,
+like its existing `q` and `r` rebinds; while Home's filter input has focus, `R`
+is ordinary filter text. Blocked terminals (tmux or GNU screen) are refused
+first, and a retained snapshot remains usable during loading, retry, refusal or
+fault states; with no published snapshot nothing is sent.
+
+The full original Markdown is sent verbatim when its UTF-8 size is at or under
+75,000 bytes. Above that cap, `R` renders only the report metadata table and
+the complete Doctor findings section with the existing Markdown escaping and
+home-path display, including the no-findings case. If that compact payload
+also exceeds 75,000 bytes, nothing is sent; the report is never split or
+truncated. At most one OSC 52 sequence is emitted through the existing
+clipboard API. The notice says what was sent or refused and gives the full
+size, the limit, the fallback size when relevant, and
+`skill-lens report --output <file>` for the full report; it never claims the
+terminal confirmed receipt. Notifications may use up to 95% of the terminal
+width so the complete notice, including every size, the limit and the command,
+stays visible even on small, short terminals. The `y` copy key and CLI exports
+are unchanged.
 
 Since U8, `?` opens one read-only Help modal over Home, Why, Diff, Agents,
 Compare or Doctor, including ordinary, raw JSON, initial-loading and no-session
@@ -588,6 +605,46 @@ Detected: Codex, Claude, Antigravity, Pi, Grok, Qoder, Windsurf           0.2.0
   gain a per-agent resolution mark, produced by calling `resolve_skill()` for
   that *one* agent — never for all ten at once (which would also blow the startup
   budget in [§9](#9-data-flow-and-performance)).
+* `s` cycles the captured scope filter in fixed order: All scopes, User (Global),
+  Project, System and Plugin. The table keeps its existing `Global` wording for
+  the user scope; the filter matches the captured `Scope` value, not the label.
+  Empty scopes remain in the cycle and show a named empty-state restriction.
+* `p` toggles Problems only. It includes rows whose structured parse status is
+  malformed, missing-description or unreadable and rows whose captured health
+  condition is broken. A healthy shadowed copy is not a problem. It uses the
+  captured parse and condition fields, never display-label text matching.
+* All four filters (text, agent, scope and Problems only) intersect over the
+  captured rows. The filter strip shows Agent, Scope and Health badges (active
+  ones highlighted), the legend shows the visible and total skill counts, and
+  the empty message names the active restrictions and `Esc` as the reset. Scope
+  and health filters never rediscover, read disk or start new resolution work;
+  with an agent selected they only reuse or narrow the existing display. Rows
+  newly revealed by a scope or Problems only change show `not loaded` (never
+  `pending` or `loading`) and stay deferred until deliberate user work such as
+  moving the selection, opening a row, changing the agent or text filter, or a
+  successful refresh. Late accepted or rejected results from superseded groups
+  wake only groups already eligible from the preceding agent/text/generation
+  action, so they cannot start deferred work.
+* The filter strip stacks independently of the stacked table/preview layout
+  whenever the full badges would leave fewer than 24 usable cells in the text
+  input, counting the input's two cells of horizontal padding and one reserved
+  cell for a possible vertical scrollbar (that one-cell reserve applies once
+  across the horizontal threshold, both stacked row comparisons and the
+  grid/column choice). When stacked badges still exceed the available row
+  width, the agent badge compacts to its id and, if needed, the badges wrap
+  into a readable two-row grid (or a column at very narrow widths) instead of
+  clipping Scope or Health. Breakpoint table rebuilds restore the selected
+  cursor immediately, so a resize preserves the selection and never releases
+  deferred rows or starts resolution work.
+* Filtering preserves the selection while its row stays visible; otherwise it
+  selects the first visible row or clears selection, preview and row actions.
+  A successful refresh keeps valid text, agent, scope and Problems only filters
+  (a vanished agent falls back to All agents); a failed refresh keeps the old
+  captured rows, filters and selection. Doctor jumps clear all Home filters so
+  the requested captured row is always revealed. `Esc` leaves raw JSON first
+  (the raw JSON view is always the full unfiltered scan), then clears all filters
+  and restores focus to the skill table. Typed `s`, `p`, `R` and other command
+  letters remain literal in the focused filter input.
 
 ### 8.4 Skill detail (the `why` view, made navigable)
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import builtins
 import dataclasses
+import json
 import os
 import threading
 import time
@@ -28,6 +29,7 @@ from textual.widgets import DataTable, Input, Static
 
 from skill_lens.core import paths
 from skill_lens.core.exitcodes import ExitCode
+from skill_lens.core.health import HealthCondition
 from skill_lens.core.snapshot import SnapshotTooLarge, capture_session
 from skill_lens.models.enums import (
     Collision,
@@ -35,6 +37,7 @@ from skill_lens.models.enums import (
     HeadlineState,
     ParseStatus,
     Scope,
+    Severity,
     Visibility,
 )
 from skill_lens.models.installation import SkillInstallation
@@ -42,6 +45,11 @@ from skill_lens.models.resolution import CandidateResolution, ResolutionReport
 from skill_lens.tui.app import SkillLensApp
 from skill_lens.tui.home import (
     ALL_AGENTS,
+    ALL_HEALTH,
+    ALL_SCOPES,
+    MIN_FILTER_INPUT_WIDTH,
+    PROBLEMS_ONLY,
+    SCOPE_FILTER_CYCLE,
     HomeScreen,
     _health_label,
     agent_display_name,
@@ -52,7 +60,9 @@ from skill_lens.tui.home import (
     home_bodies,
     preview_text,
     resolution_text,
+    scope_filter_label,
 )
+from skill_lens.tui.json_view import JsonView
 from tests.fixtures.builders import make_skill, write_skill
 from tests.fixtures.oshelpers import IS_WINDOWS
 from tests.fixtures.scenarios import build_scenario
@@ -107,6 +117,14 @@ def _empty_state(app: SkillLensApp) -> str:
 
 def _agent_widget(app: SkillLensApp) -> str:
     return str(app.query_one("#agent-filter", Static).content)
+
+
+def _scope_widget(app: SkillLensApp) -> str:
+    return str(app.query_one("#scope-filter", Static).content)
+
+
+def _health_widget(app: SkillLensApp) -> str:
+    return str(app.query_one("#health-filter", Static).content)
 
 
 def _legend(app: SkillLensApp) -> str:
@@ -210,6 +228,25 @@ def _codex_alias_home(home: Path) -> None:
 def _claude_skills(home: Path, *names: str) -> None:
     for name in names:
         make_skill(home / ".claude" / "skills" / name, name, f"{name} description.")
+
+
+def _all_scope_inventory(home: Path) -> Path:
+    """Synthetic inventory across all four scopes plus one missing-description row."""
+    project = home / "project"
+    (project / ".git").mkdir(parents=True, exist_ok=True)
+    make_skill(home / ".claude" / "skills" / "alpha", "alpha", "User alpha helper.")
+    write_skill(
+        home / ".claude" / "skills" / "broken",
+        "---\nname: broken\n---\n# Broken\n",
+    )
+    make_skill(project / ".claude" / "skills" / "proj", "proj", "Project helper.")
+    make_skill(home / ".codex" / "skills" / ".system" / "sys", "sys", "System helper.")
+    make_skill(
+        home / ".codex" / ".tmp" / "plugins" / "plug" / "skills" / "plug",
+        "plug",
+        "Plugin helper.",
+    )
+    return project
 
 
 # ---------------------------------------------------------------------------
@@ -407,7 +444,7 @@ def test_home_text_filter_focus_enter_escape_and_empty_states(
             await pilot.press(*"zzz")
             assert _table(app).row_count == 0
             assert _empty_state(app) == (
-                "No skills match the current filter. Press Esc to clear it."
+                'No skills match the active filters (text "zzz"). Press Esc to clear all filters.'
             )
             assert _preview(app) == ""
 
@@ -503,9 +540,11 @@ def test_home_filter_letters_are_text_and_ctrl_c_quits(
             generation = app.controller.current.generation
 
             await pilot.press("slash")
-            await pilot.press("q", "r", "a", "j", "k", "y")
-            assert app.query_one("#filter-input", Input).value == "qrajky"
+            await pilot.press("q", "r", "a", "j", "k", "y", "s", "p")
+            assert app.query_one("#filter-input", Input).value == "qrajkysp"
             assert app.controller.current.generation == generation
+            assert _scope_widget(app) == f"Scope: {ALL_SCOPES}"
+            assert _health_widget(app) == f"Health: {ALL_HEALTH}"
             assert app.return_code is None
 
             # Ctrl-C wins over Input copy even with selected text.
@@ -599,6 +638,1184 @@ def test_home_unreadable_root_note_is_shown(
             assert "denied" in note
             assert _table(app).row_count == 2
 
+            await pilot.press("q")
+            assert app.return_code == int(ExitCode.OK)
+
+    asyncio.run(_run())
+
+
+# ---------------------------------------------------------------------------
+# Issue #43: scope and health filters on Home
+# ---------------------------------------------------------------------------
+
+
+def test_filter_home_rows_intersects_text_agent_scope_and_problems(mock_home: Path) -> None:
+    project = _all_scope_inventory(mock_home)
+    snapshot = capture_session(generation=1, home=paths.home(), cwd=project)
+    rows = build_home_rows(snapshot)
+    by_name = {row.name: row for row in rows}
+
+    assert set(by_name) == {"alpha", "broken", "proj", "sys", "plug"}
+    assert by_name["alpha"].scope is Scope.USER
+    assert by_name["alpha"].scope_label == "Global"
+    assert by_name["alpha"].has_problem is False
+    assert by_name["broken"].scope is Scope.USER
+    assert by_name["broken"].scope_label == "Global"
+    assert by_name["broken"].parse_status == ParseStatus.MISSING_DESCRIPTION.value
+    assert by_name["broken"].has_problem is True
+    assert {name: by_name[name].scope for name in ("proj", "sys", "plug")} == {
+        "proj": Scope.PROJECT,
+        "sys": Scope.SYSTEM,
+        "plug": Scope.PLUGIN,
+    }
+    assert tuple(SCOPE_FILTER_CYCLE) == (
+        None,
+        Scope.USER,
+        Scope.PROJECT,
+        Scope.SYSTEM,
+        Scope.PLUGIN,
+    )
+    assert scope_filter_label(None) == ALL_SCOPES
+    assert scope_filter_label(Scope.USER) == "User (Global)"
+
+    assert [row.name for row in filter_home_rows(rows, "", None, scope=Scope.USER)] == [
+        "alpha",
+        "broken",
+    ]
+    assert [row.name for row in filter_home_rows(rows, "", None, scope=Scope.PROJECT)] == ["proj"]
+    assert [row.name for row in filter_home_rows(rows, "", None, scope=Scope.SYSTEM)] == ["sys"]
+    assert [row.name for row in filter_home_rows(rows, "", None, scope=Scope.PLUGIN)] == ["plug"]
+    assert [row.name for row in filter_home_rows(rows, "", None, problems_only=True)] == ["broken"]
+    assert filter_home_rows(rows, "", None, scope=Scope.PROJECT, problems_only=True) == ()
+
+    alpha_agent = by_name["alpha"].agents[0]
+    assert [
+        row.name
+        for row in filter_home_rows(
+            rows,
+            "alpha",
+            alpha_agent,
+            scope=Scope.USER,
+            problems_only=False,
+        )
+    ] == ["alpha"]
+    assert (
+        filter_home_rows(
+            rows,
+            "alpha",
+            alpha_agent,
+            scope=Scope.USER,
+            problems_only=True,
+        )
+        == ()
+    )
+    assert (
+        filter_home_rows(
+            rows,
+            "alpha",
+            alpha_agent,
+            scope=Scope.PROJECT,
+            problems_only=False,
+        )
+        == ()
+    )
+    assert (
+        filter_home_rows(
+            rows,
+            "zzz",
+            alpha_agent,
+            scope=Scope.USER,
+            problems_only=False,
+        )
+        == ()
+    )
+
+
+def test_problems_filter_uses_structured_parse_and_condition_fields(mock_home: Path) -> None:
+    build_scenario("claude_personal_beats_project", mock_home)
+    snapshot = capture_session(generation=1, home=paths.home(), cwd=mock_home / "project")
+    base = snapshot.scan.skills[0]
+    cases = (
+        (
+            "malformed",
+            replace(
+                base,
+                name="malformed",
+                canonical_path="/synthetic/malformed",
+                description=None,
+                parse_status=ParseStatus.MALFORMED_YAML.value,
+                condition=HealthCondition(
+                    "malformed_frontmatter", Severity.ERROR, True, "malformed_yaml", "bad yaml"
+                ),
+            ),
+        ),
+        (
+            "missing",
+            replace(
+                base,
+                name="missing",
+                canonical_path="/synthetic/missing",
+                description=None,
+                parse_status=ParseStatus.MISSING_DESCRIPTION.value,
+                condition=HealthCondition(
+                    "malformed_frontmatter", Severity.ERROR, True, "missing_description", "no desc"
+                ),
+            ),
+        ),
+        (
+            "unreadable",
+            replace(
+                base,
+                name="unreadable",
+                canonical_path="/synthetic/unreadable",
+                description=None,
+                parse_status=ParseStatus.UNREADABLE.value,
+                condition=HealthCondition(
+                    "unreadable_skill", Severity.ERROR, False, "denied", "refused"
+                ),
+            ),
+        ),
+        (
+            "broken",
+            replace(
+                base,
+                name="broken",
+                canonical_path="/synthetic/broken",
+                condition=HealthCondition(
+                    "dangling_symlink", Severity.ERROR, False, "dangling", "missing target"
+                ),
+            ),
+        ),
+    )
+    healthy = replace(base, canonical_path="/synthetic/healthy")
+    scan = dataclasses.replace(
+        snapshot.scan,
+        skills=(
+            healthy,
+            *(entry for _, entry in cases),
+        ),
+    )
+    rows = build_home_rows(dataclasses.replace(snapshot, scan=scan))
+    by_name = {row.name: row for row in rows}
+
+    assert by_name[base.name].has_problem is False
+    for name, _ in cases:
+        assert by_name[name].has_problem is True
+    assert [row.name for row in filter_home_rows(rows, "", None, problems_only=True)] == [
+        name for name, _ in cases
+    ]
+
+
+def test_home_scope_cycle_problem_toggle_combine_and_counts(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _all_scope_inventory(mock_home)
+
+    async def _run() -> None:
+        app = SkillLensApp(home=mock_home, cwd=project)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await _wait_ready(pilot, app)
+            assert _scope_widget(app) == f"Scope: {ALL_SCOPES}"
+            assert _health_widget(app) == f"Health: {ALL_HEALTH}"
+            assert _legend(app).startswith("Showing 5 of 5 skills.")
+            assert app.query_one("#scope-filter", Static).has_class("active-filter") is False
+            assert app.query_one("#health-filter", Static).has_class("active-filter") is False
+            all_names = [row[0] for row in _row_texts(app)]
+            assert sorted(all_names) == ["alpha", "broken", "plug", "proj", "sys"]
+
+            expected_scopes = [
+                ("Scope: User (Global)", ["alpha", "broken"], "Showing 2 of 5 skills."),
+                ("Scope: Project", ["proj"], "Showing 1 of 5 skills."),
+                ("Scope: System", ["sys"], "Showing 1 of 5 skills."),
+                ("Scope: Plugin", ["plug"], "Showing 1 of 5 skills."),
+                ("Scope: All scopes", all_names, "Showing 5 of 5 skills."),
+            ]
+            for label, names, count in expected_scopes:
+                await pilot.press("s")
+                assert _scope_widget(app) == label
+                assert _legend(app).startswith(count)
+                assert [row[0] for row in _row_texts(app)] == names
+                assert app.query_one("#scope-filter", Static).has_class("active-filter") is (
+                    label != f"Scope: {ALL_SCOPES}"
+                )
+
+            await pilot.press("p")
+            assert _health_widget(app) == f"Health: {PROBLEMS_ONLY}"
+            assert _health_widget(app) == "Health: Problems only"
+            assert _legend(app).startswith("Showing 1 of 5 skills.")
+            assert [row[0] for row in _row_texts(app)] == ["broken"]
+            assert app.query_one("#health-filter", Static).has_class("active-filter") is True
+
+            await pilot.press("s")
+            assert _scope_widget(app) == "Scope: User (Global)"
+            assert [row[0] for row in _row_texts(app)] == ["broken"]
+            await pilot.press("s")
+            assert _scope_widget(app) == "Scope: Project"
+            assert _table(app).row_count == 0
+            assert _legend(app).startswith("Showing 0 of 5 skills.")
+            assert _empty_state(app) == (
+                "No skills match the active filters (scope Project; Problems only)."
+                " Press Esc to clear all filters."
+            )
+            await pilot.press("s", "s", "s")
+            assert _scope_widget(app) == "Scope: All scopes"
+            assert [row[0] for row in _row_texts(app)] == ["broken"]
+            await pilot.press("p")
+            assert _health_widget(app) == f"Health: {ALL_HEALTH}"
+            assert [row[0] for row in _row_texts(app)] == all_names
+            await pilot.press("q")
+            assert app.return_code == int(ExitCode.OK)
+
+    asyncio.run(_run())
+
+
+def test_home_healthy_shadowed_rows_are_not_problems(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    build_scenario("claude_personal_beats_project", mock_home)
+
+    async def _run() -> None:
+        app = SkillLensApp(home=mock_home, cwd=mock_home / "project")
+        async with app.run_test(size=(100, 30)) as pilot:
+            await _wait_ready(pilot, app)
+            await pilot.press("a")
+            await _wait_reports_idle(pilot, app)
+            await pilot.pause(0.05)
+            assert _state_values(app) == ["SHADOWED", "ACTIVE"]
+            assert all(row.has_problem is False for row in app.screen._rows)
+
+            await pilot.press("p")
+            assert _health_widget(app) == f"Health: {PROBLEMS_ONLY}"
+            assert _table(app).row_count == 0
+            assert _empty_state(app) == (
+                "No skills match the active filters (agent Claude Code (claude);"
+                " Problems only). Press Esc to clear all filters."
+            )
+            assert app.screen._selected_row() is None
+            assert _preview(app) == ""
+            await pilot.press("q")
+            assert app.return_code == int(ExitCode.OK)
+
+    asyncio.run(_run())
+
+
+def test_home_scope_and_problem_filters_start_no_new_resolution_or_discovery(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _all_scope_inventory(mock_home)
+    import skill_lens.core.snapshot as snapshot_module
+
+    real_snapshot_why = snapshot_module.snapshot_why
+    calls: list[tuple[str, str]] = []
+
+    def counting_why(snapshot: Any, key: str, agent: str) -> Any:
+        calls.append((key, agent))
+        return real_snapshot_why(snapshot, key, agent)
+
+    monkeypatch.setattr("skill_lens.tui.app.snapshot_why", counting_why)
+
+    async def _run() -> None:
+        app = SkillLensApp(home=mock_home, cwd=project)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await _wait_ready(pilot, app)
+
+            def forbid(*args: Any, **kwargs: Any) -> Any:
+                raise AssertionError("scope/health filters started engine or disk work")
+
+            with monkeypatch.context() as mp:
+                mp.setattr("skill_lens.core.system.live_discovery", forbid)
+                mp.setattr("skill_lens.core.discovery.discover", forbid)
+                mp.setattr("skill_lens.registry.loader.load_registry", forbid)
+                mp.setattr("skill_lens.core.snapshot.load_registry", forbid)
+                mp.setattr("skill_lens.tui.app.capture_session", forbid)
+
+                await pilot.press("s")  # User (Global)
+                await pilot.press("a")  # Claude resolves only the two visible groups
+                await _wait_until(pilot, lambda: len(calls) >= 2, "visible user groups")
+                await _wait_reports_idle(pilot, app)
+                await pilot.pause(0.05)
+                calls_after_user = len(calls)
+                assert {key for key, _ in calls} == {row.key for row in app.screen._visible}
+
+                await pilot.press("s")  # Project: new visible group proj, no new work
+                await pilot.pause(0.1)
+                assert [row[0] for row in _row_texts(app)] == ["proj"]
+                assert _state_values(app) == ["not loaded"]
+                assert len(calls) == calls_after_user
+
+                await pilot.press("p")
+                await pilot.pause(0.05)
+                assert _table(app).row_count == 0
+                assert len(calls) == calls_after_user
+                await pilot.press("p")
+
+                await pilot.press("s")  # System: Codex-only sys is excluded for Claude
+                await pilot.pause(0.1)
+                assert _table(app).row_count == 0
+                assert len(calls) == calls_after_user
+
+                await pilot.press("s")  # Plugin: Codex-only plug is excluded for Claude
+                await pilot.pause(0.1)
+                assert _table(app).row_count == 0
+                assert len(calls) == calls_after_user
+
+                await pilot.press("s")  # All scopes: cached reports stay, proj is not loaded
+                await pilot.pause(0.1)
+                assert len(calls) == calls_after_user
+                assert _table(app).row_count == 3
+                assert _state_values(app).count("not loaded") == 1
+                assert len(_state_values(app) or []) == 3
+
+                # Deliberate user movement releases visible deferred groups and
+                # resumes the normal queue without any engine or disk work.
+                await pilot.press("down")
+                await _wait_until(
+                    pilot,
+                    lambda: len(calls) > calls_after_user,
+                    "deliberate navigation releases the deferred group",
+                )
+                await _wait_reports_idle(pilot, app)
+                await pilot.pause(0.05)
+                assert len(calls) == calls_after_user + 1
+                assert "not loaded" not in (_state_values(app) or [])
+
+                await pilot.press("escape")
+                await pilot.pause(0.05)
+                assert len(calls) == calls_after_user + 1
+                assert _state_values(app) is None
+                assert _agent_widget(app) == "Agent: All agents"
+                assert _table(app).row_count == 5
+
+            await pilot.press("q")
+            assert app.return_code == int(ExitCode.OK)
+
+    asyncio.run(_run())
+
+
+def test_home_accepted_result_preserves_normal_queue_progress(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _all_scope_inventory(mock_home)
+    import skill_lens.core.snapshot as snapshot_module
+
+    real_snapshot_why = snapshot_module.snapshot_why
+    calls: list[tuple[str, str]] = []
+    first_started = threading.Event()
+    release_first = threading.Event()
+
+    def gated_why(snapshot: Any, key: str, agent: str) -> Any:
+        calls.append((key, agent))
+        if len(calls) == 1:
+            first_started.set()
+            release_first.wait(10.0)
+        return real_snapshot_why(snapshot, key, agent)
+
+    monkeypatch.setattr("skill_lens.tui.app.snapshot_why", gated_why)
+
+    async def _run() -> None:
+        app = SkillLensApp(home=mock_home, cwd=project)
+        try:
+            async with app.run_test(size=(100, 30)) as pilot:
+                await _wait_ready(pilot, app)
+                await pilot.press("s")
+                user_keys = {row.key for row in app.screen._visible}
+                await pilot.press("a")
+                await _wait_until(pilot, first_started.is_set, "first accepted queue call")
+                assert len(calls) == 1
+                release_first.set()
+                await _wait_until(pilot, lambda: len(calls) >= 2, "next eligible queue call")
+                await _wait_reports_idle(pilot, app)
+                await pilot.pause(0.05)
+                assert len(calls) == 2
+                assert {key for key, _ in calls} == user_keys
+                assert _state_values(app) == ["ACTIVE", "ACTIVE"]
+                await pilot.press("q")
+                assert app.return_code == int(ExitCode.OK)
+        finally:
+            release_first.set()
+
+    asyncio.run(_run())
+
+
+def test_home_late_accepted_or_rejected_result_after_scope_change_starts_no_work(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _all_scope_inventory(mock_home)
+    import skill_lens.core.snapshot as snapshot_module
+
+    real_snapshot_why = snapshot_module.snapshot_why
+    calls: list[tuple[str, str]] = []
+    first_started = threading.Event()
+    release_first = threading.Event()
+    first_finished = threading.Event()
+
+    def gated_why(snapshot: Any, key: str, agent: str) -> Any:
+        calls.append((key, agent))
+        if len(calls) == 1:
+            first_started.set()
+            release_first.wait(10.0)
+            try:
+                return real_snapshot_why(snapshot, key, agent)
+            finally:
+                first_finished.set()
+        return real_snapshot_why(snapshot, key, agent)
+
+    monkeypatch.setattr("skill_lens.tui.app.snapshot_why", gated_why)
+
+    async def _run() -> None:
+        app = SkillLensApp(home=mock_home, cwd=project)
+        try:
+            async with app.run_test(size=(100, 30)) as pilot:
+                await _wait_ready(pilot, app)
+                await pilot.press("s")  # User (Global)
+                await pilot.press("a")  # Claude starts alpha
+                await _wait_until(pilot, first_started.is_set, "alpha request start")
+                first_key = calls[0][0]
+                assert len(calls) == 1
+
+                await pilot.press("s")  # Project: proj is newly revealed and deferred
+                await pilot.pause(0.05)
+                assert [row[0] for row in _row_texts(app)] == ["proj"]
+                assert _state_values(app) == ["not loaded"]
+                assert len(calls) == 1
+
+                # A rejected completion from the superseded alpha worker wakes
+                # Home, but must not dispatch the deferred proj group.
+                release_first.set()
+                first_finished.wait(5.0)
+                await _wait_until(
+                    pilot, lambda: len(app.workers) == 0, "late alpha worker finished"
+                )
+                await pilot.pause(0.2)
+                assert len(calls) == 1
+                assert _table(app).row_count == 1
+                assert _state_values(app) == ["not loaded"]
+                assert "pending" not in (_state_values(app) or [])
+
+                # The same wake path with an accepted late result also stays
+                # idle and never labels the deferred row as loading.
+                current = app.controller.current
+                assert current is not None
+                late_report = real_snapshot_why(current, first_key, "claude")
+                app.screen.note_report_outcome(
+                    "why",
+                    99_999,
+                    current.generation,
+                    (first_key, "claude"),
+                    accepted=True,
+                    report=late_report,
+                )
+                await pilot.pause(0.1)
+                assert len(calls) == 1
+                assert _state_values(app) == ["not loaded"]
+                await pilot.press("q")
+                assert app.return_code == int(ExitCode.OK)
+        finally:
+            release_first.set()
+
+    asyncio.run(_run())
+
+
+def test_home_escape_exits_json_then_clears_all_filters_and_restores_focus(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _all_scope_inventory(mock_home)
+
+    async def _run() -> None:
+        app = SkillLensApp(home=mock_home, cwd=project)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await _wait_ready(pilot, app)
+            await pilot.press("slash")
+            await pilot.press(*"alpha")
+            await pilot.press("enter")
+            await pilot.press("a")
+            await _wait_reports_idle(pilot, app)
+            await pilot.press("s")
+            await pilot.press("p")
+            assert _scope_widget(app) == "Scope: User (Global)"
+            assert _health_widget(app) == f"Health: {PROBLEMS_ONLY}"
+            assert _agent_widget(app) == "Agent: Claude Code (claude)"
+            assert _table(app).row_count == 0
+            assert _empty_state(app) == (
+                'No skills match the active filters (text "alpha"; agent Claude Code'
+                " (claude); scope User (Global); Problems only)."
+                " Press Esc to clear all filters."
+            )
+            assert _preview(app) == ""
+            assert app.controller.selected_key is None
+
+            await pilot.press("J")
+            await pilot.pause()
+            home = app.screen
+            assert isinstance(home, HomeScreen)
+            assert home.json_mode
+            document = home.query_one("#home-json", JsonView).document
+            assert document is not None
+            assert len(json.loads(document)["skills"]) == 5
+
+            # Esc leaves raw JSON first and preserves every active filter.
+            await pilot.press("escape")
+            await pilot.pause()
+            assert not home.json_mode
+            assert app.query_one("#filter-input", Input).value == "alpha"
+            assert _scope_widget(app) == "Scope: User (Global)"
+            assert _health_widget(app) == f"Health: {PROBLEMS_ONLY}"
+            assert _agent_widget(app) == "Agent: Claude Code (claude)"
+
+            # The next Esc, from the focused filter input, clears all four filters.
+            await pilot.press("slash")
+            assert app.query_one("#filter-input", Input).has_focus
+            await pilot.press("escape")
+            await pilot.pause()
+            assert app.query_one("#filter-input", Input).value == ""
+            assert _agent_widget(app) == "Agent: All agents"
+            assert _scope_widget(app) == f"Scope: {ALL_SCOPES}"
+            assert _health_widget(app) == f"Health: {ALL_HEALTH}"
+            assert app.query_one("#scope-filter", Static).has_class("active-filter") is False
+            assert app.query_one("#health-filter", Static).has_class("active-filter") is False
+            assert _table(app).row_count == 5
+            assert _table(app).has_focus
+            assert app.controller.selected_key is not None
+            assert _preview(app) != ""
+            await pilot.press("q")
+            assert app.return_code == int(ExitCode.OK)
+
+    asyncio.run(_run())
+
+
+def test_home_filters_keep_visible_selection_and_clear_hidden_preview_actions(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _all_scope_inventory(mock_home)
+
+    async def _run() -> None:
+        app = SkillLensApp(home=mock_home, cwd=project)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await _wait_ready(pilot, app)
+            rows = app.screen._visible
+            proj = next(row for row in rows if row.name == "proj")
+            app.controller.set_selected_key(proj.key)
+            app.screen._sync_table_cursor()
+            app.screen._update_preview()
+            assert "Project helper." in _preview(app)
+
+            await pilot.press("s", "s")
+            assert _scope_widget(app) == "Scope: Project"
+            assert app.controller.selected_key == proj.key
+            assert _table(app).row_count == 1
+            assert "Project helper." in _preview(app)
+
+            await pilot.press("p")
+            assert _table(app).row_count == 0
+            assert app.controller.selected_key is None
+            assert _preview(app) == ""
+            assert _empty_state(app) == (
+                "No skills match the active filters (scope Project; Problems only)."
+                " Press Esc to clear all filters."
+            )
+            # Enter, d and y do nothing when no visible row is selected, except
+            # y's honest "Nothing to copy yet." notice; Home stays on screen.
+            await pilot.press("enter")
+            await pilot.press("d")
+            await pilot.pause()
+            assert isinstance(app.screen, HomeScreen)
+            await pilot.press("y")
+            await pilot.pause()
+            notice = app.query_one("#copy-notice", Static)
+            assert str(notice.content) == "Nothing to copy yet."
+
+            await pilot.press("escape")
+            await pilot.pause()
+            assert _table(app).row_count == 5
+            assert app.controller.selected_key is not None
+            assert _preview(app) != ""
+            await pilot.press("q")
+            assert app.return_code == int(ExitCode.OK)
+
+    asyncio.run(_run())
+
+
+def test_home_filter_state_resets_for_refresh_but_retains_valid_filters(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _all_scope_inventory(mock_home)
+    import skill_lens.core.snapshot as snapshot_module
+
+    real_capture = snapshot_module.capture_session
+
+    def capture_with_new_skill(
+        *,
+        generation: int,
+        home: Path,
+        cwd: Path,
+        max_snapshot_bytes: Any = None,
+        cancelled: Any = None,
+    ) -> Any:
+        snapshot = real_capture(
+            generation=generation,
+            home=home,
+            cwd=cwd,
+            max_snapshot_bytes=max_snapshot_bytes,
+            cancelled=cancelled,
+        )
+        return snapshot
+
+    monkeypatch.setattr("skill_lens.tui.app.capture_session", capture_with_new_skill)
+
+    async def _run() -> None:
+        app = SkillLensApp(home=mock_home, cwd=project)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await _wait_ready(pilot, app)
+            await pilot.press("a")
+            await _wait_reports_idle(pilot, app)
+            await pilot.press("s")
+            await pilot.press("slash")
+            await pilot.press(*"alpha")
+            await pilot.press("enter")
+            await _wait_reports_idle(pilot, app)
+            assert _table(app).row_count == 1
+            selected = app.controller.selected_key
+            assert selected is not None
+
+            make_skill(
+                mock_home / ".claude" / "skills" / "alphabet",
+                "alphabet",
+                "Another user skill.",
+            )
+            await pilot.press("r")
+            await _wait_until(
+                pilot,
+                lambda: (
+                    app.controller.current is not None and app.controller.current.generation == 2
+                ),
+                "generation 2 publication",
+            )
+            await _wait_reports_idle(pilot, app)
+            await pilot.pause(0.05)
+
+            assert app.query_one("#filter-input", Input).value == "alpha"
+            assert _agent_widget(app) == "Agent: Claude Code (claude)"
+            assert _scope_widget(app) == "Scope: User (Global)"
+            assert _health_widget(app) == f"Health: {ALL_HEALTH}"
+            assert {row[0] for row in _row_texts(app)} == {"alpha", "alphabet"}
+            assert app.controller.selected_key == selected
+            assert _legend(app).startswith("Showing 2 of 6 skills.")
+            await pilot.press("q")
+            assert app.return_code == int(ExitCode.OK)
+
+    asyncio.run(_run())
+
+
+def test_home_refresh_handles_a_vanished_agent_and_keeps_scope_problems(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    build_scenario("claude_personal_beats_project", mock_home)
+    import skill_lens.core.snapshot as snapshot_module
+
+    real_capture = snapshot_module.capture_session
+
+    def capture_without_opencode(
+        *,
+        generation: int,
+        home: Path,
+        cwd: Path,
+        max_snapshot_bytes: Any = None,
+        cancelled: Any = None,
+    ) -> Any:
+        snapshot = real_capture(
+            generation=generation,
+            home=home,
+            cwd=cwd,
+            max_snapshot_bytes=max_snapshot_bytes,
+            cancelled=cancelled,
+        )
+        if generation < 2:
+            return snapshot
+        skills = tuple(
+            dataclasses.replace(skill, agents=("claude",)) for skill in snapshot.scan.skills
+        )
+        summary = dataclasses.replace(snapshot.scan.summary, detected_agents=("claude",))
+        return dataclasses.replace(
+            snapshot,
+            scan=dataclasses.replace(snapshot.scan, skills=skills, summary=summary),
+        )
+
+    monkeypatch.setattr("skill_lens.tui.app.capture_session", capture_without_opencode)
+
+    async def _run() -> None:
+        app = SkillLensApp(home=mock_home, cwd=mock_home / "project")
+        async with app.run_test(size=(100, 30)) as pilot:
+            await _wait_ready(pilot, app)
+            await pilot.press("a")
+            await pilot.press("a")
+            await _wait_reports_idle(pilot, app)
+            await pilot.press("s")
+            assert _agent_widget(app) == "Agent: OpenCode V2 (opencode)"
+            assert _scope_widget(app) == "Scope: User (Global)"
+            assert _table(app).row_count == 1
+
+            await pilot.press("r")
+            await _wait_until(
+                pilot,
+                lambda: (
+                    app.controller.current is not None and app.controller.current.generation == 2
+                ),
+                "generation 2 publication",
+            )
+            await pilot.pause(0.05)
+            assert app.screen._agent_id is None
+            assert _agent_widget(app) == "Agent: All agents"
+            assert _scope_widget(app) == "Scope: User (Global)"
+            assert _health_widget(app) == f"Health: {ALL_HEALTH}"
+            assert "State" not in _column_labels(app)
+            await pilot.press("q")
+            assert app.return_code == int(ExitCode.OK)
+
+    asyncio.run(_run())
+
+
+def test_home_failed_refresh_retains_scope_problem_text_filters_and_selection(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _all_scope_inventory(mock_home)
+    import skill_lens.core.snapshot as snapshot_module
+
+    real_capture = snapshot_module.capture_session
+
+    def failing_refresh(
+        *,
+        generation: int,
+        home: Path,
+        cwd: Path,
+        max_snapshot_bytes: Any = None,
+        cancelled: Any = None,
+    ) -> Any:
+        if generation > 1:
+            raise RuntimeError("refresh exploded")
+        return real_capture(
+            generation=generation,
+            home=home,
+            cwd=cwd,
+            max_snapshot_bytes=max_snapshot_bytes,
+            cancelled=cancelled,
+        )
+
+    monkeypatch.setattr("skill_lens.tui.app.capture_session", failing_refresh)
+
+    async def _run() -> None:
+        app = SkillLensApp(home=mock_home, cwd=project)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await _wait_ready(pilot, app)
+            await pilot.press("s")
+            await pilot.press("p")
+            await pilot.press("slash")
+            await pilot.press(*"broken")
+            await pilot.press("enter")
+            assert _table(app).row_count == 1
+            selected = app.controller.selected_key
+            assert selected is not None
+            preview = _preview(app)
+
+            await pilot.press("r")
+            await _wait_until(pilot, lambda: app.controller.is_failed, "refresh failure")
+            assert app.query_one("#filter-input", Input).value == "broken"
+            assert _scope_widget(app) == "Scope: User (Global)"
+            assert _health_widget(app) == f"Health: {PROBLEMS_ONLY}"
+            assert _table(app).row_count == 1
+            assert app.controller.selected_key == selected
+            assert _preview(app) == preview
+            assert "Error:" in _status(app)
+            await pilot.press("q")
+            assert app.return_code == int(ExitCode.INTERNAL)
+
+    asyncio.run(_run())
+
+
+def test_home_narrow_layout_keeps_filter_badges_counts_and_key_hints(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _all_scope_inventory(mock_home)
+
+    async def _run() -> None:
+        app = SkillLensApp(home=mock_home, cwd=project)
+        async with app.run_test(size=(60, 24)) as pilot:
+            await _wait_ready(pilot, app)
+            await pilot.press("a")
+            await _wait_reports_idle(pilot, app)
+            await pilot.press("s")
+            await pilot.press("p")
+            rendered = _rendered_text(app)
+            assert "Agent: claude" in rendered
+            assert "Scope: User (Global)" in rendered
+            assert "Health: Problems only" in rendered
+            assert "Showing 1 of 5 skills." in rendered
+            for hint in ("filter", "agent", "scope", "problems", "why", "diff"):
+                assert hint in rendered
+            assert _table(app).row_count == 1
+            assert next(iter(_table(app).rows.values())).height == 1
+            await pilot.press("q")
+            assert app.return_code == int(ExitCode.OK)
+
+    asyncio.run(_run())
+
+
+def test_home_filter_input_keeps_query_visible_at_intermediate_width_and_resize(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _all_scope_inventory(mock_home)
+
+    def _input_rows(app: SkillLensApp) -> str:
+        widget = app.query_one("#filter-input", Input)
+        strips = app.screen._compositor.render_strips()
+        start = widget.region.y
+        return "\n".join(strip.text for strip in strips[start : start + widget.region.height])
+
+    async def _assert_visible(app: SkillLensApp, *, stacked: bool) -> None:
+        home = app.screen
+        assert isinstance(home, HomeScreen)
+        assert home.has_class("filters-stacked") is stacked
+        widget = app.query_one("#filter-input", Input)
+        assert widget.content_size.width >= MIN_FILTER_INPUT_WIDTH
+        rendered = _rendered_text(app)
+        assert "broken" in _input_rows(app)
+        assert "Agent: Claude Code (claude)" in rendered
+        assert "Scope: User (Global)" in rendered
+        assert "Health: Problems only" in rendered
+        assert "Showing 1 of 5 skills." in rendered
+
+    async def _run() -> None:
+        app = SkillLensApp(home=mock_home, cwd=project)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await _wait_ready(pilot, app)
+            await pilot.press("a")
+            await _wait_reports_idle(pilot, app)
+            await pilot.press("s")
+            await pilot.press("p")
+            await pilot.press("slash")
+            await pilot.press(*"broken")
+            await pilot.pause(0.05)
+            home = app.screen
+            assert isinstance(home, HomeScreen)
+            assert home.has_class("narrow") is False
+            await _assert_visible(app, stacked=True)
+
+            await pilot.resize_terminal(120, 24)
+            await pilot.pause(0.05)
+            await _assert_visible(app, stacked=False)
+
+            await pilot.resize_terminal(100, 24)
+            await pilot.pause(0.05)
+            await _assert_visible(app, stacked=True)
+
+            await pilot.resize_terminal(80, 24)
+            await pilot.pause(0.05)
+            await _assert_visible(app, stacked=True)
+            assert app.query_one("#filter-input", Input).value == "broken"
+
+            await pilot.press("escape")
+            await pilot.pause()
+            assert _scope_widget(app) == f"Scope: {ALL_SCOPES}"
+            assert _health_widget(app) == f"Health: {ALL_HEALTH}"
+            await pilot.press("q")
+            assert app.return_code == int(ExitCode.OK)
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("size", [(80, 24), (60, 24)])
+def test_home_filter_badges_compact_or_wrap_without_clipping_long_agent(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch, size: tuple[int, int]
+) -> None:
+    make_skill(
+        mock_home / ".gemini" / "antigravity-cli" / "skills" / "name",
+        "name",
+        "Antigravity skill.",
+    )
+
+    def _input_rows(app: SkillLensApp) -> str:
+        widget = app.query_one("#filter-input", Input)
+        strips = app.screen._compositor.render_strips()
+        start = widget.region.y
+        return "\n".join(strip.text for strip in strips[start : start + widget.region.height])
+
+    async def _run() -> None:
+        app = SkillLensApp(home=mock_home, cwd=mock_home)
+        async with app.run_test(size=size) as pilot:
+            await _wait_ready(pilot, app)
+            await pilot.press("a")
+            await _wait_reports_idle(pilot, app)
+            await pilot.press("s")
+            await pilot.press("p")
+            await pilot.pause(0.05)
+            home = app.screen
+            assert isinstance(home, HomeScreen)
+            rendered = _rendered_text(app)
+            assert _agent_widget(app) in rendered
+            assert "Scope: User (Global)" in rendered
+            assert "Health: Problems only" in rendered
+            assert "Problems o " not in rendered.replace("Problems only", "")
+            assert app.query_one("#filter-input", Input).content_size.width >= (
+                MIN_FILTER_INPUT_WIDTH
+            )
+            assert home.has_class("filters-stacked") is True
+            if size[0] == 60:
+                assert home.has_class("filters-badges-grid") is True
+            else:
+                assert _agent_widget(app) == "Agent: antigravity"
+                assert home.has_class("filters-badges-grid") is False
+
+            await pilot.press("slash")
+            await pilot.press(*"name")
+            await pilot.pause(0.05)
+            assert "name" in _input_rows(app)
+            await pilot.press("escape")
+            await pilot.press("q")
+            assert app.return_code == int(ExitCode.OK)
+
+    asyncio.run(_run())
+
+
+def test_home_filter_input_minimum_counts_input_padding_and_resizes(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    build_scenario("claude_personal_beats_project", mock_home)
+
+    def _input_rows(app: SkillLensApp) -> str:
+        widget = app.query_one("#filter-input", Input)
+        strips = app.screen._compositor.render_strips()
+        start = widget.region.y
+        return "\n".join(strip.text for strip in strips[start : start + widget.region.height])
+
+    async def _run() -> None:
+        app = SkillLensApp(home=mock_home, cwd=mock_home / "project")
+        async with app.run_test(size=(103, 24)) as pilot:
+            await _wait_ready(pilot, app)
+            await pilot.press("a")
+            await _wait_reports_idle(pilot, app)
+            await pilot.press("s")
+            await pilot.press("p")
+            await pilot.press("slash")
+            await pilot.press(*"deploy")
+            await pilot.pause(0.05)
+            home = app.screen
+            assert isinstance(home, HomeScreen)
+            # At 103 columns the old calculation gave a horizontal input only
+            # 23 usable cells; with padding counted it stacks instead.
+            assert home.has_class("filters-stacked") is True
+            widget = app.query_one("#filter-input", Input)
+            assert widget.content_size.width >= MIN_FILTER_INPUT_WIDTH
+            assert "deploy" in _input_rows(app)
+            rendered = _rendered_text(app)
+            assert "Agent: Claude Code (claude)" in rendered
+            assert "Scope: User (Global)" in rendered
+            assert "Health: Problems only" in rendered
+
+            await pilot.resize_terminal(105, 24)
+            await pilot.pause(0.05)
+            assert home.has_class("filters-stacked") is False
+            assert widget.content_size.width >= MIN_FILTER_INPUT_WIDTH
+            assert "deploy" in _input_rows(app)
+            rendered = _rendered_text(app)
+            assert "Agent: Claude Code (claude)" in rendered
+            assert "Health: Problems only" in rendered
+
+            await pilot.resize_terminal(103, 24)
+            await pilot.pause(0.05)
+            assert home.has_class("filters-stacked") is True
+            assert widget.content_size.width >= MIN_FILTER_INPUT_WIDTH
+            assert "deploy" in _input_rows(app)
+            await pilot.press("escape")
+            await pilot.press("q")
+            assert app.return_code == int(ExitCode.OK)
+
+    asyncio.run(_run())
+
+
+def test_home_resize_breakpoint_preserves_cursor_and_deferred_rows_after_accepted_result(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _all_scope_inventory(mock_home)
+    import skill_lens.core.snapshot as snapshot_module
+
+    real_snapshot_why = snapshot_module.snapshot_why
+    calls: list[tuple[str, str]] = []
+    first_started = threading.Event()
+    release_first = threading.Event()
+
+    def gated_why(snapshot: Any, key: str, agent: str) -> Any:
+        calls.append((key, agent))
+        if len(calls) == 1:
+            first_started.set()
+            release_first.wait(10.0)
+        return real_snapshot_why(snapshot, key, agent)
+
+    monkeypatch.setattr("skill_lens.tui.app.snapshot_why", gated_why)
+
+    async def _run() -> None:
+        app = SkillLensApp(home=mock_home, cwd=project)
+        try:
+            async with app.run_test(size=(98, 24)) as pilot:
+                await _wait_ready(pilot, app)
+                await pilot.press("p")  # Problems only -> broken row
+                await pilot.press("a")  # Claude starts the broken lookup
+                await _wait_until(pilot, first_started.is_set, "broken lookup start")
+                broken_key = app.controller.selected_key
+                assert broken_key is not None
+                assert len(calls) == 1
+
+                await pilot.press("p")  # Show all: two newly revealed rows defer
+                await pilot.pause(0.05)
+                names = [row[0] for row in _row_texts(app)]
+                assert names == ["proj", "alpha", "broken"]
+                broken_index = names.index("broken")
+                assert broken_index == 2
+                assert _table(app).cursor_row == broken_index
+                assert app.controller.selected_key == broken_key
+                assert _state_values(app).count("not loaded") == 2
+                assert len(calls) == 1
+
+                # A real accepted delayed result resolves only its own group.
+                release_first.set()
+                await _wait_until(
+                    pilot,
+                    lambda: (
+                        (_state_values(app) or ["", "", ""])[broken_index]
+                        not in {"not loaded", "pending"}
+                    ),
+                    "accepted delayed result applied",
+                )
+                await _wait_reports_idle(pilot, app)
+                await pilot.pause(0.05)
+                assert len(calls) == 1
+                states = _state_values(app) or []
+                assert states.count("not loaded") == 2
+                assert states[broken_index] not in {"not loaded", "pending"}
+                assert _table(app).cursor_row == broken_index
+                assert app.controller.selected_key == broken_key
+
+                # Breakpoint rebuilds must keep the cursor on broken and leave
+                # both deferred lookups untouched at every width transition.
+                for width in (79, 80, 60, 101):
+                    await pilot.resize_terminal(width, 24)
+                    await pilot.pause(0.05)
+                    assert _table(app).cursor_row == broken_index, width
+                    assert app.controller.selected_key == broken_key, width
+                    assert len(calls) == 1, width
+                    states = _state_values(app) or []
+                    assert states.count("not loaded") == 2, width
+                    assert states[broken_index] not in {"not loaded", "pending"}, width
+                await pilot.press("q")
+                assert app.return_code == int(ExitCode.OK)
+        finally:
+            release_first.set()
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize(
+    ("width", "expected_column", "expected_grid"),
+    [(45, True, False), (46, True, False), (47, False, True)],
+)
+def test_home_badge_layout_reserves_scrollbar_cells_at_small_widths(
+    mock_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    width: int,
+    expected_column: bool,
+    expected_grid: bool,
+) -> None:
+    make_skill(
+        mock_home / ".gemini" / "antigravity-cli" / "skills" / "name",
+        "name",
+        "Antigravity skill.",
+    )
+
+    def _input_rows(app: SkillLensApp) -> str:
+        widget = app.query_one("#filter-input", Input)
+        strips = app.screen._compositor.render_strips()
+        start = widget.region.y
+        return "\n".join(strip.text for strip in strips[start : start + widget.region.height])
+
+    async def _run() -> None:
+        app = SkillLensApp(home=mock_home, cwd=mock_home)
+        async with app.run_test(size=(width, 24)) as pilot:
+            await _wait_ready(pilot, app)
+            await pilot.press("a")
+            await _wait_reports_idle(pilot, app)
+            await pilot.press("s")
+            await pilot.press("p")
+            await pilot.press("slash")
+            await pilot.press(*"query")
+            await pilot.pause(0.05)
+            home = app.screen
+            assert isinstance(home, HomeScreen)
+            assert home.has_class("filters-stacked") is True
+            assert home.has_class("filters-badges-column") is expected_column
+            assert home.has_class("filters-badges-grid") is expected_grid
+            rendered = _rendered_text(app)
+            assert "Agent: antigravity" in rendered
+            assert "Scope: User (Global)" in rendered
+            assert "Health: Problems only" in rendered
+            assert "query" in _input_rows(app)
+            await pilot.press("escape")
+            await pilot.press("q")
+            assert app.return_code == int(ExitCode.OK)
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize(
+    ("size", "expected_grid", "expected_agent"),
+    [
+        ((65, 18), True, "Agent: antigravity"),
+        ((83, 18), False, "Agent: antigravity"),
+        ((113, 14), False, "Agent: Antigravity CLI (antigravity)"),
+    ],
+)
+def test_home_badge_and_input_thresholds_reserve_scrollbar_on_short_terminals(
+    mock_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    size: tuple[int, int],
+    expected_grid: bool,
+    expected_agent: str,
+) -> None:
+    make_skill(
+        mock_home / ".gemini" / "antigravity-cli" / "skills" / "name",
+        "name",
+        "Antigravity skill.",
+    )
+
+    def _input_rows(app: SkillLensApp) -> str:
+        widget = app.query_one("#filter-input", Input)
+        strips = app.screen._compositor.render_strips()
+        start = widget.region.y
+        return "\n".join(strip.text for strip in strips[start : start + widget.region.height])
+
+    async def _run() -> None:
+        app = SkillLensApp(home=mock_home, cwd=mock_home)
+        async with app.run_test(size=size) as pilot:
+            await _wait_ready(pilot, app)
+            await pilot.press("a")
+            await _wait_reports_idle(pilot, app)
+            await pilot.press("s")
+            await pilot.press("p")
+            await pilot.press("slash")
+            await pilot.press(*"query")
+            await pilot.pause(0.05)
+            home = app.screen
+            assert isinstance(home, HomeScreen)
+            assert home.has_class("filters-stacked") is True
+            assert home.has_class("filters-badges-grid") is expected_grid
+            assert home.has_class("filters-badges-column") is False
+            assert _agent_widget(app) == expected_agent
+            rendered = _rendered_text(app)
+            assert expected_agent in rendered
+            assert "Scope: User (Global)" in rendered
+            assert "Health: Problems only" in rendered
+            assert app.query_one("#filter-input", Input).content_size.width >= (
+                MIN_FILTER_INPUT_WIDTH
+            )
+            assert "query" in _input_rows(app)
+            await pilot.press("escape")
             await pilot.press("q")
             assert app.return_code == int(ExitCode.OK)
 
@@ -1512,6 +2729,17 @@ def test_home_navigation_and_filtering_never_read_live_filesystem(
 
                 assert _table(app).row_count >= 1
                 assert app.controller.cache, "frozen Why must resolve without disk reads"
+                assert _agent_widget(app) == "Agent: Claude Code (claude)"
+
+                # Scope and health filtering stay strictly in memory with an
+                # agent selected, including wraparound and clearing all filters.
+                for key in ("p", "s", "s", "s", "s", "s", "down", "up", "escape"):
+                    await pilot.press(key)
+                    await pilot.pause()
+                assert _scope_widget(app) == f"Scope: {ALL_SCOPES}"
+                assert _health_widget(app) == f"Health: {ALL_HEALTH}"
+                assert _agent_widget(app) == "Agent: All agents"
+                assert _table(app).row_count >= 1
 
             await pilot.press("q")
             assert app.return_code == int(ExitCode.OK)

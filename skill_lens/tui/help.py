@@ -47,9 +47,13 @@ _COMMON_ROWS: tuple[tuple[str, str], ...] = (
     ),
     (
         "R",
-        "Export the captured session as a Markdown report to the terminal clipboard."
+        "Send the captured session's Markdown report to the terminal clipboard."
         " It contains the captured scan, doctor and detected-agent data; the Compare"
-        " screen's selected pair is not included.",
+        " screen's selected pair is not included. If the full report is over the"
+        " 75,000-byte clipboard limit, R sends only the report metadata and complete"
+        " Doctor findings when they fit, and otherwise sends nothing; the notice"
+        " reports the sizes and points to skill-lens report --output <file>. R only"
+        " sends an OSC 52 sequence, so the terminal may ignore it; it never writes a file.",
     ),
     (
         "? / Esc / Backspace",
@@ -216,7 +220,7 @@ class HelpScreen(ModalScreen[None]):
         Binding("shift+tab", "focus_previous", "Previous", show=False),
         Binding("q", "app.quit", "Quit", show=True),
         Binding("r", "app.refresh", "Refresh", show=True),
-        Binding("R", "app.export_report", "Export", show=True),
+        Binding("R", "app.export_report", "Report", show=True),
         Binding("ctrl+c", "app.quit", "Quit", show=False, priority=True),
     ]
 

@@ -35,11 +35,16 @@ uv tool install 'skill-lens-cli[tui]'
 skill-lens
 ```
 
-Press `/` to filter by name, description, or skill text. Press Enter to see
+Press `/` to filter by name, description, or skill text. On Home, `a` cycles
+agents, `s` cycles scopes (User (Global), Project, System, Plugin) and `p`
+toggles Problems only; `Esc` clears all filters. Press Enter to see
 why an agent picks a skill, `d` to compare its copies, `h` for Doctor, and
 `?` for the available keys. Press `r` to refresh the captured inventory.
 `y` copies the focused content through the terminal clipboard (OSC 52).
-`R` copies the captured Markdown report.
+`R` sends the captured Markdown report through the terminal clipboard. If it
+is over the 75,000-byte limit, `R` sends only the report metadata and complete
+Doctor findings when they fit, and otherwise sends nothing; the notice gives
+the sizes and points to `skill-lens report --output <file>`.
 
 Copy sends one OSC 52 terminal escape sequence (no file, process or network
 write); the terminal may ignore it, and tmux or GNU screen block it, so the

@@ -36,7 +36,7 @@ from skill_lens.core.discovery import DiscoveredEntry, canonical_key
 from skill_lens.core.resolver import lookup_name_for_entry
 from skill_lens.core.snapshot_models import SessionSnapshot
 from skill_lens.models import dumps
-from skill_lens.models.enums import ParseStatus
+from skill_lens.models.enums import ParseStatus, Scope
 from skill_lens.models.resolution import ResolutionReport
 from skill_lens.presentation.state import SCOPE_LABEL
 from skill_lens.registry.loader import AgentDefinition
@@ -57,8 +57,29 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
 ALL_AGENTS = "All agents"
+ALL_SCOPES = "All scopes"
+ALL_HEALTH = "All skills"
+PROBLEMS_ONLY = "Problems only"
+#: Keep at least this many cells for the filter text before stacking badges.
+MIN_FILTER_INPUT_WIDTH = 24
+SCOPE_FILTER_CYCLE: tuple[Scope | None, ...] = (
+    None,
+    Scope.USER,
+    Scope.PROJECT,
+    Scope.SYSTEM,
+    Scope.PLUGIN,
+)
 _LITERAL_CELL_MARKUP = False
 _NO_AGENT_MESSAGE = "No agents detected. Showing every discovered skill."
+
+
+def scope_filter_label(scope: Scope | None) -> str:
+    """Human label for a scope filter choice, preserving the table's Global wording."""
+    if scope is None:
+        return ALL_SCOPES
+    if scope is Scope.USER:
+        return "User (Global)"
+    return SCOPE_LABEL.get(scope, scope.value)
 
 
 class _ReportHost(Protocol):
@@ -110,6 +131,7 @@ class HomeRow:
     key: str
     name: str
     description: str | None
+    scope: Scope
     scope_label: str
     parse_status: str
     parse_mark: str
@@ -118,6 +140,7 @@ class HomeRow:
     variant_label: str | None
     display_path: str
     health_label: str
+    has_problem: bool
     search_text: str
 
 
@@ -129,6 +152,7 @@ class _Group:
     representative_key: str
     status: Literal["pending", "loading", "done", "unavailable"] = "pending"
     report: ResolutionReport | None = None
+    deferred: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,11 +206,18 @@ def build_home_rows(snapshot: SessionSnapshot) -> tuple[HomeRow, ...]:
         found = discovered.get(entry.canonical_path)
         alias = found.parse.frontmatter_name if found is not None and found.parse else None
         names = entry.name if not alias or alias == entry.name else f"{entry.name}\n{alias}"
+        condition = entry.condition
+        has_problem = (
+            entry.parse_status != ParseStatus.VALID.value
+            or condition.severity is not None
+            or condition.code != "ok"
+        )
         rows.append(
             HomeRow(
                 key=entry.canonical_path,
                 name=entry.name,
                 description=description,
+                scope=entry.scope,
                 scope_label=SCOPE_LABEL.get(entry.scope, entry.scope.value),
                 parse_status=entry.parse_status,
                 parse_mark=_parse_mark(entry.parse_status),
@@ -194,7 +225,8 @@ def build_home_rows(snapshot: SessionSnapshot) -> tuple[HomeRow, ...]:
                 content_hash=entry.content_hash,
                 variant_label=entry.variant_label,
                 display_path=display_paths.get(entry.canonical_path, entry.canonical_path),
-                health_label=_health_label(entry.condition),
+                health_label=_health_label(condition),
+                has_problem=has_problem,
                 search_text=f"{names}\n{description or ''}".casefold(),
             )
         )
@@ -246,12 +278,17 @@ def filter_home_rows(
     query: str,
     agent_id: str | None,
     bodies: Mapping[str, str] | None = None,
+    *,
+    scope: Scope | None = None,
+    problems_only: bool = False,
 ) -> tuple[HomeRow, ...]:
-    """Apply the combined case-insensitive text and agent filters.
+    """Intersect the text, agent, scope and Problems only filters in memory.
 
     The text filter matches a row's name, frontmatter name and description, and
     -- when ``bodies`` is given -- its ``SKILL.md`` body. The body is only looked
-    at when the cheaper fields did not match.
+    at when the cheaper fields did not match. ``scope`` matches the captured
+    structured scope, never its display label; ``problems_only`` uses the
+    structured parse status and health condition, not the display text.
     """
     needle = query.strip().casefold()
 
@@ -261,7 +298,12 @@ def filter_home_rows(
         return bodies is not None and needle in bodies.get(row.key, "").casefold()
 
     return tuple(
-        row for row in rows if (agent_id is None or agent_id in row.agents) and text_matches(row)
+        row
+        for row in rows
+        if (agent_id is None or agent_id in row.agents)
+        and (scope is None or row.scope == scope)
+        and (not problems_only or row.has_problem)
+        and text_matches(row)
     )
 
 
@@ -360,8 +402,8 @@ def _hint_bar() -> Content:
     the bar is a complete map of what the screen can do.
     """
     return key_bar(
-        (("q", "quit"), ("r", "refresh"), ("R", "export")),
-        (("/", "filter"), ("a", "agent")),
+        (("q", "quit"), ("r", "refresh"), ("R", "report")),
+        (("/", "filter"), ("a", "agent"), ("s", "scope"), ("p", "problems")),
         (
             ("enter", "why"),
             ("d", "diff"),
@@ -437,7 +479,9 @@ class HomeScreen(Screen[None]):
         Binding("k", "cursor_up", "Up", show=False),
         Binding("slash", "focus_filter", "Filter", show=False),
         Binding("a", "cycle_agent", "Agent", show=False),
-        Binding("escape", "clear_filter", "Clear filter", show=False),
+        Binding("s", "cycle_scope", "Scope", show=False),
+        Binding("p", "toggle_problems", "Problems", show=False),
+        Binding("escape", "clear_filter", "Clear filters", show=False),
         Binding("backspace", "back", "Back", show=False),
         Binding("enter", "open_why", "Why", show=False),
         Binding("d", "open_diff", "Diff", show=False),
@@ -468,14 +512,22 @@ class HomeScreen(Screen[None]):
     #filter-input {
         width: 1fr;
     }
-    #agent-filter {
+    #filter-badges {
         width: auto;
-        min-width: 22;
+        height: 1;
+        layout: horizontal;
+    }
+    #agent-filter, #scope-filter, #health-filter {
+        width: auto;
+        min-width: 0;
         height: 1;
         padding: 0 1;
         background: $panel;
         color: $secondary;
         text-style: bold;
+    }
+    #agent-filter.active-filter, #scope-filter.active-filter, #health-filter.active-filter {
+        color: $warning;
     }
     #legend {
         height: auto;
@@ -557,6 +609,49 @@ class HomeScreen(Screen[None]):
     HomeScreen.json-mode #catalog-note {
         display: none;
     }
+    HomeScreen.filters-stacked #filter-strip {
+        layout: vertical;
+        height: auto;
+    }
+    HomeScreen.filters-stacked #filter-badges {
+        width: 1fr;
+        height: 1;
+    }
+    HomeScreen.filters-stacked #agent-filter,
+    HomeScreen.filters-stacked #scope-filter,
+    HomeScreen.filters-stacked #health-filter {
+        width: auto;
+        padding: 0;
+    }
+    HomeScreen.filters-stacked #agent-filter,
+    HomeScreen.filters-stacked #scope-filter {
+        margin-right: 1;
+    }
+    HomeScreen.filters-badges-grid #filter-badges {
+        layout: grid;
+        grid-size: 2 2;
+        grid-columns: 1fr 1fr;
+        grid-rows: 1 1;
+        width: 1fr;
+        height: 2;
+    }
+    HomeScreen.filters-badges-grid #agent-filter,
+    HomeScreen.filters-badges-grid #scope-filter,
+    HomeScreen.filters-badges-grid #health-filter {
+        width: 1fr;
+        margin-right: 0;
+    }
+    HomeScreen.filters-badges-column #filter-badges {
+        layout: vertical;
+        width: 1fr;
+        height: 3;
+    }
+    HomeScreen.filters-badges-column #agent-filter,
+    HomeScreen.filters-badges-column #scope-filter,
+    HomeScreen.filters-badges-column #health-filter {
+        width: 1fr;
+        margin-right: 0;
+    }
     HomeScreen.narrow #home-body {
         layout: vertical;
     }
@@ -584,6 +679,9 @@ class HomeScreen(Screen[None]):
         self._agent_options: tuple[AgentOption, ...] = (AgentOption(None, ALL_AGENTS),)
         self._agent_index = 0
         self._agent_id: str | None = None
+        self._scope_filter: Scope | None = None
+        self._problems_only = False
+        self._width = 0
         self._lookup_by_key: dict[str, str] = {}
         self._groups: dict[str, _Group] = {}
         self._inflight: _OwnedWhy | None = None
@@ -612,9 +710,13 @@ class HomeScreen(Screen[None]):
         yield Static("HOME", id="home-title", markup=False)
         with Vertical(id="filter-strip"):
             yield Input(placeholder="Filter by name, description or text  (/)", id="filter-input")
-            yield Static(f"Agent: {ALL_AGENTS}", id="agent-filter", markup=False)
+            with Horizontal(id="filter-badges"):
+                yield Static(f"Agent: {ALL_AGENTS}", id="agent-filter", markup=False)
+                yield Static(f"Scope: {ALL_SCOPES}", id="scope-filter", markup=False)
+                yield Static(f"Health: {ALL_HEALTH}", id="health-filter", markup=False)
         yield Static(
-            "Parse: * valid, x invalid.  State appears only while an agent filter is active.",
+            "Showing 0 of 0 skills. Parse: * valid, x invalid.  State appears only while"
+            " an agent filter is active.",
             id="legend",
             markup=False,
         )
@@ -656,14 +758,20 @@ class HomeScreen(Screen[None]):
 
     def _apply_width(self, width: int) -> None:
         """Stack the panes on narrow terminals so every control stays usable."""
+        self._width = width
         narrow = width < 80
-        if self.has_class("narrow") == narrow:
-            return
-        self.set_class(narrow, "narrow")
-        # The rows are taller on a wide screen, so the list has to be rebuilt
-        # when the layout changes: a narrow terminal needs the rows back.
+        if self.has_class("narrow") != narrow:
+            self.set_class(narrow, "narrow")
+            # The rows are taller on a wide screen, so the list has to be rebuilt
+            # when the layout changes: a narrow terminal needs the rows back.
+            # Restore the selected cursor immediately: a layout rebuild alone
+            # leaves the cursor at row 0, which would change the selection and
+            # release deferred rows without deliberate user work.
+            with contextlib.suppress(NoMatches):
+                self._rebuild_table()
+                self._sync_table_cursor()
         with contextlib.suppress(NoMatches):
-            self._rebuild_table()
+            self._update_filter_widgets()
 
     def on_unmount(self) -> None:
         self._dismiss_copy_notice()
@@ -769,7 +877,7 @@ class HomeScreen(Screen[None]):
                 ]
             )
             notes.append(
-                "Enter, d, h, g, c, / and a do not operate the list while raw JSON is"
+                "Enter, d, h, g, c, /, a, s and p do not operate the list while raw JSON is"
                 " shown. J leaves JSON; F1 also closes this Help."
             )
         elif filter_input is not None and filter_input.has_focus:
@@ -779,7 +887,7 @@ class HomeScreen(Screen[None]):
                 [
                     HelpRow(
                         "Typing",
-                        "Edits the filter literally. q, r, R, h, d, g, c, J, y and ? are"
+                        "Edits the filter literally. q, r, R, h, d, g, c, J, y, s, p and ? are"
                         " characters here; use F1 for Help.",
                     ),
                     HelpRow(
@@ -794,7 +902,8 @@ class HomeScreen(Screen[None]):
                     HelpRow("Enter", "Return focus to the skill table."),
                     HelpRow(
                         "Esc",
-                        "Clear the filter and return focus to the skill table; Esc does not quit.",
+                        "Clear all filters (text, agent, scope and Problems only) and return"
+                        " focus to the skill table; Esc does not quit.",
                     ),
                     HelpRow(
                         "Tab / Shift+Tab",
@@ -826,12 +935,25 @@ class HomeScreen(Screen[None]):
                     HelpRow("g / c", "Open Agents / Compare from ordinary Home."),
                     HelpRow("/", "Focus the filter input."),
                     HelpRow(
-                        "Esc",
-                        "Clear the text filter and keep Home open; Esc does not quit.",
-                    ),
-                    HelpRow(
                         "a",
                         "Cycle the agent filter. A named agent adds per-row State columns.",
+                    ),
+                    HelpRow(
+                        "s",
+                        "Cycle the scope filter: All scopes, User (Global), Project, System,"
+                        " Plugin, then back to All scopes. It filters captured rows only;"
+                        " newly revealed rows show not loaded until deliberate selection or"
+                        " an agent/text filter change.",
+                    ),
+                    HelpRow(
+                        "p",
+                        "Toggle Problems only: malformed, missing-description, unreadable"
+                        " and broken rows. A healthy shadowed copy is not a problem.",
+                    ),
+                    HelpRow(
+                        "Esc",
+                        "Clear all filters (text, agent, scope and Problems only) and keep Home"
+                        " open; Esc does not quit.",
                     ),
                     HelpRow(
                         "h",
@@ -860,8 +982,16 @@ class HomeScreen(Screen[None]):
                     " from the filter input or preview."
                 )
 
-        if current is not None and filter_value and not self._json_mode:
-            notes.append(f'Text filter: "{filter_value}".')
+        if current is not None and not self._json_mode:
+            if filter_value:
+                notes.append(f'Text filter: "{filter_value}".')
+            if self._agent_id is not None:
+                label = self._agent_options[self._agent_index].label
+                notes.append(f"Agent filter: {label} ({self._agent_id}).")
+            if self._scope_filter is not None:
+                notes.append(f"Scope filter: {scope_filter_label(self._scope_filter)}.")
+            if self._problems_only:
+                notes.append("Health filter: Problems only.")
         notes.append(clipboard.CLIPBOARD_LIMITATION)
         return HelpContext("Home", mode, focus, tuple(rows), tuple(notes))
 
@@ -1006,6 +1136,8 @@ class HomeScreen(Screen[None]):
         self._last_query = ""
         self._agent_index = 0
         self._agent_id = None
+        self._scope_filter = None
+        self._problems_only = False
         self._groups = {}
         self._lookup_by_key = {}
         self._doctor_jump_notice = ""
@@ -1202,6 +1334,7 @@ class HomeScreen(Screen[None]):
             self._visible = ()
             self._rows = ()
             self._clear_table()
+            self._update_filter_widgets()
             self._update_empty_state()
             self._update_preview()
             self._update_catalog_note()
@@ -1295,7 +1428,7 @@ class HomeScreen(Screen[None]):
         self._update_preview()
         self._update_empty_state()
         self._update_catalog_note()
-        self._update_agent_widgets()
+        self._update_filter_widgets()
         self._drive()
 
     def _resolve_agent_index(self) -> int:
@@ -1330,24 +1463,35 @@ class HomeScreen(Screen[None]):
         query_widget = self.query_one("#filter-input", Input)
         query = query_widget.value
         self._last_query = query
-        self._visible = filter_home_rows(self._rows, query, self._agent_id, self._bodies)
+        self._visible = filter_home_rows(
+            self._rows,
+            query,
+            self._agent_id,
+            self._bodies,
+            scope=self._scope_filter,
+            problems_only=self._problems_only,
+        )
         self._refresh_lookup_map()
-        self._ensure_groups()
+        # Scope and health filters are strictly in-memory views over captured
+        # rows: newly revealed groups wait until deliberate user work or a
+        # preceding agent/text/generation action makes them eligible.
+        auto_dispatch = reason in {"generation", "text", "agent"}
+        self._ensure_groups(auto_dispatch=auto_dispatch)
         previous = controller.selected_key
         visible_keys = {row.key for row in self._visible}
         if previous not in visible_keys:
             controller.set_selected_key(self._visible[0].key if self._visible else None)
         self._rebuild_table()
         self._abandon_invalid_token()
-        if reason == "agent":
-            self._update_agent_widgets()
+        self._update_filter_widgets()
         self._sync_table_cursor()
         self._update_preview()
         self._update_empty_state()
         self._update_catalog_note()
-        self._drive()
+        if auto_dispatch:
+            self._drive()
 
-    def _ensure_groups(self) -> None:
+    def _ensure_groups(self, *, auto_dispatch: bool = True) -> None:
         if self._agent_id is None:
             self._groups = {}
             return
@@ -1361,9 +1505,11 @@ class HomeScreen(Screen[None]):
         for lookup, representative in visible_groups.items():
             group = self._groups.get(lookup)
             if group is None:
-                self._groups[lookup] = _Group(lookup, representative)
+                self._groups[lookup] = _Group(lookup, representative, deferred=not auto_dispatch)
             else:
                 group.representative_key = representative
+                if auto_dispatch:
+                    group.deferred = False
         for lookup in tuple(self._groups):
             if lookup not in visible_groups:
                 group = self._groups[lookup]
@@ -1423,7 +1569,7 @@ class HomeScreen(Screen[None]):
                 table.add_row(*cells, height=self._row_height(), key=row.key)
         finally:
             self._syncing = False
-        self._update_agent_widgets()
+        self._update_filter_widgets()
 
     def _row_height(self) -> int:
         """The height of one skill row.
@@ -1486,6 +1632,8 @@ class HomeScreen(Screen[None]):
             return resolution_text(group.report, row_key)
         if group.status == "unavailable":
             return "unavailable"
+        if group.status == "pending" and group.deferred:
+            return "not loaded"
         if group.status == "loading":
             return "pending"
         return "pending"
@@ -1540,6 +1688,21 @@ class HomeScreen(Screen[None]):
             return
         preview.update(preview_content(row, snapshot))
 
+    def _active_filter_labels(self) -> tuple[str, ...]:
+        """The active restrictions in plain words for empty-state guidance."""
+        labels: list[str] = []
+        query = self._last_query.strip()
+        if query:
+            labels.append(f'text "{query}"')
+        if self._agent_id is not None:
+            label = self._agent_options[self._agent_index].label
+            labels.append(f"agent {label} ({self._agent_id})")
+        if self._scope_filter is not None:
+            labels.append(f"scope {scope_filter_label(self._scope_filter)}")
+        if self._problems_only:
+            labels.append(PROBLEMS_ONLY)
+        return tuple(labels)
+
     def _update_empty_state(self) -> None:
         empty = self.query_one("#empty-state", Static)
         controller = self._host.controller
@@ -1556,7 +1719,15 @@ class HomeScreen(Screen[None]):
                 empty.update("No skills discovered in this session. Press r to refresh.")
             return
         if not self._visible:
-            empty.update("No skills match the current filter. Press Esc to clear it.")
+            active = self._active_filter_labels()
+            if active:
+                restrictions = "; ".join(active)
+                empty.update(
+                    f"No skills match the active filters ({restrictions})."
+                    " Press Esc to clear all filters."
+                )
+            else:
+                empty.update("No skills match the current filter. Press Esc to clear it.")
             return
         empty.update("")
 
@@ -1579,23 +1750,87 @@ class HomeScreen(Screen[None]):
             parts.append(f"{agent}/{root} {path} ({detail})")
         note.update("Unreadable roots: " + "; ".join(parts))
 
-    def _update_agent_widgets(self) -> None:
-        agent_widget = self.query_one("#agent-filter", Static)
-        legend = self.query_one("#legend", Static)
+    def _filter_count_text(self) -> str:
+        total = len(self._rows)
+        noun = "skill" if total == 1 else "skills"
+        return f"Showing {len(self._visible)} of {total} {noun}"
+
+    def _filter_badge_texts(self, *, compact_agent: bool) -> tuple[str, str, str]:
         if self._agent_id is None:
             if len(self._agent_options) <= 1:
-                agent_widget.update(f"Agent: {ALL_AGENTS} (no agents detected)")
-                legend.update(_NO_AGENT_MESSAGE)
+                agent_text = (
+                    "Agent: All" if compact_agent else f"Agent: {ALL_AGENTS} (no agents detected)"
+                )
             else:
-                agent_widget.update(f"Agent: {ALL_AGENTS}")
-                legend.update(
-                    "Parse: * valid, x invalid.  State appears only while an "
+                agent_text = "Agent: All" if compact_agent else f"Agent: {ALL_AGENTS}"
+        else:
+            label = self._agent_options[self._agent_index].label
+            agent_text = (
+                f"Agent: {self._agent_id}"
+                if compact_agent
+                else f"Agent: {label} ({self._agent_id})"
+            )
+        scope_text = f"Scope: {scope_filter_label(self._scope_filter)}"
+        health_text = f"Health: {PROBLEMS_ONLY if self._problems_only else ALL_HEALTH}"
+        return agent_text, scope_text, health_text
+
+    def _update_filter_widgets(self) -> None:
+        agent_widget = self.query_one("#agent-filter", Static)
+        scope_widget = self.query_one("#scope-filter", Static)
+        health_widget = self.query_one("#health-filter", Static)
+        legend = self.query_one("#legend", Static)
+        narrow = self.has_class("narrow")
+        if self._agent_id is None:
+            if len(self._agent_options) <= 1:
+                hint = "No agents detected." if narrow else _NO_AGENT_MESSAGE
+            else:
+                hint = (
+                    "Parse: * valid, x invalid."
+                    if narrow
+                    else "Parse: * valid, x invalid.  State appears only while an "
                     "agent filter is active."
                 )
-            return
-        label = self._agent_options[self._agent_index].label
-        agent_widget.update(f"Agent: {label} ({self._agent_id})")
-        legend.update("State: per-agent resolution for this filter.  Parse: * valid, x invalid.")
+        else:
+            hint = (
+                "State: per-agent resolution."
+                if narrow
+                else "State: per-agent resolution for this filter.  Parse: * valid, x invalid."
+            )
+        width = self._width or self.size.width
+        # Stack the filter strip independently of the table layout whenever the
+        # badges would squeeze the text input below a useful minimum. The input
+        # itself has two cells of horizontal padding, and a short terminal can
+        # gain a one-cell vertical scrollbar; reserve both once here so every
+        # threshold below (horizontal fit, stacked row fit and grid/column
+        # choice) measures the same real usable width.
+        full_texts = self._filter_badge_texts(compact_agent=False)
+        available = max(1, width - 5)
+        horizontal_needed = (
+            sum(_display_width(text) + 2 for text in full_texts) + 2 + MIN_FILTER_INPUT_WIDTH
+        )
+        stacked = narrow or available < horizontal_needed
+        badges_grid = False
+        badges_column = False
+        texts = full_texts
+        if stacked and sum(_display_width(text) for text in texts) + 2 > available:
+            texts = self._filter_badge_texts(compact_agent=True)
+            if sum(_display_width(text) for text in texts) + 2 > available:
+                widest_badge = max(_display_width(text) for text in texts)
+                if widest_badge <= available // 2:
+                    badges_grid = True
+                else:
+                    badges_column = True
+        self.set_class(stacked, "filters-stacked")
+        self.set_class(badges_grid, "filters-badges-grid")
+        self.set_class(badges_column, "filters-badges-column")
+        agent_text, scope_text, health_text = texts
+        agent_widget.update(agent_text)
+        agent_widget.set_class(self._agent_id is not None, "active-filter")
+        scope_widget.update(scope_text)
+        scope_widget.set_class(self._scope_filter is not None, "active-filter")
+        health_widget.update(health_text)
+        health_widget.set_class(self._problems_only, "active-filter")
+        legend.update(f"{self._filter_count_text()}. {hint}")
 
     # -- Why queue ---------------------------------------------------------
 
@@ -1611,7 +1846,7 @@ class HomeScreen(Screen[None]):
             return
         for lookup in self._queue_order():
             group = self._groups.get(lookup)
-            if group is None or group.status != "pending":
+            if group is None or group.status != "pending" or group.deferred:
                 continue
             arguments = (group.representative_key, self._agent_id)
             cached = controller.get_cached_report("why", arguments)
@@ -1657,11 +1892,25 @@ class HomeScreen(Screen[None]):
             if lookup is None or lookup in seen:
                 continue
             group = self._groups.get(lookup)
-            if group is None or group.status != "pending":
+            if group is None or group.status != "pending" or group.deferred:
                 continue
             order.append(lookup)
             seen.add(lookup)
         return order
+
+    def _release_deferred_groups(self) -> None:
+        """Allow visible deferred groups to load after deliberate user work."""
+        changed: set[str] = set()
+        for row in self._visible:
+            lookup = self._lookup_by_key.get(row.key)
+            if lookup is None:
+                continue
+            group = self._groups.get(lookup)
+            if group is not None and group.deferred:
+                group.deferred = False
+                changed.add(lookup)
+        for lookup in changed:
+            self._render_group_cells(lookup)
 
     def _abandon_invalid_token(self) -> None:
         if self._inflight is None:
@@ -1703,6 +1952,8 @@ class HomeScreen(Screen[None]):
             "k",
             "slash",
             "a",
+            "s",
+            "p",
             "escape",
             "enter",
             "r",
@@ -1714,6 +1965,10 @@ class HomeScreen(Screen[None]):
 
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
         if self._syncing or self._suspended or self._json_mode:
+            return
+        if event.row_key is None or event.row_key.value is None:
+            # An empty table (for example after a filter hides every row) can
+            # emit a cleared highlight; there is no row to select.
             return
         key = event.row_key.value
         if self._doctor_jump_event_guard is not None:
@@ -1735,6 +1990,7 @@ class HomeScreen(Screen[None]):
             return
         controller.set_selected_key(key)
         self._abandon_invalid_token()
+        self._release_deferred_groups()
         self._update_preview()
         self._drive()
 
@@ -1755,7 +2011,6 @@ class HomeScreen(Screen[None]):
             return
         self._clear_removal_notice()
         self._apply_filters(reason="text")
-        self._update_agent_widgets()
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         if self._suspended or self._json_mode:
@@ -1770,16 +2025,37 @@ class HomeScreen(Screen[None]):
         self.query_one("#filter-input", Input).focus()
 
     def action_clear_filter(self) -> None:
-        """Esc restores the ordinary view first; clearing the filter comes second."""
+        """Esc leaves raw JSON first; otherwise clear every filter and focus the table."""
         if self._suspended:
             return
         if self._json_mode:
             self.leave_json_mode()
             return
         self._clear_removal_notice()
+        self._set_doctor_jump_notice("")
         query = self.query_one("#filter-input", Input)
+        had_filters = (
+            bool(query.value)
+            or self._agent_id is not None
+            or self._scope_filter is not None
+            or self._problems_only
+        )
+        self._last_query = ""
+        self._doctor_jump_input_suppressed = False
         if query.value:
             query.value = ""
+        if self._agent_id is not None:
+            self._cancel_owned_why()
+            self._groups = {}
+            self._lookup_by_key = {}
+        self._agent_index = 0
+        self._agent_id = None
+        self._scope_filter = None
+        self._problems_only = False
+        if had_filters:
+            self._apply_filters(reason="clear")
+        else:
+            self._update_filter_widgets()
         self.query_one("#skill-table", DataTable).focus()
 
     def action_cycle_agent(self) -> None:
@@ -1787,7 +2063,7 @@ class HomeScreen(Screen[None]):
             return
         self._clear_removal_notice()
         if len(self._agent_options) <= 1:
-            self._update_agent_widgets()
+            self._update_filter_widgets()
             return
         self._cancel_owned_why()
         self._groups = {}
@@ -1795,6 +2071,23 @@ class HomeScreen(Screen[None]):
         self._agent_id = self._agent_options[self._agent_index].agent_id
         self._lookup_by_key = {}
         self._apply_filters(reason="agent")
+
+    def action_cycle_scope(self) -> None:
+        """Cycle All scopes, User (Global), Project, System, Plugin in fixed order."""
+        if self._suspended or self._json_mode:
+            return
+        self._clear_removal_notice()
+        index = SCOPE_FILTER_CYCLE.index(self._scope_filter)
+        self._scope_filter = SCOPE_FILTER_CYCLE[(index + 1) % len(SCOPE_FILTER_CYCLE)]
+        self._apply_filters(reason="scope")
+
+    def action_toggle_problems(self) -> None:
+        """Toggle the in-memory Problems only view over captured structured fields."""
+        if self._suspended or self._json_mode:
+            return
+        self._clear_removal_notice()
+        self._problems_only = not self._problems_only
+        self._apply_filters(reason="problems")
 
     def action_cursor_down(self) -> None:
         if self._suspended or self._json_mode:
@@ -1819,6 +2112,7 @@ class HomeScreen(Screen[None]):
         if cursor_index < 0 or cursor_index >= len(self._visible):
             return
         key = self._visible[cursor_index].key
+        self._release_deferred_groups()
         self._host.open_why(key, self._agent_id)
 
     def action_open_diff(self) -> None:
@@ -1831,6 +2125,7 @@ class HomeScreen(Screen[None]):
         cursor_index = table.cursor_row
         if cursor_index < 0 or cursor_index >= len(self._visible):
             return
+        self._release_deferred_groups()
         self._host.open_diff(self._visible[cursor_index].key)
 
     def action_open_agents(self) -> None:
@@ -1902,6 +2197,10 @@ class HomeScreen(Screen[None]):
 
 __all__ = [
     "ALL_AGENTS",
+    "ALL_HEALTH",
+    "ALL_SCOPES",
+    "PROBLEMS_ONLY",
+    "SCOPE_FILTER_CYCLE",
     "AgentOption",
     "HomeRow",
     "HomeScreen",
@@ -1912,4 +2211,5 @@ __all__ = [
     "home_bodies",
     "preview_text",
     "resolution_text",
+    "scope_filter_label",
 ]

@@ -267,6 +267,19 @@ def _compare_lines(compare: CompareReport, display: Callable[[str], str]) -> lis
     return lines
 
 
+def markdown_fallback_text(model: ReportModel, display: Callable[[str], str]) -> str:
+    """Render only report metadata and the complete Doctor section as Markdown.
+
+    This is the compact clipboard fallback for a full report that exceeds the
+    terminal byte limit. It reuses the exact escaping and home-display helpers
+    of :func:`markdown_text`, keeps the no-findings case, and never truncates or
+    splits the Doctor findings or any other section.
+    """
+    lines = ["# Skill Lens Report", "", *_metadata_lines(model, display), ""]
+    lines.extend(_doctor_lines(model, display))
+    return "\n".join(lines)
+
+
 def markdown_text(model: ReportModel, display: Callable[[str], str]) -> str:
     """Render one report as Markdown, without a trailing newline.
 
@@ -291,4 +304,4 @@ def markdown_text(model: ReportModel, display: Callable[[str], str]) -> str:
     return "\n".join(lines)
 
 
-__all__ = ["escape_markdown", "markdown_text"]
+__all__ = ["escape_markdown", "markdown_fallback_text", "markdown_text"]

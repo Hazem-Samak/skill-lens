@@ -45,7 +45,7 @@ from skill_lens.core.snapshot import (
 from skill_lens.core.snapshot_models import SessionSnapshot
 from skill_lens.models.report import ReportMeta, ReportModel
 from skill_lens.presentation.agents import agents_payload
-from skill_lens.presentation.report import markdown_text
+from skill_lens.presentation.report import markdown_fallback_text, markdown_text
 from skill_lens.tui import clipboard
 from skill_lens.tui._textual_compat import record_unhandled_fault
 from skill_lens.tui.agents import AgentsScreen
@@ -172,7 +172,7 @@ class SkillLensApp(App[int]):
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("q", "quit", "Quit", show=True, group=_SESSION_GROUP),
         Binding("r", "refresh", "Refresh", show=True, group=_SESSION_GROUP),
-        Binding("R", "export_report", "Export", show=True, group=_SESSION_GROUP),
+        Binding("R", "export_report", "Report", show=True, group=_SESSION_GROUP),
         Binding("question_mark", "open_help", "Help", show=False),
         Binding("f1", "toggle_help", "Help", show=True, priority=True),
         Binding("ctrl+c", "quit", "Quit", show=False, priority=True),
@@ -270,27 +270,36 @@ class SkillLensApp(App[int]):
             self._run_capture(gen, self._home, self._cwd, event)
 
     def action_export_report(self) -> None:
-        """Copy the published snapshot's Markdown report through OSC 52.
+        """Send the published snapshot's report through the terminal clipboard.
 
         Gates on ``current is not None``, never on ``status == "ready"``: a
         retained snapshot is still the session the user sees under loading,
         retry, refusal, sticky-fault and closed states. With no published
-        snapshot nothing is copied and no discovery is started.
+        snapshot nothing is sent and no discovery is started.
+
+        One published model is assembled once. The full Markdown report is sent
+        when it fits; above the byte cap only report metadata and the complete
+        Doctor section are considered. If that compact payload also exceeds the
+        cap nothing is sent. At most one OSC 52 sequence is emitted through the
+        existing clipboard API; notices state what was sent or refused without
+        claiming the terminal confirmed receipt.
         """
         snapshot = self.controller.current
         if snapshot is None:
             self.notify("Nothing to copy yet.", markup=False)
             return
 
-        text = markdown_text(
-            export_report_model(snapshot),
-            lambda raw: snapshot_path(snapshot, raw),
-        )
+        model = export_report_model(snapshot)
+
+        def display(raw: str) -> str:
+            return snapshot_path(snapshot, raw)
+
+        text = markdown_text(model, display)
         decision = clipboard.copy_decision(text, os.environ)
         if decision is clipboard.CopyDecision.SENT:
             self.copy_to_clipboard(text)
             self.notify(
-                "Copied Markdown report",
+                "Sent Markdown report to the terminal clipboard",
                 markup=False,
                 timeout=clipboard.COPY_NOTICE_SECONDS,
             )
@@ -301,12 +310,35 @@ class SkillLensApp(App[int]):
                 timeout=clipboard.COPY_NOTICE_SECONDS,
             )
         else:
-            self.notify(
-                "Too large to copy via terminal clipboard\n"
-                "For large reports use: skill-lens report --output <file>",
-                markup=False,
-                timeout=clipboard.COPY_NOTICE_SECONDS,
-            )
+            full_bytes = len(text.encode("utf-8"))
+            fallback = markdown_fallback_text(model, display)
+            fallback_bytes = len(fallback.encode("utf-8"))
+            limit = clipboard.MAX_COPY_BYTES
+            command = "For everything: skill-lens report --output <file>"
+            fallback_decision = clipboard.copy_decision(fallback, os.environ)
+            if fallback_decision is clipboard.CopyDecision.SENT:
+                self.copy_to_clipboard(fallback)
+                self.notify(
+                    f"Full report is {full_bytes:,} bytes (limit {limit:,} bytes). "
+                    f"Sent only the report metadata and Doctor findings "
+                    f"({fallback_bytes:,} bytes) to the terminal clipboard instead. {command}",
+                    markup=False,
+                    timeout=clipboard.COPY_NOTICE_SECONDS,
+                )
+            elif fallback_decision is clipboard.CopyDecision.BLOCKED:
+                self.notify(
+                    "Clipboard not supported in this terminal",
+                    markup=False,
+                    timeout=clipboard.COPY_NOTICE_SECONDS,
+                )
+            else:
+                self.notify(
+                    f"Full report is {full_bytes:,} bytes (limit {limit:,} bytes). "
+                    f"Report metadata and Doctor findings ({fallback_bytes:,} bytes) "
+                    f"still exceed the limit; nothing was sent. {command}",
+                    markup=False,
+                    timeout=clipboard.COPY_NOTICE_SECONDS,
+                )
 
     # -- Help overlay -------------------------------------------------------
 

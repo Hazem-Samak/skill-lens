@@ -1466,3 +1466,41 @@ def test_r_export_preserves_synthetic_targets(
 
     after = _snapshot_tree_state(mock_home)
     assert before == after, "the R export modified synthetic targets"
+
+
+def test_r_export_large_report_fallback_preserves_synthetic_targets(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The oversized R fallback reads the snapshot only and never writes a target."""
+    from skill_lens.tui.session import SessionController
+
+    build_scenario("claude_personal_beats_project", mock_home)
+    home = mock_home.resolve()
+    snapshot = capture_session(generation=1, home=home, cwd=home)
+    huge = replace(snapshot.scan.skills[0], description="x" * 80_000)
+    snapshot = replace(snapshot, scan=replace(snapshot.scan, skills=(huge,)))
+    controller = SessionController()
+    controller.current = snapshot
+    app = tui.SkillLensApp(home=home, cwd=home, controller=controller)
+    monkeypatch.setattr(app, "action_refresh", lambda: None)
+    monkeypatch.setenv("TMUX", "")
+    monkeypatch.setenv("TERM", "xterm-256color")
+
+    before = _snapshot_tree_state(mock_home)
+
+    async def _run() -> None:
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            writes: list[str] = []
+            assert app._driver is not None
+            monkeypatch.setattr(app._driver, "write", writes.append)
+            await pilot.press("R")
+            await pilot.pause()
+            assert len(writes) == 1
+            assert "## Doctor findings" in app.clipboard
+            assert "## Per-agent skill inventory" not in app.clipboard
+
+    asyncio.run(_run())
+
+    after = _snapshot_tree_state(mock_home)
+    assert before == after, "the oversized R fallback modified synthetic targets"

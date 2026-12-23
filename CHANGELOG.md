@@ -17,6 +17,46 @@ dated evidence below distinguishes those results from the historical records.
 
 ### Added
 
+- **Home scope and health filters (issue #43).** The full-screen Home list now
+  cycles captured scopes with `s` through All scopes, User (Global), Project,
+  System and Plugin while keeping the table's existing Global wording, and
+  toggles Problems only with `p`. Problems uses the structured parse status and
+  captured health condition to include malformed, missing-description,
+  unreadable and broken rows without treating a healthy shadowed copy as broken.
+  All four filters (text, agent, scope and Problems only) intersect strictly in
+  memory over the captured snapshot, without rediscovery, disk reads or new
+  resolution work; rows newly revealed by scope or health changes show
+  `not loaded` and wait for deliberate selection, opening or agent/text filter
+  work (late accepted or rejected results never start them). The filter strip shows
+  active Agent, Scope and Health badges, stacks above the table independent of
+  the table layout whenever the badges would leave fewer than 24 usable input
+  cells (counting input padding and one reserved scrollbar cell across every
+  width threshold), and compacts or wraps badges rather than clipping them.
+  Breakpoint layout rebuilds restore the selected cursor immediately, so a
+  resize keeps selection and never releases deferred rows. The legend shows
+  visible and total counts, and an empty result
+  names the active restrictions and `Esc` as the reset. Filtering preserves a
+  visible selection or selects a visible row or clears the preview and actions;
+  successful refreshes retain valid filters and fall back to All agents when an
+  agent vanished, failed refreshes retain rows and filters, and Doctor jumps
+  reveal hidden targets by clearing all filters. `Esc` leaves unfiltered raw
+  JSON first, then clears every filter and restores table focus; key hints, Help
+  and `FULL_SCREEN_TUI.md` document the new keys.
+- **Useful fallback for the report copy key (issue #23).** In the full-screen
+  interface, `R` still sends the original Markdown report when it is at or under
+  the 75,000-byte terminal clipboard limit. Above the limit it now renders only
+  the report metadata table and the complete Doctor findings section with the
+  existing escaping and home-path display, including the no-findings case; if
+  that compact payload also exceeds the limit, it sends nothing. Reports are
+  never split or truncated, one published model is assembled, and at most one
+  OSC 52 sequence is sent through the existing clipboard API. Notices state
+  what was sent or refused with the full size, limit, fallback size where
+  relevant, and `skill-lens report --output <file>` without claiming terminal
+  receipt; notifications use up to 95% of terminal width so those complete
+  notices stay visible on small, short terminals. Blocked terminals keep
+  precedence and no-snapshot behavior stays clear. The `y` copy key and CLI
+  exports are unchanged; Help, key bars and `FULL_SCREEN_TUI.md` describe the
+  fallback.
 - **Advisory scan facts and installer record checks (issue #15).** Every scan
   row now includes sorted `runnable_files` (common script extensions plus
   meaningful POSIX execute bits, using the existing inventory exclusions and
