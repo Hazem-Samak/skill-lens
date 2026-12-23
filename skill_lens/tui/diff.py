@@ -22,6 +22,7 @@ import contextlib
 import os
 from typing import ClassVar, Protocol, cast
 
+from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Vertical, VerticalScroll
@@ -54,7 +55,14 @@ from skill_lens.presentation import (
     no_differences_message,
     not_found_message,
     report_truncation_notice,
+    safe_display_text,
     unified_text,
+)
+from skill_lens.presentation.side_by_side import (
+    SIDE_BY_SIDE_FALLBACK_NOTICE,
+    SIDE_BY_SIDE_MIN_WIDTH,
+    SideBySideLine,
+    side_by_side_file_lines,
 )
 from skill_lens.tui import clipboard
 from skill_lens.tui.help import HelpContext, HelpRow
@@ -105,11 +113,11 @@ def _heading_content(parts: HeadingParts) -> Content:
     return Content.assemble(
         _span(parts.mark, parts.style),
         " ",
-        parts.path,
-        parts.variant,
-        f" ({parts.scope}, {parts.parse_status})",
+        safe_display_text(parts.path),
+        safe_display_text(parts.variant),
+        f" ({safe_display_text(parts.scope)}, {safe_display_text(parts.parse_status)})",
         "  ",
-        _span(parts.status, parts.style),
+        _span(safe_display_text(parts.status), parts.style),
     )
 
 
@@ -120,6 +128,17 @@ def _notice_content(notice: NoticeParts, *, indent: str = "") -> Content:
         _span(notice.label, notice.style),
         Content.from_text(notice.body, markup=False),
     )
+
+
+def _side_by_side_content(row: SideBySideLine) -> Content:
+    """One literal side-by-side row, with optional structural styling."""
+    if row.kind == "header":
+        return Content.styled(row.text, "bold")
+    if row.kind == "hunk":
+        return Content.styled(row.text, "cyan")
+    if row.kind == "marker":
+        return Content.styled(row.text, "yellow")
+    return Content.from_text(row.text, markup=False)
 
 
 def _hunk_line(text: str) -> Content:
@@ -218,6 +237,7 @@ class DiffScreen(Screen[None]):
         Binding("escape", "back", "Back", show=True),
         Binding("backspace", "back", "Back", show=False),
         Binding("J", "toggle_json", "JSON", show=True),
+        Binding("s", "toggle_side_by_side", "Side-by-side", show=True),
         Binding("y", "copy", "Copy", show=True),
         Binding("q", "app.quit", "Quit", show=True),
         Binding("ctrl+c", "app.quit", "Quit", show=False, priority=True),
@@ -285,6 +305,7 @@ class DiffScreen(Screen[None]):
         self._generation: int | None = None
         self._mounting = False
         self._json_mode = False
+        self._side_by_side = False
         self._json_previous_focus: Widget | None = None
         self._json_previous_scroll = 0
         self._copy_notice_timer: Timer | None = None
@@ -313,6 +334,24 @@ class DiffScreen(Screen[None]):
     def json_mode(self) -> bool:
         """True while the raw JSON view replaces the ordinary report."""
         return self._json_mode
+
+    @property
+    def side_by_side(self) -> bool:
+        """True when the operator selected the two-column Diff view."""
+        return self._side_by_side
+
+    def _content_width(self) -> int:
+        """Available content columns inside ``#diff-body``'s 2-cell padding."""
+        return max(0, self.size.width - 4)
+
+    @property
+    def side_by_side_active(self) -> bool:
+        """True when side-by-side is selected and the content area is wide enough."""
+        return (
+            self._side_by_side
+            and not self._json_mode
+            and self._content_width() >= SIDE_BY_SIDE_MIN_WIDTH
+        )
 
     @property
     def report(self) -> DiffReport | None:
@@ -392,17 +431,27 @@ class DiffScreen(Screen[None]):
             )
             notes.append("The diff report body and metadata are hidden while JSON is shown.")
         else:
-            mode = "unified diff"
+            if self._side_by_side and self._content_width() >= SIDE_BY_SIDE_MIN_WIDTH:
+                mode = "side-by-side diff"
+            elif self._side_by_side:
+                mode = "unified diff (side-by-side needs 100 available columns)"
+            else:
+                mode = "unified diff"
             focus = "report body"
             rows.extend(
                 [
                     HelpRow(
                         "↑ ↓ / PageUp / PageDown / Home / End",
-                        "Scroll the report metadata and unified diff.",
+                        "Scroll the report metadata and diff.",
                     ),
                     HelpRow(
                         "J",
                         "Toggle the canonical diff --json report for this installation.",
+                    ),
+                    HelpRow(
+                        "s",
+                        "Toggle the side-by-side view; below 100 available columns"
+                        " it shows one notice and the unified view.",
                     ),
                     HelpRow(
                         "y",
@@ -558,6 +607,12 @@ class DiffScreen(Screen[None]):
     def on_unmount(self) -> None:
         self._dismiss_copy_notice()
         self._cancel_owned_token()
+
+    def on_resize(self, event: events.Resize) -> None:
+        """Re-evaluate side-by-side using the new available width, no recompute."""
+        del event
+        if self.is_mounted:
+            self._render_body()
 
     # -- synchronization ----------------------------------------------------
 
@@ -776,10 +831,15 @@ class DiffScreen(Screen[None]):
     def _render_body(self) -> None:
         """Mount the report's summary, copies, truncation totals and notes."""
         container = self.query_one("#diff-content", Vertical)
+        width = self._content_width()
+        active_side_by_side = self.side_by_side_active
         context = (
             id(self._report) if self._report is not None else None,
             self._generation,
             self._placeholder_text() if self._report is None else "",
+            self._side_by_side,
+            active_side_by_side,
+            width,
         )
         if self._rendered_context == context:
             return
@@ -816,6 +876,14 @@ class DiffScreen(Screen[None]):
                 markup=False,
             )
         ]
+        if self._side_by_side and report.has_differences and width < SIDE_BY_SIDE_MIN_WIDTH:
+            blocks.append(
+                Static(
+                    _notice_content(SIDE_BY_SIDE_FALLBACK_NOTICE),
+                    classes="diff-block diff-notice",
+                    markup=False,
+                )
+            )
         show_notes = report.baseline_path is not None
         listing_needed = True
         if not report.has_differences:
@@ -834,7 +902,11 @@ class DiffScreen(Screen[None]):
                 blocks.append(
                     Static(
                         self._copy_content(
-                            copy, baseline_exists=baseline_exists, snapshot=snapshot
+                            copy,
+                            baseline_exists=baseline_exists,
+                            snapshot=snapshot,
+                            side_by_side=active_side_by_side,
+                            width=width,
                         ),
                         classes="diff-block diff-copy",
                         markup=False,
@@ -879,6 +951,8 @@ class DiffScreen(Screen[None]):
         *,
         baseline_exists: bool,
         snapshot: SessionSnapshot,
+        side_by_side: bool = False,
+        width: int = SIDE_BY_SIDE_MIN_WIDTH,
     ) -> Content:
         parts = copy_heading(
             copy,
@@ -891,18 +965,24 @@ class DiffScreen(Screen[None]):
             lines.append(Content.assemble("  ", Content.from_text(body, markup=False)))
         else:
             for file in copy.files:
-                lines.extend(self._file_lines(file))
+                lines.extend(self._file_lines(file, side_by_side=side_by_side, width=width))
         truncation = copy_truncation_notice(copy)
         if truncation is not None:
             lines.append(_notice_content(truncation, indent="  "))
         return _join_lines(lines)
 
-    def _file_lines(self, file: DiffFile) -> list[Content]:
+    def _file_lines(
+        self,
+        file: DiffFile,
+        *,
+        side_by_side: bool = False,
+        width: int = SIDE_BY_SIDE_MIN_WIDTH,
+    ) -> list[Content]:
         marker = f" {BINARY_MARKER}" if file.is_binary else ""
         lines = [
             Content.assemble(
                 "  ",
-                Content.styled(file.path, "bold"),
+                Content.styled(safe_display_text(file.path), "bold"),
                 " ",
                 Content.styled(file.change.value, "yellow"),
                 marker,
@@ -911,6 +991,9 @@ class DiffScreen(Screen[None]):
         notice = file_notice(file)
         if notice is not None:
             lines.append(Content.assemble("    ", Content.from_text(notice, markup=False)))
+            return lines
+        if side_by_side:
+            lines.extend(_side_by_side_content(row) for row in side_by_side_file_lines(file, width))
             return lines
         lines.extend(_hunk_line(text) for text in unified_text(file).split("\n"))
         return lines
@@ -982,6 +1065,9 @@ class DiffScreen(Screen[None]):
             return
         self._json_mode = False
         self.remove_class("json-mode")
+        # A resize while JSON was open rendered the hidden ordinary body using
+        # JSON-suppressed side-by-side state; reconcile it now that JSON closed.
+        self._render_body()
         body = self._body_or_none()
         if body is not None:
             body.can_focus = True
@@ -1011,6 +1097,13 @@ class DiffScreen(Screen[None]):
             return None
 
     # -- actions ------------------------------------------------------------
+
+    def action_toggle_side_by_side(self) -> None:
+        """Toggle the side-by-side preference without recomputing the report."""
+        if self._suspended or self._json_mode:
+            return
+        self._side_by_side = not self._side_by_side
+        self._render_body()
 
     def action_copy(self) -> None:
         """Copy the JSON document or the report's exact plain-text recipe."""

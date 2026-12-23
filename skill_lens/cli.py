@@ -34,6 +34,7 @@ from skill_lens.core.snapshot import DEFAULT_MAX_SNAPSHOT_BYTES
 from skill_lens.models import dumps
 from skill_lens.models.enums import Severity
 from skill_lens.presentation import agents_payload, markdown_text
+from skill_lens.presentation.html import html_text
 from skill_lens.registry.loader import AgentDefinition, list_agents, load_registry
 from skill_lens.render import (
     _safe,
@@ -514,6 +515,16 @@ def diff(
         bool,
         typer.Option("--json", help="Emit machine-readable JSON."),
     ] = False,
+    side_by_side: Annotated[
+        bool,
+        typer.Option(
+            "--side-by-side",
+            help=(
+                "Show the baseline and other copy in two columns; falls back to "
+                "unified below 100 columns."
+            ),
+        ),
+    ] = False,
 ) -> None:
     """Unified diff between the differing variants that share one name."""
     _apply_sandbox(sandbox)
@@ -535,7 +546,7 @@ def diff(
     if as_json:
         _emit_json(report.to_dict())
         return
-    render_diff(report, console)
+    render_diff(report, console, side_by_side=side_by_side)
 
 
 @app.command()
@@ -833,7 +844,7 @@ def report(
     ] = None,
     output_format: Annotated[
         str,
-        typer.Option("--format", help="Report format. Only 'md' is supported."),
+        typer.Option("--format", help="Report format: 'md' or 'html'."),
     ] = "md",
     as_json: Annotated[
         bool,
@@ -849,9 +860,10 @@ def report(
     ] = None,
 ) -> None:
     """Export one shareable diagnostic report: agents, scan, doctor and compare."""
-    if output_format != "md":
+    if output_format not in ("md", "html"):
         raise typer.BadParameter(
-            f"unsupported --format '{output_format}'; only 'md' is supported (use --json for JSON)."
+            f"unsupported --format '{output_format}'; only 'md' and 'html' are supported "
+            "(use --json for JSON)."
         )
 
     selected = list(agents or ())
@@ -915,7 +927,12 @@ def report(
         )
         raise typer.Exit(code=int(ExitCode.USAGE)) from None
 
-    text = dumps(model.to_dict()) if as_json else markdown_text(model, paths.display)
+    if as_json:
+        text = dumps(model.to_dict())
+    elif output_format == "html":
+        text = html_text(model, paths.display)
+    else:
+        text = markdown_text(model, paths.display)
     data = (text + "\n").encode("utf-8")
     if output is not None:
         try:

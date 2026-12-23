@@ -28,7 +28,12 @@ from skill_lens.core.discovery import (
     canonical_key,
     discover,
 )
-from skill_lens.core.lookup import CandidateLookup, build_candidate_lookup, entrypoint_alias
+from skill_lens.core.lookup import (
+    CandidateLookup,
+    build_candidate_lookup,
+    entrypoint_alias,
+    gemini_skill_name,
+)
 from skill_lens.core.resolver import Candidate, _candidates_for, resolve_skill
 from skill_lens.core.scanner import ScanReport, ScanSummary
 from skill_lens.core.search import build_search_report
@@ -99,6 +104,8 @@ def _reference_candidates_for(
                 if entry.parse and entry.parse.frontmatter_name
                 else None
             )
+            if fm is not None and agent.id == "gemini":
+                fm = gemini_skill_name(fm)
             if agent.identity_source == "directory_name":
                 matches = name in aliases
                 supported_identities = aliases

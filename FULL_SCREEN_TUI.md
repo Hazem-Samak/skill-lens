@@ -485,6 +485,7 @@ Home (Skill list)
 | `g` | Open Agents |
 | `c` | Open compare |
 | `J` | Toggle raw JSON for the current view |
+| `s` | On the Diff screen, toggle side-by-side layout (falls back to unified below 100 available columns) |
 | `y` | Copy the focused content as plain text through the terminal clipboard (OSC 52) |
 | `R` | Send the captured session's Markdown report through the terminal clipboard (OSC 52); over 75,000 UTF-8 bytes, sends only metadata and complete Doctor findings if they fit, else nothing; the Compare screen's selected pair is not included |
 | `r` | Request a new catalog/session |
@@ -506,6 +507,16 @@ it remains ordinary filter text while the filter input is active. Doctor reads
 the published report, supports exact raw JSON, and offers only frozen in-app
 catalog selection. Its local technical verification passed; see
 [U7 parent verification](docs/validation/u7/coordinator/verification.md).
+
+Since issue #24, the Diff screen's non-priority `s` key toggles a side-by-side
+layout of the same accepted `DiffReport` (baseline left, other copy right, paired
+change runs, literal source and missing-newline markers). It uses the available
+content width inside `#diff-body`; below 100 columns one notice replaces it with
+the ordinary unified body. Toggling, resizing and Help/JSON traversal never
+request or recompute the report, the state is re-evaluated on resize, and `s`
+is inert in raw JSON mode. Help and the key bar list the key; `y` continues to
+copy the unified plain-text recipe, and zero/one/identical reports are
+unchanged.
 
 Since the 2026-11-15 amendment (issue #8), non-priority `y` copies the focused
 content as plain text through OSC 52: the canonical path on Home, the resolution

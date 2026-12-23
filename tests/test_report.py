@@ -216,7 +216,7 @@ def test_report_golden_on_the_acceptance_farm(mock_home: Path, update_goldens: b
     }
     detected = expected["scan"]["summary"]["detected_agents"]
     assert {"claude", "codex"} <= set(detected)
-    assert len(expected["agents"]) == 10
+    assert len(expected["agents"]) == 12
     assert expected["scan"]["summary"]["total_skills"] == 7
 
 
@@ -888,4 +888,4 @@ def test_registry_first_import_has_no_cycle() -> None:
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "10"
+    assert result.stdout.strip() == "12"

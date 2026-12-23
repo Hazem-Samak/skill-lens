@@ -71,7 +71,7 @@ streams are interactive. Use `skill-lens --plain` for command help.
 | `skill-lens matrix [--agent <id>]... [--only-diverged]` | Every skill copy against every detected agent's state, with proof for each reachable cell. |
 | `skill-lens changes --against <report.json>` | What changed since a saved report: added, removed, changed, Doctor findings and agent coverage. |
 | `skill-lens doctor [--suggest]` | Broken links, metadata problems, budget warnings, and supported next steps. |
-| `skill-lens report` | A shareable inventory and diagnostics report, with an optional agent comparison. |
+| `skill-lens report [--format md\|html]` | A shareable inventory and diagnostics report in Markdown (default) or one standalone HTML file, with an optional agent comparison. |
 
 Ordinary `scan` and `doctor` text output starts with a short plain-English
 overview (for example `Found 3 skill copies across 2 agents.` or `1 error and 2
@@ -84,14 +84,23 @@ shows the same captured-inventory overview.
 Every command supports `--json`. Doctor findings in JSON include a
 nullable `suggestion` field. Suggestions are advice you can act on yourself.
 
+Known agents currently include Antigravity CLI, Claude Code, OpenAI Codex,
+DSH, Gemini CLI, Grok CLI, Kiro IDE, Oh My Pi, OpenCode V2, Pi Agent, Qoder
+CLI and Windsurf. `skill-lens agents` prints each agent's precedence policy,
+root count, evidence and source.
+
 ```sh
 skill-lens report --agent claude --agent codex
 skill-lens report --json --output diagnostics.json
 ```
 
-Reports use Markdown by default. `--output` creates one new file at the path
-you choose and refuses an existing path. This is the only operation that
-writes a file. Inspect a report for local paths before sharing it.
+Reports use Markdown by default. `--format html` writes one self-contained page
+with the same sections, inline light/dark styles and expandable sections; it
+loads no scripts or outside assets. `--json` overrides either format.
+`--output` creates one new file at the path you choose and refuses an existing
+path; stdout and the file receive identical bytes. This is the only operation
+that writes a file. The full-screen `R` key still copies the Markdown report.
+Inspect a report for local paths before sharing it.
 
 The unreleased scan filters accept repeatable `--agent` and `--scope` values.
 Repeats within one flag form a union (duplicates are ignored), and both flags
@@ -113,6 +122,12 @@ scope. `--agent` matches any agent that can reach a skill, even if that agent's
 settings disable it. Unreadable-root warnings are filtered by agent and root
 scope. Invalid agent or scope values exit `2` before discovery, and `--fail-on`
 evaluates only the filtered report.
+
+`diff --side-by-side` shows the baseline copy on the left and the other copy on the
+right, with paired deletion/insertion runs and the usual source markers. Below 100
+available columns it prints one notice and falls back to unified output. `--json` ignores
+the flag, and in the full-screen Diff screen `s` toggles the same view (re-evaluated on
+resize; Help lists the key). `y` still copies the unified plain-text diff.
 
 `search` applies the same **256 MiB** skill-payload limit as TUI capture. Use
 `--max-payload-bytes <bytes>` to raise it or `--max-payload-bytes 0` to disable

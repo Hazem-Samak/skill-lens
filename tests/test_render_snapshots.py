@@ -330,6 +330,93 @@ def test_diff_snapshot_keeps_markup_in_content_literal(
     assert "[link=http://example.test]click[/link]" in rendered
 
 
+SIDE_BY_SIDE_SNAPSHOT_DIR = SNAPSHOT_DIR / "side_by_side"
+
+
+def _render_width(renderer: Callable[..., None], model: object, width: int) -> str:
+    """Render at an explicit width (for fallback/wide diff snapshots)."""
+    console = Console(
+        record=True,
+        width=width,
+        no_color=True,
+        force_terminal=False,
+        highlight=False,
+    )
+    assert console.width == width
+    renderer(model, console)
+    return console.export_text()
+
+
+def _check_side_by_side(name: str, update: bool, render: Callable[[], str], home: Path) -> str:
+    """Compare a dedicated side-by-side snapshot; trim blank edge spaces only."""
+    path = SIDE_BY_SIDE_SNAPSHOT_DIR / f"{name}.txt"
+    rendered = "\n".join(line.rstrip() for line in render().splitlines()).strip("\n") + "\n"
+    if update:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(rendered, encoding="utf-8")
+        return rendered
+    assert path.exists(), f"missing snapshot {path.name}; run with --update-snapshots"
+    assert rendered == path.read_text(encoding="utf-8"), (
+        f"snapshot {path.name} changed. Review the difference, then re-run with "
+        "--update-snapshots if the new output is correct."
+    )
+    assert str(home) not in rendered, "a snapshot must not embed a machine path"
+    return rendered
+
+
+def test_diff_side_by_side_snapshot(mock_home: Path, update_snapshots: bool) -> None:
+    """Issue #24: the same DiffReport laid out in two columns at 100 columns."""
+    build_scenario("variant_hash_detection", mock_home)
+    home = mock_home.resolve()
+    _check_side_by_side(
+        "diff_side_by_side_variant_hash_detection",
+        update_snapshots,
+        lambda: _render_width(
+            partial(render_diff, side_by_side=True),
+            build_diff_report("deploy", home, home),
+            SNAPSHOT_WIDTH,
+        ),
+        home,
+    )
+
+
+def test_diff_side_by_side_edge_snapshot(mock_home: Path, update_snapshots: bool) -> None:
+    """Issue #24: asymmetric edits, missing newlines and header-like content."""
+    home = mock_home.resolve()
+    make_skill(
+        home / ".claude" / "skills" / "edges",
+        "edges",
+        "Baseline edge copy.",
+        body="# Instructions\n\nBaseline body.\n",
+    )
+    make_skill(
+        home / ".agents" / "skills" / "edges",
+        "edges",
+        "Other edge copy.",
+        body="# Instructions\n\nOther body.\n",
+    )
+    baseline = home / ".claude" / "skills" / "edges"
+    other = home / ".agents" / "skills" / "edges"
+    (baseline / "notes.txt").write_text(
+        "--- literal header\nplain\nold one\nold two\nlast without newline",
+        encoding="utf-8",
+    )
+    (other / "notes.txt").write_text(
+        "+++ literal header\nplain\nnew one\nlast\n+++ added line\n",
+        encoding="utf-8",
+    )
+    _check_side_by_side(
+        "diff_side_by_side_edge_cases",
+        update_snapshots,
+        lambda: _render_width(
+            partial(render_diff, side_by_side=True),
+            build_diff_report("edges", home, home),
+            SNAPSHOT_WIDTH,
+        ),
+        home,
+    )
+
+
 # --- Phase 4: doctor ---------------------------------------------------------
 
 
@@ -533,36 +620,42 @@ def test_compare_snapshot_empty(mock_home: Path, update_snapshots: bool) -> None
 # --- Phase 4: agents rendering -----------------------------------------------
 
 EXPECTED_AGENTS_TABLE = (
-    "┏━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳"
-    "━━━━━━━━━━━━┳━━━━━━━┓\n"
-    "┃ Agent           ┃ ID          ┃ Collision Policy                            ┃"
-    " Evidence   ┃ Roots ┃\n"
-    "┡━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇"
-    "━━━━━━━━━━━━╇━━━━━━━┩\n"
-    "│ Antigravity CLI │ antigravity │ Shadow (Project > User > Builtin)           │"
-    " empirical  │     5 │\n"
-    "│ Claude Code     │ claude      │ Personal > Project                          │"
-    " documented │     2 │\n"
-    "│ OpenAI Codex    │ codex       │ Unverified / Merged                         │"
-    " empirical  │     6 │\n"
-    "│ DSH             │ dsh         │ Shadow (Project > User)                     │"
-    " documented │     5 │\n"
-    "│ Grok CLI        │ grok        │ Shadow (Project > Global)                   │"
-    " empirical  │     3 │\n"
-    "│ Oh My Pi        │ omp         │ Namespace (higher precedence keeps the bare │"
-    " documented │     5 │\n"
-    "│                 │             │ name)                                       │"
-    "            │       │\n"
-    "│ OpenCode V2     │ opencode    │ Shadow (Later-registered source wins)       │"
-    " documented │     6 │\n"
-    "│ Pi Agent        │ pi          │ Shadow (User > Project)                     │"
-    " documented │     4 │\n"
-    "│ Qoder CLI       │ qoder       │ Shadow (User > Project)                     │"
-    " documented │     3 │\n"
-    "│ Windsurf        │ windsurf    │ Shadow (Project > Global)                   │"
-    " empirical  │     3 │\n"
-    "└─────────────────┴─────────────┴─────────────────────────────────────────────┴"
-    "────────────┴───────┘\n"
+    "┏━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━"
+    "━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━┓\n"
+    "┃ Agent           ┃ ID          ┃ Collision Policy     "
+    "                       ┃ Evidence   ┃ Roots ┃\n"
+    "┡━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━"
+    "━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━┩\n"
+    "│ Antigravity CLI │ antigravity │ Shadow (Project > Use"
+    "r > Builtin)           │ empirical  │     5 │\n"
+    "│ Claude Code     │ claude      │ Personal > Project   "
+    "                       │ documented │     2 │\n"
+    "│ OpenAI Codex    │ codex       │ Unverified / Merged  "
+    "                       │ empirical  │     6 │\n"
+    "│ DSH             │ dsh         │ Shadow (Project > Use"
+    "r)                     │ documented │     5 │\n"
+    "│ Gemini CLI      │ gemini      │ Shadow (Workspace > U"
+    "ser; .agents/skills    │ documented │     4 │\n"
+    "│                 │             │ before .gemini/skills"
+    ")                      │            │       │\n"
+    "│ Grok CLI        │ grok        │ Shadow (Project > Glo"
+    "bal)                   │ empirical  │     3 │\n"
+    "│ Kiro IDE        │ kiro        │ Shadow (Workspace > G"
+    "lobal)                 │ documented │     2 │\n"
+    "│ Oh My Pi        │ omp         │ Namespace (higher pre"
+    "cedence keeps the bare │ documented │     5 │\n"
+    "│                 │             │ name)                "
+    "                       │            │       │\n"
+    "│ OpenCode V2     │ opencode    │ Shadow (Later-registe"
+    "red source wins)       │ documented │     6 │\n"
+    "│ Pi Agent        │ pi          │ Shadow (User > Projec"
+    "t)                     │ documented │     4 │\n"
+    "│ Qoder CLI       │ qoder       │ Shadow (User > Projec"
+    "t)                     │ documented │     3 │\n"
+    "│ Windsurf        │ windsurf    │ Shadow (Project > Glo"
+    "bal)                   │ empirical  │     3 │\n"
+    "└─────────────────┴─────────────┴──────────────────────"
+    "───────────────────────┴────────────┴───────┘\n"
 )
 
 EXPECTED_MARKUP_AGENT_TABLE = (

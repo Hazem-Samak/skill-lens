@@ -28,8 +28,15 @@ from tests.fixtures.scenarios import (
 GOLDEN_DIR = Path(__file__).parent / "fixtures" / "golden"
 
 
+def _golden_path(name: str) -> Path:
+    primary = GOLDEN_DIR / f"{name}.json"
+    if primary.exists():
+        return primary
+    return GOLDEN_DIR / "registry" / f"{name}.json"
+
+
 def _golden(name: str) -> dict:
-    return json.loads((GOLDEN_DIR / f"{name}.json").read_text(encoding="utf-8"))
+    return json.loads(_golden_path(name).read_text(encoding="utf-8"))
 
 
 def _scope_for(entrypoint: Path, home: Path) -> Scope:

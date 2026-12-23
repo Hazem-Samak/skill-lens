@@ -20,7 +20,9 @@ No agents detected on this machine.
 | claude | Claude Code | Personal \> Project | documented | 2 | no |
 | codex | OpenAI Codex | Unverified / Merged | empirical | 6 | no |
 | dsh | DSH | Shadow (Project \> User) | documented | 5 | no |
+| gemini | Gemini CLI | Shadow (Workspace \> User; .agents/skills before .gemini/skills) | documented | 4 | no |
 | grok | Grok CLI | Shadow (Project \> Global) | empirical | 3 | no |
+| kiro | Kiro IDE | Shadow (Workspace \> Global) | documented | 2 | no |
 | omp | Oh My Pi | Namespace (higher precedence keeps the bare name) | documented | 5 | no |
 | opencode | OpenCode V2 | Shadow (Later-registered source wins) | documented | 6 | no |
 | pi | Pi Agent | Shadow (User \> Project) | documented | 4 | no |

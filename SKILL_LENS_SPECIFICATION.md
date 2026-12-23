@@ -83,6 +83,10 @@ Collision      (winning_entry | suppressed_shadow | coexisting_merged | qualifie
 | **OpenCode** | `~/.config/opencode/skills/`, `~/.agents/skills` | `.opencode/skills`, `.agents/skills` | **Ambiguous** on duplicate; searches upward | Frontmatter `name` | Git worktree root | `empirical` (1 native skill verified) |
 | **Oh My Pi (`omp`)** | `~/.agents/skills`, `~/.omp/agent/` (managed, lowest priority) | `.omp/skills`, `.agents/skills` | **Namespace:** the highest-precedence differing variant keeps the bare name; lower differing variants are `COEXISTS` under namespaced names of the form `<namespace>/<name>` (`qualified_namespace`); equally ranked top contenders tied for the bare name are `AMBIGUOUS` because admission order cannot be inferred, while lower differing variants remain `COEXISTS`; identical documents and repeated paths are deduplicated upstream | Frontmatter `name` | Git repository root | `documented` ([vendor skills guide](https://github.com/can1357/oh-my-pi/blob/main/docs/skills.md#collision-and-duplicate-handling)) |
 | **DSH** | `~/.dsh/skills`, `~/.agents/skills`, `~/.dsh/profiles` (plugin traversal) | `.dsh/skills`, `.agents/skills` | **Shadow** (Project `.dsh` > Project `.agents` > User `.dsh` > User `.agents`) | Directory Name | Git repository root | Native roots/policy `documented` ([vendor skills guide](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/skills.md)); plugin traversal remains `inferred` |
+| **Gemini CLI (`gemini`)** | `~/.gemini/skills`; `~/.agents/skills` alias (alias wins within user tier) | cwd workspace only: `.gemini/skills`; `.agents/skills` alias (alias wins; workspace wins over user) | **Shadow** (Workspace > User; `.agents/skills` before `.gemini/skills` within a tier) | Frontmatter `name` (required, with `description`; loader sanitization replaces `: \\ / < > * ? " \|` with `-` for lookup and disabled matching) | `workspace_root` (effective cwd only; no upward walk, home is not a workspace) | `documented` ([vendor skills](https://geminicli.com/docs/cli/skills/), [configuration](https://geminicli.com/docs/reference/configuration/), and Gemini CLI `skillManager.ts`/`skillLoader.ts`/`settings.ts` checked 2026-12-21/22). `skills.disabled` is a case-insensitive name list unioned across user/workspace settings; `skills.enabled=false` disables all (workspace overrides user); settings JSONC accepts comments but rejects trailing commas and JSON nested more than 64 containers deep is malformed by an iterative guard before decoding. `.agents/skills` hits are reachable but never detect Gemini alone. Workspace-trust gate, built-in/extension skills, system/admin settings, `GEMINI_CLI_SYSTEM_SETTINGS_PATH`, and a root `SKILL.md` directly inside a skills directory (only `*/SKILL.md` directories are modeled) are not modeled |
+| **Kiro IDE (`kiro`)** | `~/.kiro/skills` | cwd workspace only: `.kiro/skills` (workspace wins over global) | **Shadow** (Workspace > Global) | Hybrid; frontmatter `name` must equal folder name and be 1-64 lowercase ASCII letters, digits or hyphens with no leading/trailing/double hyphen (mismatch/missing uses `kiro_name_directory_mismatch`, format uses `kiro_name_format_invalid`; both INVALID) | `workspace_root` (effective cwd only; no upward walk, home is not a workspace) | `documented` ([vendor skills](https://kiro.dev/docs/skills/) and linked [Agent Skills name rules](https://agentskills.io/specification) checked 2026-12-21/22). Default IDE agent only: CLI-only `.agents/skills` alias, custom-agent `skill://` profiles, cloud/Power/MCP skills and permissions capability rules are excluded from static discovery; no documented per-skill disable list exists. Workspace-trust gate is assumed trusted |
+
+**Detection limits.** `scan` derives `detected_agents` from visible row hits. Gemini's `.agents/skills` roots are generic shared aliases: those hits keep Gemini reachability on rows but do not add Gemini to `detected_agents` by themselves (so a shared-only home keeps the pre-existing detected-agent list, and neither new agent is claimed without a native root). Kiro has no shared-alias roots. Generic `.agents/skills` discovery for the earlier agents is preserved unchanged.
 
 ---
 
@@ -308,7 +312,7 @@ renderers replace control characters in comparison rows and notes with `?`.
 JSON preserves the original names and paths. The four relation values, JSON
 fields and exit codes are unchanged.
 
-### 5. `skill-lens diff <skill_name> [--sandbox <dir>] [--cwd <dir>] [--json]`
+### 5. `skill-lens diff <skill_name> [--sandbox <dir>] [--cwd <dir>] [--side-by-side] [--json]`
 Unified syntax diff between the differing variants that share one name.
 
 - **Inputs.** Built from `DiscoveryIndex` entries selected in discovery order by an
@@ -349,11 +353,21 @@ Unified syntax diff between the differing variants that share one name.
 - **Escaping.** All file content and paths pass through `rich.markup.escape()` before
   display.
 
-> **v1 is a unified diff, not side-by-side.** Rich has no native side-by-side diff, and a
-> hand-built two-column layout is width-sensitive and brittle to snapshot. v1 renders a
-> unified diff (standard-library `difflib` plus Rich `Syntax` with the `"diff"` lexer);
-> side-by-side is a deferred enhancement. `Pygments` arrives transitively via Rich and is
-> **not** added to `pyproject.toml`.
+- **Side-by-side (issue #24).** `--side-by-side` lays out the same `DiffReport` without
+  recomputing it: baseline copy on the left, the other copy on the right. Source markers
+  (` `, `-`, `+`) stay literal on their own sides, deletion/insertion runs inside each
+  hunk are paired row by row, and context lines, blank lines, missing-newline markers,
+  file lists, binary and truncation notices, headers and notes are preserved. Changes are
+  clear from the `-`/`+` markers without relying on colour. Paths, tabs, control
+  characters, wide and combining characters and long lines are made literal and wrapped
+  inside their cell without dropping text. Below **100 available columns** one notice is
+  printed and the ordinary unified output is used. Zero copies, one copy, identical
+  copies, default unified output, `--json` (the flag has no effect), the TUI copy action
+  (`y` still copies unified plain text), baseline selection and truncation limits are
+  unchanged. The full-screen Diff screen has an `s` toggle that uses the available
+  content width (screen width minus padding), shows the same single fallback notice below
+  100 columns, lists the key in Help and the key bar, and re-evaluates on resize without
+  requesting or recomputing the report. `Pygments` is not added to `pyproject.toml`.
 
 ### 6. `skill-lens doctor [--json] [--suggest]`
 Performs hygiene and ecosystem health diagnostics. Ordinary text begins with at
@@ -563,20 +577,20 @@ Answers "which of my skills can help with X?" over one discovery pass (no skill 
   any filesystem walk), an invalid `--max-payload-bytes`, or an oversized inventory
   refused before reading it. No `--fail-on`.
 
-### 8. `skill-lens report [--sandbox <dir>] [--cwd <dir>] [--format md] [--json] [--output <file>] [--agent <id> --agent <id>]`
+### 8. `skill-lens report [--sandbox <dir>] [--cwd <dir>] [--format md|html] [--json] [--output <file>] [--agent <id> --agent <id>]`
 Exports one shareable diagnostic document: the detected agents, the known-agent
 precedence catalog, the canonical-library summary, the per-agent skill inventory,
 every doctor finding with severity, and — when exactly two `--agent` ids are
 given — a pairwise compare section.
 
-- **Format.** `--format` accepts `md` only; any other value (including `html`) is
-  a usage error. `--json` overrides `--format md` and emits one combined
+- **Format.** `--format` accepts `md` (default) or `html`; any other value is a
+  usage error. `--json` overrides either supported format and emits one combined
   canonical JSON document whose `compare` key is always present (`null` without
   a pair).
 - **Agents.** `--agent` may be passed zero times (no compare) or exactly twice.
   One or three ids, an unknown id, or a duplicate id is a usage error, decided
   before any discovery walk.
-- **Timestamp.** The Markdown metadata block and `meta.generated_at` use ISO
+- **Timestamp.** The Markdown/HTML metadata block and `meta.generated_at` use ISO
   8601 UTC with a pinned `+00:00` offset, for example
   `2026-11-19T14:20:00+00:00`.
 - **Sections (fixed order).** Metadata (timestamp, version, platform, home,
@@ -587,6 +601,18 @@ given — a pairwise compare section.
   the nested `doctor` payload; the Markdown table does not add a suggestion
   column. All displayed paths are home-collapsed (`~`), and every interpolated
   value is escaped for Markdown.
+- **Standalone HTML (issue #21).** `--format html` builds one self-contained page
+  from the same frozen `ReportModel` and home display as Markdown, with the same
+  section order, values, empty cases and optional compare. It uses semantic
+  headings, captioned tables, wrapping path cells, native `<details>`/`<summary>`
+  sections (expanded by default), text severity labels alongside colour, and
+  inline CSS honouring light and dark `prefers-color-scheme`. Every dynamic value
+  (names, paths, evidence, descriptions, messages, Doctor advice and compare
+  data) is HTML-escaped; no script, external asset, automatic navigation or
+  user-provided active link is emitted. Doctor's table keeps Markdown's columns
+  while any non-null finding suggestions are listed in an expandable Suggestions
+  block. Output is identical UTF-8 bytes with one trailing newline on stdout and
+  in a new `--output` file; the TUI `R` export remains Markdown.
 - **Destination.** Without `--output` the document goes to stdout and the
   command exits `0` even when findings exist. `--output` writes exactly the same
   UTF-8 bytes, including one trailing newline, to one new file and refuses an

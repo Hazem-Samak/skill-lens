@@ -159,8 +159,10 @@ def test_every_scope_json_and_text(mock_home: Path) -> None:
             if other_scope != scope:
                 other_key = expected[other_scope][2]
                 assert summary[other_key] == 0
+        # Gemini's .agents/skills alias is generic shared storage: it reaches
+        # rows but never claims Gemini as detected on its own.
         assert summary["detected_agents"] == sorted(
-            {agent for row in payload["skills"] for agent in row["agents"]}
+            {agent for row in payload["skills"] for agent in row["agents"] if agent != "gemini"}
         )
 
         text_result = _invoke(mock_home, ["--scope", scope], cwd=project, json_mode=False)

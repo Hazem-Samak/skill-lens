@@ -29,6 +29,13 @@ from tests.fixtures.scenarios import SCENARIO_NAMES, build_scenario, teardown_sc
 GOLDEN_DIR = Path(__file__).parent / "fixtures" / "golden"
 
 
+def _golden_path(name: str) -> Path:
+    primary = GOLDEN_DIR / f"{name}.json"
+    if primary.exists():
+        return primary
+    return GOLDEN_DIR / "registry" / f"{name}.json"
+
+
 def _identity(entry, home: Path) -> tuple[str, Path]:
     """The (name, home-relative canonical path) key of a discovered entry."""
     target = entry.canonical_path or entry.entrypoint_path
@@ -51,10 +58,11 @@ def test_scenario_never_escapes_mock_home(name: str, mock_home: Path) -> None:
 
 
 def test_all_scenarios_present() -> None:
-    assert len(SCENARIO_NAMES) == 13
+    assert len(SCENARIO_NAMES) == 15
     # ``diff_*.json`` goldens pin the Phase 3 diff contract and are keyed by the
     # scenario they are built on, so they are not scenario goldens themselves.
     golden = {p.stem for p in GOLDEN_DIR.glob("*.json") if not p.stem.startswith("diff_")}
+    golden |= {p.stem for p in (GOLDEN_DIR / "registry").glob("*.json")}
     assert golden == set(SCENARIO_NAMES)
 
 
@@ -76,7 +84,7 @@ def test_every_diff_golden_names_a_real_scenario() -> None:
 
 @pytest.mark.parametrize("name", SCENARIO_NAMES)
 def test_golden_file_is_valid_and_named(name: str) -> None:
-    data = json.loads((GOLDEN_DIR / f"{name}.json").read_text(encoding="utf-8"))
+    data = json.loads(_golden_path(name).read_text(encoding="utf-8"))
     assert data["scenario"] == name
     assert data["schema_version"] == 1
     assert "installations" in data and "resolutions" in data
@@ -94,7 +102,7 @@ def test_golden_installations_match_the_scan(name: str, mock_home: Path) -> None
     from skill_lens.core.discovery import discover
     from skill_lens.core.scanner import build_scan_report
 
-    data = json.loads((GOLDEN_DIR / f"{name}.json").read_text(encoding="utf-8"))
+    data = json.loads(_golden_path(name).read_text(encoding="utf-8"))
     build_scenario(name, mock_home)
     try:
         home = mock_home.resolve()

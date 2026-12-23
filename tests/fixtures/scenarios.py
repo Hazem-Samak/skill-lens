@@ -231,6 +231,60 @@ def project_beats_global(home: Path) -> None:
         )
 
 
+# --- 14. gemini_precedence ------------------------------------------------
+
+
+def gemini_precedence(home: Path) -> None:
+    """Gemini workspace beats user and the .agents alias beats .gemini per tier.
+
+    ``paused`` exercises the case-insensitive ``skills.disabled`` setting.
+    """
+    project = home / "project"
+    (project / ".git").mkdir(parents=True, exist_ok=True)
+    for root, label in (
+        (home / ".gemini" / "skills", "user-native"),
+        (home / ".agents" / "skills", "user-alias"),
+        (project / ".gemini" / "skills", "workspace-native"),
+        (project / ".agents" / "skills", "workspace-alias"),
+    ):
+        make_skill(
+            root / "deploy",
+            "deploy",
+            f"{label} deploy.",
+            body=f"# Instructions\n\n{label} body.\n",
+        )
+    make_skill(home / ".gemini" / "skills" / "paused", "paused", "Paused Gemini skill.")
+    write_text(
+        home / ".gemini" / "settings.json",
+        '{\n  "skills": {"disabled": ["PAUSED"]}\n}\n',
+    )
+
+
+# --- 15. kiro_precedence --------------------------------------------------
+
+
+def kiro_precedence(home: Path) -> None:
+    """Kiro workspace overrides global; a mismatched declared name is INVALID."""
+    project = home / "project"
+    (project / ".git").mkdir(parents=True, exist_ok=True)
+    make_skill(
+        home / ".kiro" / "skills" / "deploy",
+        "deploy",
+        "Global Kiro deploy.",
+        body="# Instructions\n\nGlobal body.\n",
+    )
+    make_skill(
+        project / ".kiro" / "skills" / "deploy",
+        "deploy",
+        "Workspace Kiro deploy.",
+        body="# Instructions\n\nWorkspace body.\n",
+    )
+    write_skill(
+        project / ".kiro" / "skills" / "mismatch",
+        "---\nname: declared\ndescription: Name does not match its folder.\n---\n# Body\n",
+    )
+
+
 # --- Registry --------------------------------------------------------------
 
 _SCENARIOS: dict[str, Callable[[Path], None]] = {
@@ -247,6 +301,8 @@ _SCENARIOS: dict[str, Callable[[Path], None]] = {
     "disabled_override": disabled_override,
     "malformed_frontmatter": malformed_frontmatter,
     "project_beats_global": project_beats_global,
+    "gemini_precedence": gemini_precedence,
+    "kiro_precedence": kiro_precedence,
 }
 
 _TEARDOWN: dict[str, Callable[[Path], None]] = {

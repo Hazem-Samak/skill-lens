@@ -1,0 +1,28 @@
+╭─────────────── Diff: 'edges' ────────────────╮
+│ Copies: 2                                    │
+│ Baseline: ~/.claude/skills/edges (Variant A) │
+╰──────────────────────────────────────────────╯
+
+= ~/.claude/skills/edges [Variant A] (user, valid)  baseline (no diff shown)
+  Reference copy; every diff below is against it.
+
+* ~/.agents/skills/edges [Variant B] (user, valid)  2 file(s) differ
+  SKILL.md modified
+--- SKILL.md                                     │ +++ SKILL.md
+@@ -1,7 +1,7 @@
+ ---                                             │  ---
+ name: edges                                     │  name: edges
+-description: Baseline edge copy.                │ +description: Other edge copy.
+ ---                                             │  ---
+ # Instructions                                  │  # Instructions
+                                                 │
+-Baseline body.                                  │ +Other body.
+  notes.txt modified
+--- notes.txt                                    │ +++ notes.txt
+@@ -1,5 +1,5 @@
+---- literal header                              │ ++++ literal header
+ plain                                           │  plain
+-old one                                         │ +new one
+-old two                                         │ +last
+-last without newline                            │ ++++ added line
+\ No newline at end of file                      │

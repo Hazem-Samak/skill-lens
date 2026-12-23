@@ -596,7 +596,7 @@ def test_compare_empty_skill_home_still_offers_all_registry_choices(mock_home: P
             await pilot.pause()
             screen = app.screen
             assert isinstance(screen, CompareScreen)
-            assert screen.query_one("#compare-a-table", DataTable).row_count == 10
+            assert screen.query_one("#compare-a-table", DataTable).row_count == 12
             assert not screen.query_one("#compare-submit", Button).disabled
             assert "Only 0 known" not in str(
                 screen.query_one("#compare-registry-message", Static).content
@@ -1459,7 +1459,7 @@ def test_compare_first_visit_uses_frozen_files_and_registry_only(
                 await pilot.pause()
                 agents = app.screen
                 assert isinstance(agents, AgentsScreen)
-                assert agents.query_one("#agents-table", DataTable).row_count == 10
+                assert agents.query_one("#agents-table", DataTable).row_count == 12
                 await pilot.press("escape")
                 await pilot.pause()
                 await pilot.press("c")

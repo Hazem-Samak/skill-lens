@@ -1,0 +1,91 @@
+id = "gemini"
+name = "Gemini CLI"
+identity_source = "frontmatter_name"
+collision_policy = "Shadow (Workspace > User; .agents/skills before .gemini/skills)"
+policy_evidence = "documented"
+coexist_policy = "shadow"
+walk_boundary = "workspace_root"
+unsearched_rule_id = "gemini_search_roots"
+disabled_rule_id = "gemini_skills_disabled"
+disabled_settings = ".gemini/settings.json"
+disabled_key = "skills.disabled"
+source = "https://geminicli.com/docs/cli/skills/"
+
+# Vendor evidence checked 2026-12-21:
+# - Official docs https://geminicli.com/docs/cli/skills/ ("Discovery tiers" and
+#   "Precedence and aliases"): built-in < extensions < user < workspace. User
+#   roots are ~/.gemini/skills and ~/.agents/skills; workspace roots are
+#   .gemini/skills and .agents/skills. Within one tier the .agents/skills alias
+#   wins over .gemini/skills; workspace wins over user.
+# - Loader implementation (main branch, checked 2026-12-21):
+#   https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/skills/skillManager.ts
+#   shows addSkillsWithPrecedence replacing by skill name in that order, and
+#   https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/config/storage.ts
+#   shows getUserSkillsDir()/getUserAgentSkillsDir() and
+#   getProjectSkillsDir()/getProjectAgentSkillsDir() (targetDir = process cwd).
+# - Identity/settings implementation checked 2026-12-21/22:
+#   https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/skills/skillLoader.ts
+#   loads SKILL.md / */SKILL.md and names the skill from frontmatter `name`
+#   (sanitising `: \\ / < > * ? " |` to `-`); it requires frontmatter `name` and
+#   `description`. Skill Lens models that sanitized name for Gemini lookup and
+#   disabled matching. Static discovery models `*/SKILL.md` directory skills
+#   only: a root `SKILL.md` directly inside a skills directory is an
+#   unsupported form and is not discovered. The settings schema/docs
+#   https://geminicli.com/docs/reference/configuration/ define
+#   skills.disabled (string array) and skills.enabled (boolean); skillManager
+#   setDisabledSkills compares disabled names case-insensitively against the
+#   effective skill name. skills.disabled merges as a UNION across user and
+#   workspace settings and skills.enabled is last-wins (workspace over user);
+#   comments are accepted via strip-json-comments but trailing commas are not,
+#   and settings nested more than 64 containers deep are malformed via an
+#   iterative pre-decode guard independent of Python's JSON recursion limit.
+#
+# Static discovery limits (not guessed): workspace means the scan's effective
+# cwd (walk_boundary = "workspace_root"); Skill Lens does not invent upward
+# parent-directory discovery. Gemini's workspace-trust gate is assumed trusted,
+# built-in and extension-provided skills are outside the home/workspace scan,
+# and system/admin settings or GEMINI_CLI_SYSTEM_SETTINGS_PATH overrides are
+# not read. `.agents/skills` is a generic shared alias: its hits remain
+# reachable for Gemini rows but do not by themselves mark Gemini as detected.
+
+[[roots]]
+id = "gemini_project_agents"
+kind = "project"
+path = ".agents/skills"
+scope = "project"
+rank = 95
+rule_id = "gemini_workspace_agent_skills_alias"
+evidence = "documented"
+shared_alias = true
+entry_format = "directory"
+
+[[roots]]
+id = "gemini_project"
+kind = "project"
+path = ".gemini/skills"
+scope = "project"
+rank = 90
+rule_id = "gemini_workspace_skills"
+evidence = "documented"
+entry_format = "directory"
+
+[[roots]]
+id = "gemini_shared_global"
+kind = "global"
+path = ".agents/skills"
+scope = "user"
+rank = 75
+rule_id = "gemini_user_agent_skills_alias"
+evidence = "documented"
+shared_alias = true
+entry_format = "directory"
+
+[[roots]]
+id = "gemini_user"
+kind = "global"
+path = ".gemini/skills"
+scope = "user"
+rank = 70
+rule_id = "gemini_user_skills"
+evidence = "documented"
+entry_format = "directory"

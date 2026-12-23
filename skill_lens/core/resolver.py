@@ -25,6 +25,7 @@ from skill_lens.core import paths
 from skill_lens.core.config import (
     ResolvedAgentControls,
     is_loadable_for_agent,
+    kiro_name_invalid_reason,
     resolve_agent_controls,
     resolve_candidate_controls,
 )
@@ -41,6 +42,7 @@ from skill_lens.core.lookup import (
     SearchedCandidateSlot,
     build_candidate_lookup,
     entrypoint_alias,
+    gemini_skill_name,
 )
 from skill_lens.core.oscompat import PROGRAM_DATA_PREFIX
 from skill_lens.core.snapshot_models import FrozenDiscoveryIndex
@@ -172,7 +174,11 @@ def _hit_identity_names(agent: AgentDefinition, entry: DiscoveredEntry, hit: Roo
     directory_name = alias
     frontmatter_name = parse.frontmatter_name
     if agent.identity_source == "frontmatter_name":
-        return {frontmatter_name} if frontmatter_name else {directory_name}
+        if frontmatter_name:
+            if agent.id == "gemini":
+                return {gemini_skill_name(frontmatter_name)}
+            return {frontmatter_name}
+        return {directory_name}
     if agent.identity_source == "directory_name":
         return {directory_name}
     return {directory_name, frontmatter_name or directory_name}
@@ -204,10 +210,15 @@ def lookup_name_for_entry(
         return alias
 
     directory_name = alias
-    frontmatter_name = parse.frontmatter_name or directory_name
 
-    chosen = frontmatter_name if agent.identity_source == "frontmatter_name" else directory_name
-    return chosen
+    if agent.identity_source == "frontmatter_name" and parse.frontmatter_name:
+        chosen = (
+            gemini_skill_name(parse.frontmatter_name)
+            if agent.id == "gemini"
+            else parse.frontmatter_name
+        )
+        return chosen
+    return directory_name
 
 
 def lookup_names_for_entry(entry: DiscoveredEntry, agent: AgentDefinition) -> tuple[str, ...]:
@@ -309,9 +320,9 @@ def _candidates_for(
             continue
         if agent.id in slot.hit_agent_ids:
             continue
-        if not slot.matches(agent.identity_source, name):
+        if not slot.matches(agent.identity_source, name, agent.id):
             continue
-        supported_identities = slot.supported_identities(agent.identity_source)
+        supported_identities = slot.supported_identities(agent.identity_source, agent.id)
         rep_hit = _representative_hit(agent, slot.entry, fallback_root_id)
         ctrls = resolve_candidate_controls(
             agent,
@@ -541,6 +552,13 @@ def _reason(
         if qualification and "Denied" in qualification:
             return qualification
         return "Disabled by agent configuration override."
+    if state is HeadlineState.INVALID:
+        if agent.id == "kiro" and entry.parse is not None:
+            kiro_reason = kiro_name_invalid_reason(entry.parse)
+            if kiro_reason is not None:
+                return f"{kiro_reason}."
+        if agent.id == "gemini" and entry.parse is not None and not entry.parse.frontmatter_name:
+            return "Gemini CLI requires a frontmatter name."
     if state is HeadlineState.UNSEARCHED:
         return f"Not searched by {agent.name} (found via another agent's root)."
     if state is HeadlineState.AMBIGUOUS:
@@ -622,6 +640,15 @@ def _rule_and_evidence(
     if not _is_valid_for_agent(agent, entry, candidate.hit):
         if candidate.hit.nested and candidate.hit.nested_rule_id:
             return candidate.hit.nested_rule_id, Evidence(candidate.hit.evidence)
+        if agent.id == "kiro" and entry.parse is not None:
+            kiro_reason = kiro_name_invalid_reason(entry.parse)
+            if kiro_reason is not None:
+                rule_id = (
+                    "kiro_name_directory_mismatch"
+                    if "match the folder name" in kiro_reason
+                    else "kiro_name_format_invalid"
+                )
+                return rule_id, Evidence.DOCUMENTED
         return "parser_requires_valid_frontmatter", Evidence.DOCUMENTED
     if state is HeadlineState.AMBIGUOUS and agent.ambiguous_rule_id:
         return agent.ambiguous_rule_id, Evidence(agent.policy_evidence)

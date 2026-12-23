@@ -207,6 +207,49 @@ dated evidence below distinguishes those results from the historical records.
   declared documents. It reuses one inventory listing, caches controls and
   resolutions, and folds into a readable block layout on narrow terminals. Unknown agents exit `2` before any folder walk; there is no
   `--fail-on`.
+- **Side-by-side diff view (issue #24).** `skill-lens diff --side-by-side`
+  renders the same `DiffReport` as two columns with the baseline on the left and
+  the other copy on the right, pairing deletion/insertion runs inside hunks
+  while preserving context, blank lines, source and missing-newline markers,
+  headers, notes, binary/truncation notices and file lists. Markers keep changes
+  clear without colour; controls, markup, tabs, wide/combining characters and
+  long lines are escaped and wrapped inside their cells without losing text.
+  Below 100 available columns one notice is printed and unified output is used;
+  zero/one/identical copies, default unified output, `--json` (which ignores
+  the flag), the copy action, baseline choice and truncation limits are
+  unchanged. The full-screen Diff screen adds an `s` toggle listed in Help and
+  the key bar, re-evaluated on resize using available content width without
+  requesting or recomputing the report, and inert in raw JSON mode.
+- **Standalone HTML report (issue #21).** `skill-lens report --format html`
+  renders one self-contained, script-free HTML page from the same frozen
+  `ReportModel` and home-collapsed paths as Markdown, with matching section
+  order, values, empty cases and optional compare. It uses semantic headings,
+  captioned tables, wrapping paths, native expanded-by-default `<details>`
+  sections, text severity labels plus accessible colour, and inline CSS that
+  follows light/dark `prefers-color-scheme`. Every dynamic value including
+  names, paths, evidence, suggestions and compare data is HTML-escaped; no
+  external assets or active user links are emitted. stdout and a new `--output`
+  file contain identical UTF-8 bytes with one trailing newline, existing-file
+  rules and races are unchanged, `--json` still wins over both formats while
+  unknown formats remain usage errors, and the TUI `R` export remains Markdown.
+- **Evidence-backed registry additions: Gemini CLI and Kiro IDE (issue #20).**
+  `skill-lens agents`, `scan`, `why`, `compare`, `search`, `matrix`, `doctor`
+  and `report` now know `gemini` and `kiro`. Gemini CLI follows vendor-stated
+  precedence (workspace over user; `.agents/skills` alias over `.gemini/skills`
+  within a tier), requires frontmatter name/description, reads
+  case-insensitive `skills.disabled` unions and `skills.enabled=false` from
+  user/workspace settings, and never reports Gemini as detected from a generic
+  shared `.agents/skills` directory alone. Kiro IDE models the default agent's
+  workspace and global `.kiro/skills` roots with workspace precedence, excludes
+  the CLI-only `.agents/skills` alias and custom-agent assumptions, and rejects
+  a declared name that does not match its folder or breaks Kiro's lowercase,
+  length or hyphen format rules. Gemini name sanitization is modeled for lookup
+  and disabled matching; root `SKILL.md` is documented as an unsupported static
+  limit, and deeply nested Gemini settings are malformed before decoding on
+  every Python version. Both use the cwd-only `workspace_root` boundary without
+  upward walking, preserve existing agents' reach/precedence/detection, and
+  record vendor sources, dates and static discovery limits in registry comments
+  and specification §3.
 - **Model namespaced coexistence for Oh My Pi (issue #42).** `omp` now uses the
   documented `namespace` coexistence policy: a unique highest-ranked eligible
   copy is `ACTIVE` with `winning_entry` and keeps the bare name, while lower
