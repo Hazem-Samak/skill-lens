@@ -569,6 +569,13 @@ also passed on the final tree.
 
 ### 8.3 Home screen layout
 
+The existing Home title line shows the captured inventory overview from the
+same pure scan-summary helper used by the CLI, for example
+`HOME · Found 2 skill copies across 2 agents.` It reflects the captured
+snapshot (unreadable roots include the caveat sentence) and refreshes only when
+a new capture is accepted, so it stays distinct from any filter counts. The
+title may wrap on narrow terminals and adds no engine work.
+
 **There is deliberately no resolution-state column here.** `ScanEntry`
 (`core/scanner.py`) has no such field: `ACTIVE` / `SHADOWED` / `AMBIGUOUS` are
 computed **per agent** by `resolve_skill()`, and one skill can legitimately be

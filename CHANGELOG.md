@@ -83,6 +83,52 @@ dated evidence below distinguishes those results from the historical records.
   decoding (including on Python versions whose decoder accepts it), and decoder
   recursion or integer limits produce clean invalid-JSON diagnostics instead of
   crashing.
+- **`why` across reaching agents (issue #41).** `skill-lens why <skill>` no
+  longer requires `--agent`: one shared discovery walk, candidate lookup and
+  registry resolve the skill through the existing resolver for every agent
+  whose own roots genuinely reach it, honoring controls, lookup names, aliases,
+  disabled, malformed and ambiguous candidates and omitting agents whose only
+  candidates are unsearched. Reports are ordered by agent ID and each is
+  identical to the explicit `--agent` invocation; JSON returns a frozen
+  `skill_name`/`cwd`/`reports` envelope, text reuses the existing detailed
+  blocks, and a missing skill exits zero with a clear message or an empty
+  `reports` array. Configuration controls are read only for agents that reach
+  the skill, so malformed or unresolvable Codex config for an unrelated agent
+  cannot break the command; a reached Codex agent keeps the existing
+  malformed-config and unresolvable-path diagnostics. Claude and OpenCode
+  settings JSON/JSONC nested more than 64 containers deep (root counted) are
+  rejected as malformed before decoding on every Python version, while brackets
+  in comments and strings do not count. Explicit `--agent` output, errors and
+  sandbox behavior are unchanged.
+- **All-word and fuzzy search (issue #17).** `skill-lens search` now requires
+  every whitespace-separated query word within one field (name alias,
+  description or body) in any order, keeping case-folded substring matching and
+  existing phrase hits. `--phrase` preserves the exact legacy whole-phrase
+  behavior and JSON keys; `--fuzzy` allows one insertion, deletion,
+  substitution or adjacent swap per word against complete word tokens, marks
+  approximate text hits `(fuzzy)` and adds optional `matched_words`/`fuzzy`
+  metadata in new modes only. Ranking stays name, description, body; within a
+  field exact matches beat approximate ones, then the shortest covering span
+  with stable scan ties. Single-word legacy behavior, snippets, ordering,
+  payload refusal and the 256 MiB limit are preserved, the Home slash filter is
+  unchanged, and `--phrase` with `--fuzzy` exits `2` before discovery. Matching
+  is streaming and chunked without edit matrices or full position arrays;
+  measurements are recorded in the plan and the CLI specification documents
+  the modes.
+- **Plain-language scan and Doctor overviews (issue #25).** Ordinary text
+  output for `scan` and `doctor` now begins with at most two short sentences
+  from pure presentation helpers over the existing `ScanSummary` and
+  `DoctorReport`: `Found 3 skill copies across 2 agents.`, singular and zero
+  forms, a `Showing ... for the active filters.` form for filtered scans, a
+  second unreadable-root sentence that avoids implying complete access, a
+  reachable-but-undetected form when shared aliases show copies without a
+  detected agent, and Doctor error/warning counts with informational notes
+  (clean runs say `No problems found.`). JSON output, other commands, suggestions, wrapping,
+  exit thresholds and the rest of the rendered output after the prefix are
+  unchanged. The full-screen Home title reuses the same captured-inventory
+  scan summary, distinct from filter counts, with automatic refresh on a new
+  capture and narrow-terminal wrapping; scan/Doctor snapshots change only by
+  the two-line summary prefix.
 - **Changes against a saved report (issue #13).** `skill-lens changes --against
   <saved-report.json> [--sandbox <dir>] [--cwd <dir>] [--json]` validates the
   saved Skill Lens report before any discovery walk, computes the current

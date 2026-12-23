@@ -57,7 +57,7 @@ from skill_lens.models.enums import (
     Visibility,
 )
 from skill_lens.models.installation import SkillInstallation
-from skill_lens.models.resolution import CandidateResolution, ResolutionReport
+from skill_lens.models.resolution import CandidateResolution, ResolutionReport, WhyEnvelope
 from skill_lens.registry.loader import AgentDefinition, load_registry
 
 _UNREADABLE_CANONICAL = "unreadable"
@@ -1003,10 +1003,63 @@ def resolve_skill(
     )
 
 
+def resolve_skill_for_agents(
+    name: str,
+    cwd: Path,
+    home: Path,
+    *,
+    index: DiscoveryIndex | None = None,
+    registry: Mapping[str, AgentDefinition] | None = None,
+) -> WhyEnvelope:
+    """Resolve ``name`` for every agent that genuinely reaches it, in agent ID order.
+
+    One discovery walk, candidate lookup and registry are shared across all
+    agents; each report is identical to calling :func:`resolve_skill`
+    explicitly for that agent. Only agents with a searched candidate matching
+    ``name`` have their configuration controls read. Agents whose only
+    candidates sit in unsearched roots are omitted, so an unrelated unsearched
+    row never appears. A missing skill returns an envelope with an empty
+    ``reports`` tuple.
+    """
+    agents: dict[str, AgentDefinition] = dict(registry if registry is not None else load_registry())
+    discovery = index if index is not None else discover(home, cwd, agents)
+    candidate_lookup = build_candidate_lookup(discovery.entries)
+    eligible_agents: set[str] = set()
+    for slot in candidate_lookup.slots_for(name):
+        if not isinstance(slot, SearchedCandidateSlot):
+            continue
+        agent = agents.get(slot.agent_id)
+        if agent is None:
+            continue
+        if name not in slot.identity_names(agent.identity_source):
+            continue
+        eligible_agents.add(slot.agent_id)
+    reports: list[ResolutionReport] = []
+    for agent_id in sorted(eligible_agents):
+        agent = agents[agent_id]
+        report = resolve_skill(
+            name,
+            agent_id,
+            cwd,
+            home,
+            index=discovery,
+            registry=agents,
+            controls=resolve_agent_controls(agent, home, cwd),
+            candidate_lookup=candidate_lookup,
+        )
+        if any(
+            candidate.visibility is not Visibility.UNSEARCHED_ROOT
+            for candidate in report.candidates
+        ):
+            reports.append(report)
+    return WhyEnvelope(skill_name=name, cwd=str(cwd), reports=tuple(reports))
+
+
 __all__ = [
     "Candidate",
     "entrypoint_alias",
     "lookup_name_for_entry",
     "lookup_names_for_entry",
     "resolve_skill",
+    "resolve_skill_for_agents",
 ]

@@ -143,7 +143,16 @@ unexpected internal fault; the TUI uses it as specified in its plan.
 
 ### 1. `skill-lens scan [--agent <agent_id>]... [--scope <scope>]... [--sandbox <dir>] [--cwd <dir>] [--json] [--fail-on <level>]`
 Inventories skills across detected agents, separating canonical user skills from plugins.
-`--agent` and `--scope` are repeatable filters:
+Ordinary text begins with at most two short plain-English sentences over the
+existing `ScanSummary`: `Found 3 skill copies across 2 agents.` (with correct
+singular and zero forms). When `--agent` or `--scope` is active the first
+sentence starts `Showing ... for the active filters.` instead of implying the
+whole home; when copies are reachable through shared aliases but no agents are
+detected, it says the shown copies are reachable while no agents are detected.
+When folders could not be read, a second sentence states how many folders
+could not be read and that totals may be incomplete. JSON output is unchanged.
+The full-screen Home header shows the same captured-inventory summary, distinct
+from filter counts. `--agent` and `--scope` are repeatable filters:
 
 - Repeating `--agent` keeps skills reachable by any selected agent (a union;
   duplicates have no extra effect). Reachable means any discovery hit for that
@@ -218,8 +227,27 @@ $ skill-lens scan
 └────────────────────┴──────────┴───────────────────────────────┴─────────────────────┘
 ```
 
-### 2. `skill-lens why <skill_name> --agent <agent_id> [--cwd <dir>] [--json]`
-Explains runtime resolution for a specific agent and directory.
+### 2. `skill-lens why <skill_name> [--agent <agent_id>] [--cwd <dir>] [--json]`
+Explains runtime resolution for a specific agent and directory. `--agent` is
+optional: with it, text and JSON output are unchanged. Without it, `why` runs
+one discovery walk, one candidate lookup and one registry load, resolves the
+skill through the existing resolver for every agent whose own roots genuinely
+reach it (honoring controls, lookup names, aliases, disabled, malformed and
+ambiguous candidates), orders the reports by agent ID, and omits agents whose
+only candidates are unsearched. Only agents with a matching searched candidate
+have their configuration controls read, so malformed or unresolvable config for
+an unrelated agent cannot break the command; a reached Codex agent keeps the
+existing malformed-config and unresolvable-path diagnostics. Claude Code
+settings and OpenCode config are decoded as JSON/JSONC after stripping comments
+and trailing commas; documents nested more than 64 containers deep (the root
+counts as one, checked iteratively before decoding) are treated as malformed on
+every Python version, while brackets inside comments and strings do not count.
+Unrelated unsearched copies never add a report.
+The JSON envelope has exactly `skill_name`, `cwd` and `reports`; each report is
+identical to the corresponding explicit `--agent` JSON object. Detailed text
+blocks reuse the existing renderer in agent-ID order. A missing or wholly
+unsearched skill exits `0` with a clear text message and an empty `reports`
+array.
 ```text
 $ skill-lens why supabase --agent claude --cwd ~/Projects/my-app
 
@@ -328,7 +356,14 @@ Unified syntax diff between the differing variants that share one name.
 > **not** added to `pyproject.toml`.
 
 ### 6. `skill-lens doctor [--json] [--suggest]`
-Performs hygiene and ecosystem health diagnostics:
+Performs hygiene and ecosystem health diagnostics. Ordinary text begins with at
+most two short plain-English sentences over the existing `DoctorReport` counts:
+errors and warnings that need attention (for example `1 error and 2 warnings
+need attention.`), followed when present by `There are 3 informational notes.`
+(or singular `There is 1 informational note.`); a clean run says `No problems
+found.` and an info-only run keeps that sentence plus the informational-note
+sentence. JSON output is unchanged, and the summary prefix does not alter the
+rest of the rendered output, suggestions, wrapping or exit thresholds.
 - ❌ Dangling symlinks and symlink cycles.
 - ❌ Malformed frontmatter (invalid YAML or missing required `description`).
 - ⚠️ Codex Context Budget: Warns if total skill descriptions exceed ~8,000 characters, causing Codex to silently omit skills.
@@ -397,22 +432,37 @@ Performs hygiene and ecosystem health diagnostics:
   byte-identical to `--json`. Default text output is unchanged. Suggestions are
   advice only: Doctor never edits a skill, runs a command or performs a repair.
 
-### 7. `skill-lens search <query> [--agent <agent_id>] [--max-payload-bytes <bytes>] [--cwd <dir>] [--sandbox <dir>] [--json]`
+### 7. `skill-lens search <query> [--agent <agent_id>] [--phrase] [--fuzzy] [--max-payload-bytes <bytes>] [--cwd <dir>] [--sandbox <dir>] [--json]`
 Answers "which of my skills can help with X?" over one discovery pass (no skill file is read again).
 
 - **Rows.** Exactly the `scan` rows: one per skill copy, same scopes, agents and order.
   Plugin and system skills are searched and keep their scope.
-- **Matching.** Case-insensitive (`casefold`) substring of the stripped query, as one
-  phrase; no fuzzy, regex or semantic matching. Searched fields, in rank order: name
-  (folder name, and the frontmatter `name` when it differs), description, then the
-  `SKILL.md` body after the frontmatter. Other files in a skill directory are not
-  searched. A copy appears once, in the tier of the first field that matched.
-- **Order.** Name > description > body; inside the name tier, exact name, then prefix,
-  then other name matches; ties keep `scan` order.
+- **Matching.** Case-insensitive (`casefold`) substring matching. By default, every
+  whitespace-separated query word must appear inside one field of a copy, including
+  within one single name alias; word order is free and missing words never match.
+  `--phrase` keeps the legacy whole-phrase query exactly, while single-word queries
+  without `--fuzzy` keep legacy behavior and JSON keys. With `--fuzzy`, each query
+  word may also match one complete alphanumeric word token by one insertion, deletion,
+  substitution or adjacent swap; two edits and prefixes of longer tokens do not match.
+  `--phrase` with `--fuzzy` exits `2` before any discovery walk. No regex or semantic
+  matching. Searched fields, in rank order: name (folder name, and the frontmatter
+  `name` when it differs), description, then the `SKILL.md` body after the frontmatter.
+  Other files in a skill directory are not searched. A copy appears once, in the tier
+  of the first field that matched.
+- **Order.** Name > description > body. Within a field, exact matches rank before
+  approximate fuzzy matches, then the shortest covering span wins, with ties keeping
+  `scan` order. Single-word legacy name matches keep exact, prefix, then other name
+  closeness. The chosen name alias follows the actual matched alias for state.
 - **Excerpt.** One cleaned line (control characters removed, whitespace collapsed) of at
-  most 80 characters around the match, or the description for a name match. A casefold
-  that expands earlier characters (`ß` becomes `ss`) is mapped back to the original
-  offsets, so the match stays in the excerpt.
+  most 80 characters around the earliest matched text (the earliest matched term or
+  approximate token), or the description for a name match. A casefold that expands
+  earlier characters (`ß` becomes `ss`) is mapped back to the original offsets, so the
+  match stays in the excerpt.
+- **Fuzzy metadata.** Approximate hits show `(fuzzy)` in the text Match column. In new
+  modes only, JSON hit objects add optional `matched_words` and `fuzzy` keys; legacy
+  single-word and `--phrase` JSON objects keep exactly their old keys. Matching remains
+  chunked and deterministic with bounded memory and no edit matrices or full occurrence
+  arrays.
 - **`--agent`.** Keeps only copies that agent reaches and adds the selected agent's
   resolution state. When the query matched a name that is one of that agent's usable
   aliases, the state is that alias's state, so it agrees with `why`; a
@@ -434,9 +484,9 @@ Answers "which of my skills can help with X?" over one discovery pass (no skill 
   is refused on stderr with exit `2` and no partial output. The other line-oriented
   commands keep their existing, unbounded discovery behaviour.
 - **Exit codes.** `0` whenever the search ran, including zero results; `2` for an empty
-  query, an unknown agent (both rejected before any filesystem walk), an invalid
-  `--max-payload-bytes`, or an oversized inventory refused before reading it. No
-  `--fail-on`.
+  query, an unknown agent, the conflicting `--phrase --fuzzy` pair (all rejected before
+  any filesystem walk), an invalid `--max-payload-bytes`, or an oversized inventory
+  refused before reading it. No `--fail-on`.
 
 ### 8. `skill-lens report [--sandbox <dir>] [--cwd <dir>] [--format md] [--json] [--output <file>] [--agent <id> --agent <id>]`
 Exports one shareable diagnostic document: the detected agents, the known-agent

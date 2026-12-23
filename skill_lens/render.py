@@ -25,14 +25,14 @@ from rich.text import Text
 from skill_lens.core import paths
 from skill_lens.core.oscompat import needs_modern_windows_console
 from skill_lens.core.scanner import ScanReport
-from skill_lens.core.search import refit
+from skill_lens.core.search import refit, refit_at
 from skill_lens.models.changes import ChangesReport, FindingChange
 from skill_lens.models.compare import CompareReport
 from skill_lens.models.diff import DiffCopy, DiffFile, DiffReport
 from skill_lens.models.doctor import DoctorReport
 from skill_lens.models.enums import Severity
 from skill_lens.models.matrix import MatrixReport
-from skill_lens.models.resolution import ResolutionReport
+from skill_lens.models.resolution import ResolutionReport, WhyEnvelope
 from skill_lens.models.search import LookupState, SearchHit, SearchReport
 from skill_lens.presentation import (
     BASELINE_LABEL,
@@ -49,12 +49,14 @@ from skill_lens.presentation import (
     copy_body,
     copy_heading,
     copy_truncation_notice,
+    doctor_summary_text,
     file_notice,
     needs_listing,
     no_differences_message,
     not_found_message,
     report_truncation_notice,
     safe_display_text,
+    scan_summary_text,
     unified_text,
 )
 from skill_lens.registry.loader import AgentDefinition
@@ -103,9 +105,18 @@ def _short(path: str) -> str:
     return paths.display(_safe(path))
 
 
-def render_scan(report: ScanReport, console: Console | None = None) -> None:
-    """Render a scan report as a summary panel plus a table."""
+def render_scan(
+    report: ScanReport,
+    console: Console | None = None,
+    *,
+    filtered: bool = False,
+) -> None:
+    """Render a scan report as an overview line, summary panel and table."""
     console = console or make_console()
+    console.print(
+        Text(scan_summary_text(report.summary, unreadable=report.unreadable, filtered=filtered))
+    )
+    console.print()
     summary = report.summary
     agents = ", ".join(summary.detected_agents) or "none"
     body = (
@@ -238,6 +249,24 @@ def render_why(report: ResolutionReport, console: Console | None = None) -> None
 
     for note in report.notes:
         console.print(f"[yellow]Note:[/yellow] {escape(_safe(note))}", emoji=False)
+
+
+def render_why_envelope(envelope: WhyEnvelope, console: Console | None = None) -> None:
+    """Render every reaching agent's detailed block using the existing why renderer."""
+    console = console or make_console()
+    if not envelope.reports:
+        console.print(
+            Text(
+                f"No copies of '{_safe(envelope.skill_name)}' were found in any"
+                " agent's search roots.",
+                style="yellow",
+            )
+        )
+        return
+    for index, report in enumerate(envelope.reports):
+        if index:
+            console.print()
+        render_why(report, console)
 
 
 def render_agents(agents: Sequence[AgentDefinition], console: Console | None = None) -> None:
@@ -426,6 +455,8 @@ def render_doctor(
     hint from the finding, never a new diagnosis or a repair command.
     """
     console = console or make_console()
+    console.print(Text(doctor_summary_text(report)))
+    console.print()
     counts = report.counts_by_severity()
     verdict = (
         "No problems found."
@@ -786,19 +817,21 @@ def render_search(report: SearchReport, console: Console | None = None) -> None:
     if not report.results:
         console.print(Text.assemble("No skills match '", query, "'.", style="dim"))
     else:
-        rows: list[tuple[Text, Text, Text, Text, str]] = []
+        rows: list[tuple[Text, Text, Text, Text, str, int | None]] = []
         for hit in report.results:
             skill = Text(_safe(hit.name))
             if hit.frontmatter_name is not None:
                 skill.append(_safe(f" ({hit.frontmatter_name})"), style="dim")
             fourth = _state_cell(report, hit)
+            match_label = f"{hit.match.value} (fuzzy)" if hit.fuzzy else hit.match.value
             rows.append(
                 (
                     skill,
-                    Text(hit.match.value),
+                    Text(match_label, style="yellow" if hit.fuzzy else ""),
                     Text(SCOPE_LABEL.get(hit.scope, hit.scope.value)),
                     fourth,
                     hit.snippet,
+                    hit.snippet_match_offset,
                 )
             )
         fourth_header = "State" if report.agent is not None else "Agents / States"
@@ -827,13 +860,18 @@ def render_search(report: SearchReport, console: Console | None = None) -> None:
             width=fourth_width,
         )
         table.add_column("Excerpt", no_wrap=True, overflow="ellipsis", width=excerpt)
-        for skill_cell, match_cell, scope_cell, fourth_cell, excerpt_text in rows:
+        for skill_cell, match_cell, scope_cell, fourth_cell, excerpt_text, match_offset in rows:
+            fitted = (
+                refit_at(excerpt_text, match_offset, excerpt)
+                if match_offset is not None
+                else refit(excerpt_text, report.query, excerpt)
+            )
             table.add_row(
                 skill_cell,
                 match_cell,
                 scope_cell,
                 fourth_cell,
-                Text(_safe(refit(excerpt_text, report.query, excerpt)), style="dim"),
+                Text(_safe(fitted), style="dim"),
             )
         console.print(table)
 

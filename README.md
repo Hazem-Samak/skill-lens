@@ -63,8 +63,8 @@ streams are interactive. Use `skill-lens --plain` for command help.
 | Command | What it shows |
 | --- | --- |
 | `skill-lens scan [--agent <id>]... [--scope <scope>]...` | Skills across detected agents, grouped by scope; optional repeatable filters. |
-| `skill-lens search <words> [--agent <id>] [--max-payload-bytes <bytes>]` | Matches in skill names, descriptions, and text, ranked in that order. |
-| `skill-lens why <skill> --agent <id>` | Which copy an agent uses and the evidence behind that choice. |
+| `skill-lens search <words> [--agent <id>] [--phrase] [--fuzzy] [--max-payload-bytes <bytes>]` | Matches all words in any order in names, descriptions, or text, ranked in that order; `--phrase` keeps whole-phrase matching and `--fuzzy` allows one small typo per word. |
+| `skill-lens why <skill> [--agent <id>]` | Which copy an agent uses and the evidence behind that choice; omit `--agent` to explain every reaching agent in one pass. |
 | `skill-lens diff <skill>` | A unified diff between differing copies. |
 | `skill-lens agents` | Known agents and the evidence for their precedence rules. |
 | `skill-lens compare --agent A --agent B` | Skills two agents effectively share and where their winners or availability differ. |
@@ -72,6 +72,14 @@ streams are interactive. Use `skill-lens --plain` for command help.
 | `skill-lens changes --against <report.json>` | What changed since a saved report: added, removed, changed, Doctor findings and agent coverage. |
 | `skill-lens doctor [--suggest]` | Broken links, metadata problems, budget warnings, and supported next steps. |
 | `skill-lens report` | A shareable inventory and diagnostics report, with an optional agent comparison. |
+
+Ordinary `scan` and `doctor` text output starts with a short plain-English
+overview (for example `Found 3 skill copies across 2 agents.` or `1 error and 2
+warnings need attention.`); filtered or unreadable scan views say so honestly,
+a clean Doctor run says `No problems found.`, and JSON output is unchanged.
+When a filtered view has reachable copies but no detected agents, the overview
+says so without calling those copies undetected. The full-screen Home header
+shows the same captured-inventory overview.
 
 Every command supports `--json`. Doctor findings in JSON include a
 nullable `suggestion` field. Suggestions are advice you can act on yourself.
@@ -110,6 +118,14 @@ evaluates only the filtered report.
 `--max-payload-bytes <bytes>` to raise it or `--max-payload-bytes 0` to disable
 it; a negative value exits `2` before any discovery walk.
 
+By default, `search` needs every word of the query in one field of a skill
+(name, description, or body), in any order. `--phrase` keeps the old exact
+phrase behavior, and `--fuzzy` allows one insertion, deletion, substitution or
+adjacent swap per word against complete word tokens, marking approximate hits
+`(fuzzy)`. Combining `--phrase` and `--fuzzy` exits `2` before discovery.
+Single-word queries and `--phrase` keep their old JSON keys; new modes add
+optional `matched_words` and `fuzzy` metadata to hit objects.
+
 `scan --json` also reports per-copy `runnable_files` and `declarations`.
 `runnable_files` lists sorted relative paths from the existing inventory whose
 extension is a common script type (`.sh`, `.py`, `.js`, `.ts`, `.rb` and other
@@ -122,6 +138,11 @@ advisory checks against a valid version 3 installer record: confirmed folder
 hash mismatches and missing recorded skills are warnings, unrecorded shared
 copies are informational, and unsupported or inconclusive cases are explicitly
 unverified.
+
+Claude Code `settings.json` and OpenCode `opencode.json` are parsed as
+JSON/JSONC only when nested at most 64 containers deep (the root counts as one);
+deeper settings are treated as malformed on every Python version, and brackets
+inside comments or strings do not count.
 
 ## Exit codes and CI use
 

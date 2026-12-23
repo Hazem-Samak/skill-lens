@@ -120,3 +120,32 @@ class ResolutionReport:
             notes=tuple(data.get("notes", ())),
             found=bool(data.get("found", True)),
         )
+
+
+@dataclass(frozen=True, slots=True)
+class WhyEnvelope:
+    """Cross-agent ``why`` answer: one report per genuinely reaching agent.
+
+    Reports are ordered by agent ID and each one is identical to the explicit
+    ``why <skill> --agent <id>`` report for that agent. A missing or wholly
+    unsearched skill yields an empty reports tuple rather than unrelated rows.
+    """
+
+    skill_name: str
+    cwd: str
+    reports: tuple[ResolutionReport, ...] = field(default_factory=tuple)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "skill_name": self.skill_name,
+            "cwd": self.cwd,
+            "reports": [report.to_dict() for report in self.reports],
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> WhyEnvelope:
+        return cls(
+            skill_name=data["skill_name"],
+            cwd=data["cwd"],
+            reports=tuple(ResolutionReport.from_dict(item) for item in data.get("reports", ())),
+        )

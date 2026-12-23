@@ -1,3 +1,5 @@
+Found 2 skill copies across 5 agents.
+
 ╭─────────────── Skill Lens: Discovered Skills ────────────────╮
 │ Detected Agents: claude, codex, dsh, omp, opencode           │
 │ Canonical Library: 2 skills (0 symlink entrypoints)          │

@@ -33,7 +33,7 @@ from skill_lens.core.discovery import (
     RootHit,
     find_walk_boundary,
 )
-from skill_lens.core.system import installer_lockfile
+from skill_lens.core.system import _json_nesting_within_limit, installer_lockfile
 from skill_lens.models.enums import (
     InvocationPolicy,
     LoadabilityStatus,
@@ -146,8 +146,10 @@ def decode_claude_settings_with_status(
     try:
         text = data.decode("utf-8")
         clean_text = strip_jsonc_comments_and_trailing_commas(text)
+        if not _json_nesting_within_limit(clean_text):
+            return {}, "malformed"
         parsed = json.loads(clean_text)
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return {}, "malformed"
     if not isinstance(parsed, dict):
         return {}, "malformed"
@@ -217,7 +219,7 @@ def decode_codex_config_with_status(
         # is the same TOML, not a malformed one.
         text = data.decode("utf-8-sig")
         parsed = tomllib.loads(text)
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return {}, [], "malformed"
     if not isinstance(parsed, dict):
         return {}, [], "malformed"
@@ -285,8 +287,10 @@ def decode_opencode_permissions_with_status(
     try:
         text = data.decode("utf-8")
         clean_text = strip_jsonc_comments_and_trailing_commas(text)
+        if not _json_nesting_within_limit(clean_text):
+            return [], [], "malformed"
         parsed = json.loads(clean_text)
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return [], [], "malformed"
     if not isinstance(parsed, dict):
         return [], [], "malformed"
@@ -907,7 +911,7 @@ def resolve_agent_controls(
                     add_codex_path(norm)
                     try:
                         add_codex_path(_resolve_config_path(Path(norm)))
-                    except (OSError, RuntimeError):
+                    except (OSError, RuntimeError, ValueError):
                         unsupported_msg = "Unresolvable path in Codex config is unsupported"
                         if unsupported_msg not in unsupported:
                             unsupported.append(unsupported_msg)

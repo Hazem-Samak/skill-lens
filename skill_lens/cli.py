@@ -27,7 +27,7 @@ from skill_lens.core.hasher import IncompleteTreeError
 from skill_lens.core.matrix import run_matrix
 from skill_lens.core.oscompat import expand_user, is_real_console, prepare_streams
 from skill_lens.core.report import run_report
-from skill_lens.core.resolver import resolve_skill
+from skill_lens.core.resolver import resolve_skill, resolve_skill_for_agents
 from skill_lens.core.scanner import build_scan_report, scan_severities, validate_scan_filters
 from skill_lens.core.search import run_search
 from skill_lens.core.snapshot import DEFAULT_MAX_SNAPSHOT_BYTES
@@ -47,6 +47,7 @@ from skill_lens.render import (
     render_scan,
     render_search,
     render_why,
+    render_why_envelope,
 )
 
 
@@ -426,14 +427,20 @@ def scan(
     if as_json:
         _emit_json(report.to_dict())
     else:
-        render_scan(report, console)
+        render_scan(report, console, filtered=bool(agent or scope))
     _finish(scan_severities(report), fail_on)
 
 
 @app.command()
 def why(
     skill_name: Annotated[str, typer.Argument(help="Skill name to resolve.")],
-    agent: Annotated[str, typer.Option("--agent", help="Target agent id (e.g. claude).")],
+    agent: Annotated[
+        str | None,
+        typer.Option(
+            "--agent",
+            help="Target agent id (e.g. claude). Omit to explain every reaching agent.",
+        ),
+    ] = None,
     cwd: Annotated[
         Path | None,
         typer.Option("--cwd", help=_CWD_HELP),
@@ -447,27 +454,34 @@ def why(
         typer.Option("--json", help="Emit machine-readable JSON."),
     ] = False,
 ) -> None:
-    """Explain how a skill resolves for one agent, and why."""
+    """Explain how a skill resolves for one agent or every reaching agent."""
     _apply_sandbox(sandbox)
     home = _effective_home()
     working_dir = _effective_cwd(cwd, sandbox)
     if sandbox is not None:
         _assert_inside_sandbox(working_dir, home)
-    try:
-        report = resolve_skill(skill_name, agent, working_dir, home)
-    except KeyError as exc:
-        error_console.print(
-            f"Error: {exc.args[0]}",
-            soft_wrap=True,
-            markup=False,
-            highlight=False,
-            emoji=False,
-        )
-        raise typer.Exit(code=2) from None
-    if as_json:
-        _emit_json(report.to_dict())
+    if agent is not None:
+        try:
+            report = resolve_skill(skill_name, agent, working_dir, home)
+        except KeyError as exc:
+            error_console.print(
+                f"Error: {exc.args[0]}",
+                soft_wrap=True,
+                markup=False,
+                highlight=False,
+                emoji=False,
+            )
+            raise typer.Exit(code=2) from None
+        if as_json:
+            _emit_json(report.to_dict())
+            return
+        render_why(report, console)
         return
-    render_why(report, console)
+    envelope = resolve_skill_for_agents(skill_name, working_dir, home)
+    if as_json:
+        _emit_json(envelope.to_dict())
+        return
+    render_why_envelope(envelope, console)
 
 
 @app.command()
@@ -715,6 +729,17 @@ def search(
         str | None,
         typer.Option("--agent", help="Only skills this agent can reach, with its state."),
     ] = None,
+    phrase: Annotated[
+        bool,
+        typer.Option("--phrase", help="Match the query as one exact case-insensitive phrase."),
+    ] = False,
+    fuzzy: Annotated[
+        bool,
+        typer.Option(
+            "--fuzzy",
+            help="Allow one insertion, deletion, substitution or adjacent swap per word.",
+        ),
+    ] = False,
     max_payload_bytes: Annotated[
         int | None,
         typer.Option(
@@ -739,6 +764,15 @@ def search(
     ] = False,
 ) -> None:
     """Find skills by name, description or SKILL.md text, ranked in that order."""
+    if phrase and fuzzy:
+        error_console.print(
+            "Error: --phrase cannot be combined with --fuzzy.",
+            soft_wrap=True,
+            markup=False,
+            highlight=False,
+            emoji=False,
+        )
+        raise typer.Exit(code=int(ExitCode.USAGE))
     payload_limit = DEFAULT_MAX_SNAPSHOT_BYTES if max_payload_bytes is None else max_payload_bytes
     if payload_limit < 0:
         error_console.print(
@@ -760,6 +794,8 @@ def search(
             cwd=working_dir,
             agent_id=agent,
             max_payload_bytes=payload_limit,
+            phrase=phrase,
+            fuzzy=fuzzy,
         )
     except SearchRefused as exc:
         error_console.print(

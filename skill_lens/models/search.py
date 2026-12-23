@@ -71,9 +71,12 @@ class SearchHit:
     variant_label: str | None = None
     state: str | None = None
     states: tuple[LookupState, ...] = ()
+    matched_words: tuple[str, ...] = ()
+    fuzzy: bool = False
+    snippet_match_offset: int | None = field(default=None, compare=False, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "agents": list(self.agents),
             "canonical_path": self.canonical_path,
             "frontmatter_name": self.frontmatter_name,
@@ -86,6 +89,12 @@ class SearchHit:
             "states": [item.to_dict() for item in self.states],
             "variant_label": self.variant_label,
         }
+        if self.matched_words:
+            payload["matched_words"] = list(self.matched_words)
+            payload["fuzzy"] = self.fuzzy
+        elif self.fuzzy:
+            payload["fuzzy"] = True
+        return payload
 
 
 @dataclass(frozen=True, slots=True)

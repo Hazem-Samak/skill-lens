@@ -39,6 +39,7 @@ from skill_lens.models import dumps
 from skill_lens.models.enums import ParseStatus, Scope
 from skill_lens.models.resolution import ResolutionReport
 from skill_lens.presentation.state import SCOPE_LABEL
+from skill_lens.presentation.summary import scan_summary_text
 from skill_lens.registry.loader import AgentDefinition
 from skill_lens.tui import clipboard
 from skill_lens.tui.help import HelpContext, HelpRow
@@ -498,7 +499,8 @@ class HomeScreen(Screen[None]):
         background: $background;
     }
     #home-title {
-        height: 1;
+        height: auto;
+        min-height: 1;
         padding: 0 2;
         color: $muted;
         text-style: bold;
@@ -1316,6 +1318,18 @@ class HomeScreen(Screen[None]):
             notice.update("")
             notice.display = False
 
+    def _update_header_summary(self, snapshot: SessionSnapshot | None) -> None:
+        """Show the captured inventory overview in the existing Home header."""
+        title = self.query_one("#home-title", Static)
+        if snapshot is None:
+            title.update("HOME")
+            return
+        summary = scan_summary_text(
+            snapshot.scan.summary,
+            unreadable=snapshot.scan.unreadable,
+        )
+        title.update(f"HOME \u00b7 {summary}")
+
     def sync_from_controller(self) -> None:
         """Reconcile the screen with the controller's published session."""
         if not self.is_mounted and not self._mounting:
@@ -1327,6 +1341,7 @@ class HomeScreen(Screen[None]):
             return
         self._controller = controller
         snapshot = controller.current
+        self._update_header_summary(snapshot)
         if self._json_mode:
             # The full scan switches atomically: one snapshot, one document.
             self._refresh_json()

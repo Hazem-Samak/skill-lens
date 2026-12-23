@@ -9,6 +9,7 @@ from skill_lens.presentation.report import (
     markdown_text,
 )
 from skill_lens.presentation.state import RELATION_LABEL, SCOPE_LABEL, STATE_MARK, STATE_STYLE
+from skill_lens.presentation.summary import doctor_summary_text, scan_summary_text
 from skill_lens.presentation.text import (
     BASELINE_ABSENT_TEXT,
     BASELINE_LABEL,
@@ -64,6 +65,7 @@ __all__ = [
     "copy_body",
     "copy_heading",
     "copy_truncation_notice",
+    "doctor_summary_text",
     "escape_markdown",
     "file_notice",
     "markdown_fallback_text",
@@ -74,6 +76,7 @@ __all__ = [
     "range_text",
     "report_truncation_notice",
     "safe_display_text",
+    "scan_summary_text",
     "unified_text",
     "unreadable_reason",
 ]
