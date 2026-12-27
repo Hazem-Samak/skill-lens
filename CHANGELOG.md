@@ -15,6 +15,13 @@ dated evidence below distinguishes those results from the historical records.
 
 ## [Unreleased]
 
+Nothing yet; future changes will be listed here before a release is prepared.
+
+## [0.4.0] — Unreleased
+
+These changes are prepared for 0.4.0 but not published. PyPI still supplies
+0.3.0 until this release is uploaded.
+
 ### Added
 
 - **Home scope and health filters (issue #43).** The full-screen Home list now
