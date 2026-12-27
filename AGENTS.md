@@ -102,7 +102,9 @@ once per session and `herdr-app --skill` before window actions.
    - NO SQLite or databases in v1.
    - NO AI API calls or telemetry.
    - Supported platforms: macOS, Linux and Windows (Windows 10 and 11 are the
-     target; CI runs `windows-latest` on Python 3.11–3.14). Windows support
+     target; routine CI runs `windows-latest` on Python 3.11 and 3.14, and a
+     manual `workflow_dispatch` runs the full 3.11–3.14 matrix on macOS, Linux
+     and Windows). Windows support
      must not change macOS/Linux output, exit codes or JSON, and must not add a
      dependency (no `pywin32`, no `colorama`). WSL counts as Linux.
 6. **Provenance Over Hallucination:**

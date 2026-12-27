@@ -3,7 +3,14 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '*.md'
+      - 'docs/**/*.md'
   pull_request:
+    paths-ignore:
+      - '*.md'
+      - 'docs/**/*.md'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,6 +24,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         python-version: ["3.11", "3.12", "3.13", "3.14"]
+        exclude: ${{ github.event_name != 'workflow_dispatch' && fromJSON('[{"os":"macos-latest","python-version":"3.12"},{"os":"macos-latest","python-version":"3.13"},{"os":"windows-latest","python-version":"3.12"},{"os":"windows-latest","python-version":"3.13"}]') || fromJSON('[]') }}
     steps:
       - uses: actions/checkout@v5
 
