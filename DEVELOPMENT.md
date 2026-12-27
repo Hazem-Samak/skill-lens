@@ -10,12 +10,14 @@ readable for people who only want to install the tool.
 
 ## Build record
 
-Version 0.3.0 brings the command count to eight with `search` and `report` and
-includes Doctor suggestions, TUI clipboard copy, and TUI Home text search.
-The [0.3.0 release](https://github.com/Hazem-Samak/skill-lens/releases/tag/v0.3.0)
-records the public release. The checkout prepares an unpublished 0.4.0 with ten
-line-oriented commands (adding `matrix` and `changes`), 12 agents, and Windows
-support; PyPI still supplies 0.3.0. The original Phases 0–7 are complete and reviewed.
+Version 0.4.0 brings the line-oriented command count to ten with `matrix` and
+`changes`, adds Gemini CLI and Kiro IDE for 12 known agents, and supports
+Windows 10 and 11 alongside macOS and Linux. It also adds standalone HTML
+reports, side-by-side diff, scan filters, all-word and fuzzy search,
+plain-language overviews, expanded Doctor checks, Home scope and health filters,
+and the report-copy fallback. See the
+[0.4.0 release](https://github.com/Hazem-Samak/skill-lens/releases/tag/v0.4.0)
+for the release notes. The original Phases 0–7 are complete and reviewed.
 The specification lives in
 [`SKILL_LENS_SPECIFICATION.md`](https://github.com/Hazem-Samak/skill-lens/blob/main/SKILL_LENS_SPECIFICATION.md)
 and the build proceeds by phase:
@@ -302,8 +304,9 @@ CI workflow never uploads anything.
    ever disagree, and `test_changelog_documents_the_current_version` fails if
    the new version is not in
    [`CHANGELOG.md`](https://github.com/Hazem-Samak/skill-lens/blob/main/CHANGELOG.md)
-   under a numbered heading (`## [<version>]`). Keep `Unreleased` alongside the
-   number until publication so the heading does not imply a release shipped.
+   under a numbered heading (`## [<version>]`). Date the entry
+   (`## [<version>] — YYYY-MM-DD`) and do not claim publication until the upload
+   is verified.
 2. Run the full gate: `uv lock --check`, `pytest --cov=skill_lens`, `mypy`,
    `ruff check .`, `ruff format --check .`.
 3. Build and inspect the artifacts — **from a clean export, never the live

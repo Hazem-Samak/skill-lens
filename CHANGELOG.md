@@ -17,10 +17,13 @@ dated evidence below distinguishes those results from the historical records.
 
 Nothing yet; future changes will be listed here before a release is prepared.
 
-## [0.4.0] — Unreleased
+## [0.4.0] — 2026-12-27
 
-These changes are prepared for 0.4.0 but not published. PyPI still supplies
-0.3.0 until this release is uploaded.
+Skill Lens 0.4.0 adds Windows support, Gemini CLI and Kiro IDE for 12 known
+agents, two commands (`matrix` and `changes`), standalone HTML reports,
+side-by-side diff, scan filters, all-word and fuzzy search, plain-language
+overviews, expanded Doctor checks, Home scope and health filters, and a
+report-copy fallback.
 
 ### Added
 
@@ -321,6 +324,8 @@ These changes are prepared for 0.4.0 but not published. PyPI still supplies
   Skill Lens also preserves shortcodes in names and paths quoted in errors.
   Ordinary text reports, JSON fields, exit codes and read-only behavior
   are unchanged.
+
+[0.4.0]: https://github.com/Hazem-Samak/skill-lens/releases/tag/v0.4.0
 
 ## [0.3.0] — 2026-12-01
 
