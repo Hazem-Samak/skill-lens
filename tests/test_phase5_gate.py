@@ -20,6 +20,7 @@ loader vs the data directory) and fails loudly when they do.
 from __future__ import annotations
 
 import copy
+import json
 import re
 import tomllib
 from pathlib import Path
@@ -40,6 +41,28 @@ CHANGELOG = REPO_ROOT / "CHANGELOG.md"
 # is added or removed, both places must change together and this fails first.
 EXPECTED_AGENT_COUNT = 12
 
+ALL_TEST_OSES = ("ubuntu-latest", "macos-latest", "windows-latest")
+ALL_TEST_PYTHONS = ("3.11", "3.12", "3.13", "3.14")
+EXPECTED_FULL_TEST_MATRIX = {
+    (os_name, version) for os_name in ALL_TEST_OSES for version in ALL_TEST_PYTHONS
+}
+EXPECTED_ROUTINE_EXCLUSIONS = {
+    ("macos-latest", "3.12"),
+    ("macos-latest", "3.13"),
+    ("windows-latest", "3.12"),
+    ("windows-latest", "3.13"),
+}
+EXPECTED_ROUTINE_TEST_MATRIX = EXPECTED_FULL_TEST_MATRIX - EXPECTED_ROUTINE_EXCLUSIONS
+DOC_ONLY_PATHS_IGNORE = ["*.md", "docs/**/*.md"]
+
+# Deliberately narrow parser for the one supported event-dependent expression
+# shape: no general GitHub-expression evaluator lives in the test suite.
+_MATRIX_EXCLUDE_PATTERN = re.compile(
+    r"^\$\{\{\s*github\.event_name\s*!=\s*'workflow_dispatch'\s*&&\s*"
+    r"fromJSON\('(?P<routine>\[.*\])'\)\s*\|\|\s*"
+    r"fromJSON\('(?P<dispatch>\[.*\])'\)\s*\}\}$"
+)
+
 
 def _pyproject() -> dict:
     return tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
@@ -47,6 +70,48 @@ def _pyproject() -> dict:
 
 def _ci_workflow() -> dict:
     return yaml.safe_load(CI_WORKFLOW.read_text(encoding="utf-8"))
+
+
+def _ci_triggers(workflow: dict | None = None) -> dict:
+    source = _ci_workflow() if workflow is None else workflow
+    # PyYAML follows YAML 1.1 and reads the bare ``on`` key as boolean True.
+    triggers = source.get("on", source.get(True))
+    assert isinstance(triggers, dict), f"CI workflow must declare triggers; found {triggers!r}"
+    return triggers
+
+
+def _matrix_exclusions(event_name: str) -> list[dict[str, str]]:
+    matrix = _ci_workflow()["jobs"]["test"]["strategy"]["matrix"]
+    expression = matrix.get("exclude")
+    assert isinstance(expression, str), (
+        f"the test matrix must use the event-dependent exclude expression; found {expression!r}"
+    )
+    match = _MATRIX_EXCLUDE_PATTERN.fullmatch(expression)
+    assert match is not None, (
+        "the test matrix exclude must be the simple event-dependent expression choosing "
+        f"between fromJSON arrays; found {expression!r}"
+    )
+    raw = match.group("dispatch" if event_name == "workflow_dispatch" else "routine")
+    exclusions = json.loads(raw)
+    assert isinstance(exclusions, list), f"matrix.exclude must expand to a list; found {raw!r}"
+    for entry in exclusions:
+        assert isinstance(entry, dict) and set(entry) == {"os", "python-version"}, (
+            f"matrix.exclude entries must name only os and python-version; found {entry!r}"
+        )
+    return exclusions
+
+
+def _effective_test_matrix(event_name: str) -> set[tuple[str, str]]:
+    matrix = _ci_workflow()["jobs"]["test"]["strategy"]["matrix"]
+    all_pairs = {
+        (str(os_name), str(version))
+        for os_name in matrix["os"]
+        for version in matrix["python-version"]
+    }
+    excluded = {
+        (str(entry["os"]), str(entry["python-version"])) for entry in _matrix_exclusions(event_name)
+    }
+    return all_pairs - excluded
 
 
 # --- version hygiene -------------------------------------------------------
@@ -181,6 +246,162 @@ def test_ci_matrix_covers_both_claimed_platforms() -> None:
     assert {"ubuntu-latest", "macos-latest", "windows-latest"} <= systems, (
         f"CI must cover macOS, Linux and Windows; found {sorted(systems)}"
     )
+
+
+def test_ci_workflow_dispatch_runs_full_test_matrix() -> None:
+    """The manual release trigger must keep every platform and Python version."""
+    assert _matrix_exclusions("workflow_dispatch") == [], (
+        "workflow_dispatch must expand matrix.exclude to [] so the manual release run is full"
+    )
+    effective = _effective_test_matrix("workflow_dispatch")
+    assert effective == EXPECTED_FULL_TEST_MATRIX, (
+        "workflow_dispatch must run the full 12-job test matrix; "
+        f"missing {sorted(EXPECTED_FULL_TEST_MATRIX - effective)}, "
+        f"extra {sorted(effective - EXPECTED_FULL_TEST_MATRIX)}"
+    )
+
+
+def test_ci_routine_test_matrix_excludes_only_macos_and_windows_312_313() -> None:
+    """Routine runs trim only the four slow macOS/Windows 3.12 and 3.13 jobs."""
+    for event in ("push", "pull_request"):
+        exclusions = _matrix_exclusions(event)
+        pairs = [(str(entry["os"]), str(entry["python-version"])) for entry in exclusions]
+        assert len(pairs) == len(set(pairs)) and set(pairs) == EXPECTED_ROUTINE_EXCLUSIONS, (
+            f"{event} must exclude only macOS/Windows Python 3.12 and 3.13; found {sorted(pairs)}"
+        )
+        effective = _effective_test_matrix(event)
+        assert effective == EXPECTED_ROUTINE_TEST_MATRIX, (
+            f"{event} must run the eight routine test jobs; "
+            f"missing {sorted(EXPECTED_ROUTINE_TEST_MATRIX - effective)}, "
+            f"extra {sorted(effective - EXPECTED_ROUTINE_TEST_MATRIX)}"
+        )
+
+
+def test_ci_routine_test_matrix_keeps_every_platform_and_python_version() -> None:
+    """Routine exclusions must not drop a platform or a Python version entirely."""
+    for event in ("push", "pull_request"):
+        effective = _effective_test_matrix(event)
+        systems = {os_name for os_name, _ in effective}
+        versions = {version for _, version in effective}
+        assert systems == set(ALL_TEST_OSES), (
+            f"{event} routine matrix must keep every platform; "
+            f"missing {sorted(set(ALL_TEST_OSES) - systems)}"
+        )
+        assert versions == set(ALL_TEST_PYTHONS), (
+            f"{event} routine matrix must keep every Python version; "
+            f"missing {sorted(set(ALL_TEST_PYTHONS) - versions)}"
+        )
+
+
+def test_ci_triggers_keep_main_push_pr_and_manual_dispatch() -> None:
+    """Only documentation-only changes are skipped on push and pull request."""
+    triggers = _ci_triggers()
+    assert set(triggers) == {"push", "pull_request", "workflow_dispatch"}, (
+        f"CI triggers must be main push, pull request and manual dispatch; found {sorted(triggers)}"
+    )
+    assert triggers["push"] == {
+        "branches": ["main"],
+        "paths-ignore": DOC_ONLY_PATHS_IGNORE,
+    }, (
+        "push trigger must keep branches [main] and ignore only root Markdown and docs "
+        f"Markdown; found {triggers['push']!r}"
+    )
+    assert triggers["pull_request"] == {"paths-ignore": DOC_ONLY_PATHS_IGNORE}, (
+        "pull_request trigger must ignore only root Markdown and docs Markdown; "
+        f"found {triggers['pull_request']!r}"
+    )
+    dispatch = triggers["workflow_dispatch"]
+    assert dispatch is None or dispatch == {}, (
+        "workflow_dispatch must not declare path filters so manual runs bypass them; "
+        f"found {dispatch!r}"
+    )
+
+
+def test_ci_matrix_guard_rejects_lost_dispatch_release_coverage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Negative control: an exclusion on workflow_dispatch must fail the full-matrix guard."""
+    original = _ci_workflow
+
+    def dispatch_excludes_a_pair() -> dict:
+        workflow = copy.deepcopy(original())
+        matrix = workflow["jobs"]["test"]["strategy"]["matrix"]
+        expression = matrix["exclude"]
+        matrix["exclude"] = expression.replace(
+            "fromJSON('[]')",
+            """fromJSON('[{"os":"macos-latest","python-version":"3.12"}]')""",
+        )
+        assert matrix["exclude"] != expression
+        return workflow
+
+    monkeypatch.setattr("tests.test_phase5_gate._ci_workflow", dispatch_excludes_a_pair)
+    with pytest.raises(AssertionError, match="workflow_dispatch must expand matrix.exclude to"):
+        test_ci_workflow_dispatch_runs_full_test_matrix()
+
+
+def test_ci_matrix_guard_rejects_broadened_routine_exclusions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Negative control: excluding a Linux job on routine events must fail."""
+    original = _ci_workflow
+
+    def linux_excluded() -> dict:
+        workflow = copy.deepcopy(original())
+        matrix = workflow["jobs"]["test"]["strategy"]["matrix"]
+        expression = matrix["exclude"]
+        matrix["exclude"] = expression.replace(
+            '{"os":"macos-latest","python-version":"3.12"}',
+            '{"os":"ubuntu-latest","python-version":"3.12"}',
+            1,
+        )
+        assert matrix["exclude"] != expression
+        return workflow
+
+    monkeypatch.setattr("tests.test_phase5_gate._ci_workflow", linux_excluded)
+    with pytest.raises(AssertionError, match="must exclude only macOS/Windows"):
+        test_ci_routine_test_matrix_excludes_only_macos_and_windows_312_313()
+
+
+def test_ci_matrix_guard_rejects_a_missing_platform(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Negative control: dropping macOS from the test matrix must fail the platform guard."""
+    original = _ci_workflow
+
+    def without_macos() -> dict:
+        workflow = copy.deepcopy(original())
+        matrix = workflow["jobs"]["test"]["strategy"]["matrix"]
+        matrix["os"] = [os_name for os_name in matrix["os"] if os_name != "macos-latest"]
+        return workflow
+
+    monkeypatch.setattr("tests.test_phase5_gate._ci_workflow", without_macos)
+    with pytest.raises(AssertionError, match="routine matrix must keep every platform"):
+        test_ci_routine_test_matrix_keeps_every_platform_and_python_version()
+
+
+def test_ci_trigger_guard_rejects_incorrect_filters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Negative controls: broad filters and dispatch filters must both fail."""
+    original = _ci_workflow
+
+    def broad_push_filter() -> dict:
+        workflow = copy.deepcopy(original())
+        _ci_triggers(workflow)["push"]["paths-ignore"].append("src/**")
+        return workflow
+
+    def dispatch_path_filter() -> dict:
+        workflow = copy.deepcopy(original())
+        _ci_triggers(workflow)["workflow_dispatch"] = {"paths-ignore": ["*.md"]}
+        return workflow
+
+    monkeypatch.setattr("tests.test_phase5_gate._ci_workflow", broad_push_filter)
+    with pytest.raises(AssertionError, match="push trigger must keep branches"):
+        test_ci_triggers_keep_main_push_pr_and_manual_dispatch()
+
+    monkeypatch.setattr("tests.test_phase5_gate._ci_workflow", dispatch_path_filter)
+    with pytest.raises(AssertionError, match="workflow_dispatch must not declare path filters"):
+        test_ci_triggers_keep_main_push_pr_and_manual_dispatch()
 
 
 def test_ci_packaging_checks_run_on_windows_too() -> None:

@@ -209,13 +209,22 @@ CI enforces exactly what a local run does. These checks run against the current
 checkout and do not depend on a released version. `uv` is a separate
 prerequisite for `uv lock --check`.
 
+On pull requests and pushes to `main`, CI ignores changes that only touch root
+Markdown or Markdown under `docs/`; mixed changes, workflow edits and fixtures
+still run. Routine test jobs run all four Python versions on Linux and Python
+3.11 and 3.14 on macOS and Windows. The manual `workflow_dispatch` event runs
+the full macOS, Linux and Windows × Python 3.11–3.14 test matrix and bypasses
+the path filters; run it once on the final release revision and verify the
+hosted run's exact SHA before publishing.
+
 ### Working on Windows
 
 On Windows, create and activate the environment with
 `python -m venv .venv` and `.venv\Scripts\activate` (PowerShell or `cmd`).
 The four gate commands above are the same; install `uv` separately to run the
-lock check. CI runs the test job on `windows-latest` for Python 3.11–3.14, and
-runs the packaging job's wheel checks there too.
+lock check. Routine CI runs the test job on `windows-latest` for Python 3.11 and
+3.14 (the manual `workflow_dispatch` full run covers 3.11–3.14 on all three
+platforms), and runs the packaging job's wheel checks there too.
 
 Run `scripts/smoke_wheel.py` on Windows with a python.org or uv-managed
 Python, not the Microsoft Store Python. The Store Python redirects writes
@@ -309,6 +318,10 @@ CI workflow never uploads anything.
    is verified.
 2. Run the full gate: `uv lock --check`, `pytest --cov=skill_lens`, `mypy`,
    `ruff check .`, `ruff format --check .`.
+   Before publishing, manually dispatch the CI workflow once on the final
+   release revision (`workflow_dispatch` bypasses the routine matrix exclusions
+   and the documentation-only path filters), and verify the hosted run's head
+   SHA is the exact release commit.
 3. Build and inspect the artifacts — **from a clean export, never the live
    checkout** (`uv build .` packages the whole working directory, untracked
    files included; see the 0.2.0 candidate qualification checklist below).
