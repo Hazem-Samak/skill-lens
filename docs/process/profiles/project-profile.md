@@ -16,13 +16,13 @@ reports what each agent would actually load. Read-only by design.
 
 ```
 skill_lens/            the package
-├── cli.py             Typer commands: scan, why, agents, diff, doctor, compare, search, report
+├── cli.py             Typer commands: scan, why, agents, diff, doctor, compare, search, report, matrix, changes, tui
 ├── render.py          all Rich output — presentation only
 ├── models/            frozen dataclasses, including the report contract
 ├── core/              engines: paths, parser, hasher, discovery, resolver,
 │                      scanner, diff, doctor, compare, system, exitcodes,
 │                      search, report (composition only)
-└── registry/agents/   10 agent TOML files (claude, codex, opencode, pi, …)
+└── registry/agents/   12 agent TOML files (claude, codex, gemini, kiro, opencode, pi, …)
 ```
 
 Source of truth for behaviour: `SKILL_LENS_SPECIFICATION.md`.
@@ -33,14 +33,16 @@ process.
 
 ## 2. The four gates
 
-Run all four before finishing any task. They are the acceptance check for every plan.
+Run all four from the current repository checkout before finishing any task.
+They are the acceptance check for every plan and do not depend on a released
+version; `uv lock --check` verifies the lockfile separately.
 
 ```bash
-cd "/Users/corvette/Documents/Projects Coding/Skill Lens"
 pytest --cov=skill_lens
 mypy
 ruff check .
 ruff format --check .
+uv lock --check
 ```
 
 | Gate | Configured in | Fails when |
@@ -166,7 +168,6 @@ Terminal output of `scan`, `why` and `diff` is pinned as plain text under
 A snapshot failure means **the rendering changed**. Read the difference first:
 
 ```bash
-cd "/Users/corvette/Documents/Projects Coding/Skill Lens"
 pytest tests/test_render_snapshots.py          # read the diff in the failure output
 pytest tests/test_render_snapshots.py --update-snapshots   # only after you have read it
 ```

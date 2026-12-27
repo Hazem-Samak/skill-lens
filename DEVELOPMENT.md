@@ -13,7 +13,9 @@ readable for people who only want to install the tool.
 Version 0.3.0 brings the command count to eight with `search` and `report` and
 includes Doctor suggestions, TUI clipboard copy, and TUI Home text search.
 The [0.3.0 release](https://github.com/Hazem-Samak/skill-lens/releases/tag/v0.3.0)
-records the public release. The original Phases 0–7 are complete and reviewed.
+records the public release. The checkout prepares an unpublished 0.4.0 with ten
+line-oriented commands (adding `matrix` and `changes`), 12 agents, and Windows
+support; PyPI still supplies 0.3.0. The original Phases 0–7 are complete and reviewed.
 The specification lives in
 [`SKILL_LENS_SPECIFICATION.md`](https://github.com/Hazem-Samak/skill-lens/blob/main/SKILL_LENS_SPECIFICATION.md)
 and the build proceeds by phase:
@@ -195,20 +197,23 @@ pip install -e ".[dev]"
 pytest --cov=skill_lens       # test suite + the coverage gate (fails under 90%)
 mypy                          # strict type check of skill_lens/
 ruff check .                  # lint
-ruff format .                 # format
+ruff format --check .         # read-only format check (CI is read-only)
+uv lock --check               # lockfile matches pyproject.toml
 ```
 
 The coverage threshold lives in `[tool.coverage.report]` and the type-check
 scope in `[tool.mypy]`, both in `pyproject.toml` — one source of truth each, so
-CI enforces exactly what a local run does.
+CI enforces exactly what a local run does. These checks run against the current
+checkout and do not depend on a released version. `uv` is a separate
+prerequisite for `uv lock --check`.
 
 ### Working on Windows
 
 On Windows, create and activate the environment with
 `python -m venv .venv` and `.venv\Scripts\activate` (PowerShell or `cmd`).
-The four commands above are the same. CI runs the test job on
-`windows-latest` for Python 3.11–3.14, and runs the packaging job's wheel
-checks there too.
+The four gate commands above are the same; install `uv` separately to run the
+lock check. CI runs the test job on `windows-latest` for Python 3.11–3.14, and
+runs the packaging job's wheel checks there too.
 
 Run `scripts/smoke_wheel.py` on Windows with a python.org or uv-managed
 Python, not the Microsoft Store Python. The Store Python redirects writes
@@ -290,14 +295,17 @@ suite never reads your real `~/.claude`, `~/.agents`, or `~/.codex`.
 Releases are **manual and deliberate**. Nothing publishes automatically and the
 CI workflow never uploads anything.
 
-1. Bump `version` in `pyproject.toml` and `__version__` in
-   `skill_lens/__init__.py`, then refresh the lock with `uv lock`.
-   `test_phase5_gate.py` fails if those two versions ever disagree, and
-   `test_changelog_documents_the_current_version` fails if the new version is not
-   in [`CHANGELOG.md`](https://github.com/Hazem-Samak/skill-lens/blob/main/CHANGELOG.md)
-   under a released heading.
-2. Run the full gate: `pytest --cov=skill_lens`, `mypy`, `ruff check .`,
-   `ruff format --check .`.
+1. Bump `version` in `pyproject.toml`, `__version__` in
+   `skill_lens/__init__.py` and the `skill-lens-cli` root package in
+   `uv.lock`, then refresh or verify the lock with `uv lock` and
+   `uv lock --check`. `test_phase5_gate.py` fails if the two source versions
+   ever disagree, and `test_changelog_documents_the_current_version` fails if
+   the new version is not in
+   [`CHANGELOG.md`](https://github.com/Hazem-Samak/skill-lens/blob/main/CHANGELOG.md)
+   under a numbered heading (`## [<version>]`). Keep `Unreleased` alongside the
+   number until publication so the heading does not imply a release shipped.
+2. Run the full gate: `uv lock --check`, `pytest --cov=skill_lens`, `mypy`,
+   `ruff check .`, `ruff format --check .`.
 3. Build and inspect the artifacts — **from a clean export, never the live
    checkout** (`uv build .` packages the whole working directory, untracked
    files included; see the 0.2.0 candidate qualification checklist below).
@@ -306,16 +314,23 @@ CI workflow never uploads anything.
    ```bash
    mkdir -p "$work/src" "$work/artifacts"
    git -C "$root" archive --format=tar HEAD | tar -x -C "$work/src"
+   rm -rf "$work/src/docs/validation/u9"   # sidecar evidence, clean export only
    # overlay the reviewed changes onto the export, then:
    uv build "$work/src" --sdist --out-dir "$work/artifacts"
    uv build "$work/artifacts/skill_lens_cli-<version>.tar.gz" --wheel --out-dir "$work/artifacts"
    uvx twine check "$work/artifacts"/*                # metadata must PASS
    unzip -l "$work/artifacts/skill_lens_cli-<version>-py3-none-any.whl" \
-     | grep registry/agents                           # must list all 10 agent TOMLs
+     | grep registry/agents                           # must list all 12 agent TOMLs
    ```
+   Remove `docs/validation/u9` from the clean export only, as the checklist
+   below does; never remove it from the repository.
 4. Smoke-test the exact artifact a user would receive. For a version that ships
    the TUI, run the full three-lane qualification below instead of only this
-   basic check:
+   basic check. The 0.2.0 checklist is a historical example: its U9 helpers
+   hardcode old versions, counts and screen markers and must be adapted in
+   temporary copies outside the tree. Use `scripts/smoke_wheel.py` for the
+   current required counts and installed test suites, and use the current
+   version in place of 0.2.0.
    ```bash
    uv venv /tmp/skill-lens-smoke --python 3.13
    uv pip install --python /tmp/skill-lens-smoke "$work/artifacts/skill_lens_cli-<version>-py3-none-any.whl"
@@ -331,8 +346,8 @@ CI workflow never uploads anything.
    resolves instead of 404ing. The tag name is not free-form: it must be
    `v<version>` to match that link.
    ```bash
-   git tag -a v0.2.0 -m "skill-lens 0.2.0"
-   git push origin v0.2.0
+   git tag -a "v<version>" -m "skill-lens <version>"
+   git push origin "v<version>"
    ```
 
 > Publishing is irreversible: a version can be yanked on PyPI but never reused.

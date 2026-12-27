@@ -1,4 +1,4 @@
-Compared with the report saved on 2026-11-19T14:20:00+00:00 (skill-lens 0.3.0).
+Compared with the report saved on 2026-11-19T14:20:00+00:00 (skill-lens 0.4.0).
 
 Added 3  Removed 1  Changed 2  Findings added 2  Findings cleared 1  Agent coverage 1
 

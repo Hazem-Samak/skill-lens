@@ -7,6 +7,20 @@ why. Skill Lens checks local `SKILL.md` files offline and leaves them untouched.
 
 ![Skill Lens 0.3.0 browses the skill inventory and compares agents in the terminal.](https://raw.githubusercontent.com/Hazem-Samak/skill-lens/main/docs/assets/skill-lens-0.3.0.gif)
 
+## Release status
+
+PyPI currently supplies **`skill-lens-cli` 0.3.0**. That published release has
+eight commands (`scan`, `why`, `agents`, `diff`, `compare`, `doctor`, `search`
+and `report` in Markdown or JSON), ten known agents, and the optional `[tui]`
+interface with clipboard copy and Home text search.
+
+This README also describes features that exist only in the checkout, prepared
+for an unpublished 0.4.0. They are marked **checkout only** below and include
+Windows support, Gemini CLI and Kiro IDE (12 known agents in total), `matrix`,
+`changes`, the HTML report, side-by-side diff, scan filters, the newer search
+modes and payload-limit flag, plain-language overviews, expanded Doctor checks,
+and the Home scope/health filters and report-copy fallback.
+
 ## Quick start
 
 Requires Python 3.11+ on macOS or Linux. Native Windows support is unreleased;
@@ -28,6 +42,18 @@ with `pipx install skill-lens-cli` or use `pip install skill-lens-cli` in a
 Python 3.11+ virtual environment. The package is `skill-lens-cli` and the
 command is `skill-lens`.
 
+To test the checkout on macOS or Linux, including the unpublished 0.4.0
+features (Windows: see [Windows notes](#windows-notes)):
+
+```sh
+git clone https://github.com/Hazem-Samak/skill-lens.git
+cd skill-lens
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[tui]"   # omit [tui] for the line-oriented commands only
+skill-lens --version
+```
+
 ## Browse in the terminal
 
 ```sh
@@ -36,15 +62,16 @@ skill-lens
 ```
 
 Press `/` to filter by name, description, or skill text. On Home, `a` cycles
-agents, `s` cycles scopes (User (Global), Project, System, Plugin) and `p`
-toggles Problems only; `Esc` clears all filters. Press Enter to see
-why an agent picks a skill, `d` to compare its copies, `h` for Doctor, and
-`?` for the available keys. Press `r` to refresh the captured inventory.
-`y` copies the focused content through the terminal clipboard (OSC 52).
-`R` sends the captured Markdown report through the terminal clipboard. If it
-is over the 75,000-byte limit, `R` sends only the report metadata and complete
-Doctor findings when they fit, and otherwise sends nothing; the notice gives
-the sizes and points to `skill-lens report --output <file>`.
+agents. In the checkout, `s` cycles scopes (User (Global), Project, System,
+Plugin) and `p` toggles Problems only; `Esc` clears all active filters. Press
+Enter to see why an agent picks a skill, `d` to compare its copies, `h` for
+Doctor, and `?` for the available keys. Press `r` to refresh the captured
+inventory. `y` copies the focused content through the terminal clipboard
+(OSC 52). `R` sends the captured Markdown report through the terminal
+clipboard. In the checkout, if the report is over the 75,000-byte limit, `R`
+sends only the report metadata and complete Doctor findings when they fit, and
+otherwise sends nothing; the notice gives the sizes and points to
+`skill-lens report --output <file>`.
 
 Copy sends one OSC 52 terminal escape sequence (no file, process or network
 write); the terminal may ignore it, and tmux or GNU screen block it, so the
@@ -60,49 +87,51 @@ streams are interactive. Use `skill-lens --plain` for command help.
 
 ## Commands
 
-| Command | What it shows |
-| --- | --- |
-| `skill-lens scan [--agent <id>]... [--scope <scope>]...` | Skills across detected agents, grouped by scope; optional repeatable filters. |
-| `skill-lens search <words> [--agent <id>] [--phrase] [--fuzzy] [--max-payload-bytes <bytes>]` | Matches all words in any order in names, descriptions, or text, ranked in that order; `--phrase` keeps whole-phrase matching and `--fuzzy` allows one small typo per word. |
-| `skill-lens why <skill> [--agent <id>]` | Which copy an agent uses and the evidence behind that choice; omit `--agent` to explain every reaching agent in one pass. |
-| `skill-lens diff <skill>` | A unified diff between differing copies. |
-| `skill-lens agents` | Known agents and the evidence for their precedence rules. |
-| `skill-lens compare --agent A --agent B` | Skills two agents effectively share and where their winners or availability differ. |
-| `skill-lens matrix [--agent <id>]... [--only-diverged]` | Every skill copy against every detected agent's state, with proof for each reachable cell. |
-| `skill-lens changes --against <report.json>` | What changed since a saved report: added, removed, changed, Doctor findings and agent coverage. |
-| `skill-lens doctor [--suggest]` | Broken links, metadata problems, budget warnings, and supported next steps. |
-| `skill-lens report [--format md\|html]` | A shareable inventory and diagnostics report in Markdown (default) or one standalone HTML file, with an optional agent comparison. |
+| Command | Status | What it shows |
+| --- | --- | --- |
+| `skill-lens scan [--agent <id>]... [--scope <scope>]...` | 0.3.0; `--agent` and `--scope` filters checkout only | Skills across detected agents, grouped by scope; optional repeatable filters. |
+| `skill-lens search <words> [--agent <id>] [--phrase] [--fuzzy] [--max-payload-bytes <bytes>]` | 0.3.0; all-word matching, `--phrase`, `--fuzzy` and `--max-payload-bytes` checkout only | Matches all words in any order in names, descriptions, or text, ranked in that order; `--phrase` keeps whole-phrase matching and `--fuzzy` allows one small typo per word. |
+| `skill-lens why <skill> [--agent <id>]` | 0.3.0; omitting `--agent` checkout only | Which copy an agent uses and the evidence behind that choice; omit `--agent` to explain every reaching agent in one pass. |
+| `skill-lens diff <skill>` | 0.3.0; `--side-by-side` checkout only | A unified diff between differing copies. |
+| `skill-lens agents` | 0.3.0 (10 agents; checkout has 12) | Known agents and the evidence for their precedence rules. |
+| `skill-lens compare --agent A --agent B` | 0.3.0 compared inventories; effective-copy comparison checkout only | Skills two agents effectively share and where their winners or availability differ. |
+| `skill-lens matrix [--agent <id>]... [--only-diverged]` | Checkout only | Every skill copy against every detected agent's state, with proof for each reachable cell. |
+| `skill-lens changes --against <report.json>` | Checkout only | What changed since a saved report: added, removed, changed, Doctor findings and agent coverage. |
+| `skill-lens doctor [--suggest]` | 0.3.0; expanded hygiene, budget and scan-fact checks checkout only | Broken links, metadata problems, budget warnings, and supported next steps. |
+| `skill-lens report [--format md\|html]` | 0.3.0 (Markdown/JSON); `--format html` checkout only | A shareable inventory and diagnostics report in Markdown (default) or one standalone HTML file, with an optional agent comparison. |
 
-Ordinary `scan` and `doctor` text output starts with a short plain-English
-overview (for example `Found 3 skill copies across 2 agents.` or `1 error and 2
-warnings need attention.`); filtered or unreadable scan views say so honestly,
-a clean Doctor run says `No problems found.`, and JSON output is unchanged.
-When a filtered view has reachable copies but no detected agents, the overview
-says so without calling those copies undetected. The full-screen Home header
-shows the same captured-inventory overview.
+**Checkout only:** Ordinary `scan` and `doctor` text output starts with a short
+plain-English overview (for example `Found 3 skill copies across 2 agents.` or
+`1 error and 2 warnings need attention.`); filtered or unreadable scan views
+say so honestly, a clean Doctor run says `No problems found.`, and JSON output
+is unchanged. When a filtered view has reachable copies but no detected agents,
+the overview says so without calling those copies undetected. The full-screen
+Home header shows the same captured-inventory overview.
 
 Every command supports `--json`. Doctor findings in JSON include a
 nullable `suggestion` field. Suggestions are advice you can act on yourself.
 
-Known agents currently include Antigravity CLI, Claude Code, OpenAI Codex,
-DSH, Gemini CLI, Grok CLI, Kiro IDE, Oh My Pi, OpenCode V2, Pi Agent, Qoder
-CLI and Windsurf. `skill-lens agents` prints each agent's precedence policy,
-root count, evidence and source.
+Published 0.3.0 knows ten agents: Antigravity CLI, Claude Code, OpenAI Codex,
+DSH, Grok CLI, Oh My Pi, OpenCode V2, Pi Agent, Qoder CLI and Windsurf. The
+checkout adds Gemini CLI and Kiro IDE for 12 total; those additions are
+unpublished. `skill-lens agents` prints each agent's precedence policy, root
+count, evidence and source.
 
 ```sh
 skill-lens report --agent claude --agent codex
 skill-lens report --json --output diagnostics.json
 ```
 
-Reports use Markdown by default. `--format html` writes one self-contained page
-with the same sections, inline light/dark styles and expandable sections; it
-loads no scripts or outside assets. `--json` overrides either format.
+Reports use Markdown by default. **Checkout only:** `--format html` writes one
+self-contained page with the same sections, inline light/dark styles and
+expandable sections; it loads no scripts or outside assets. `--json` overrides
+either format.
 `--output` creates one new file at the path you choose and refuses an existing
 path; stdout and the file receive identical bytes. This is the only operation
 that writes a file. The full-screen `R` key still copies the Markdown report.
 Inspect a report for local paths before sharing it.
 
-The unreleased scan filters accept repeatable `--agent` and `--scope` values.
+**Checkout only:** `scan` accepts repeatable `--agent` and `--scope` values.
 Repeats within one flag form a union (duplicates are ignored), and both flags
 together keep only skills matching a selected agent and a selected scope:
 
@@ -123,17 +152,18 @@ settings disable it. Unreadable-root warnings are filtered by agent and root
 scope. Invalid agent or scope values exit `2` before discovery, and `--fail-on`
 evaluates only the filtered report.
 
-`diff --side-by-side` shows the baseline copy on the left and the other copy on the
+**Checkout only:** `diff --side-by-side` shows the baseline copy on the left and the other copy on the
 right, with paired deletion/insertion runs and the usual source markers. Below 100
 available columns it prints one notice and falls back to unified output. `--json` ignores
 the flag, and in the full-screen Diff screen `s` toggles the same view (re-evaluated on
 resize; Help lists the key). `y` still copies the unified plain-text diff.
 
-`search` applies the same **256 MiB** skill-payload limit as TUI capture. Use
+**Checkout only:** `search` accepts `--max-payload-bytes <bytes>` for the same
+**256 MiB** skill-payload limit used by TUI capture. Use
 `--max-payload-bytes <bytes>` to raise it or `--max-payload-bytes 0` to disable
 it; a negative value exits `2` before any discovery walk.
 
-By default, `search` needs every word of the query in one field of a skill
+**Checkout only:** `search` needs every word of the query in one field of a skill
 (name, description, or body), in any order. `--phrase` keeps the old exact
 phrase behavior, and `--fuzzy` allows one insertion, deletion, substitution or
 adjacent swap per word against complete word tokens, marking approximate hits
@@ -141,7 +171,7 @@ adjacent swap per word against complete word tokens, marking approximate hits
 Single-word queries and `--phrase` keep their old JSON keys; new modes add
 optional `matched_words` and `fuzzy` metadata to hit objects.
 
-`scan --json` also reports per-copy `runnable_files` and `declarations`.
+**Checkout only:** `scan --json` also reports per-copy `runnable_files` and `declarations`.
 `runnable_files` lists sorted relative paths from the existing inventory whose
 extension is a common script type (`.sh`, `.py`, `.js`, `.ts`, `.rb` and other
 documented scripting extensions) or whose POSIX execute bit is set; Skill Lens
@@ -154,10 +184,10 @@ hash mismatches and missing recorded skills are warnings, unrecorded shared
 copies are informational, and unsupported or inconclusive cases are explicitly
 unverified.
 
-Claude Code `settings.json` and OpenCode `opencode.json` are parsed as
-JSON/JSONC only when nested at most 64 containers deep (the root counts as one);
-deeper settings are treated as malformed on every Python version, and brackets
-inside comments or strings do not count.
+**Checkout only:** Claude Code `settings.json` and OpenCode `opencode.json` are
+parsed as JSON/JSONC only when nested at most 64 containers deep (the root
+counts as one); deeper settings are treated as malformed on every Python
+version, and brackets inside comments or strings do not count.
 
 ## Exit codes and CI use
 
@@ -173,8 +203,9 @@ skill-lens doctor --fail-on error
 | `0` | The command completed and no configured threshold was reached. |
 | `1` | Findings reached the configured threshold. |
 | `2` | Bad usage or a user-actionable input or output error. |
+| `3` | Reserved for an unexpected internal fault; never used for normal findings or bad input. |
 
-Doctor also checks the Agent Skills standard (`name` format and folder match
+**Checkout only:** Doctor also checks the Agent Skills standard (`name` format and folder match
 are informational; descriptions over 1,024 characters are warnings), reports
 clear local file references that point to missing skill files, and adds
 observational notes for always-shadowed copies, uneven symlink farms and
@@ -182,17 +213,11 @@ identical copies with different names. Codex keeps its existing approximate
 8,000-character context-budget warning. Claude Code is checked for a fixed
 listing budget only when `SLASH_COMMAND_TOOL_CHAR_BUDGET` is set to a positive
 character count (in the environment or `settings.json` `env`); its default
-budget scales with context and is not guessed. Antigravity and Qoder, the
-planned Gemini CLI and Kiro IDE entries, and agents with no actionable
-documented character threshold, get no numeric budget warning. Budget
-suggestions and `doctor --suggest` can name the longest counted descriptions to
-shorten first; the findings themselves always state what was counted without
-claiming which skills an agent removed.
-
-Claude Code `settings.json` and OpenCode `opencode.json` are parsed as
-JSON/JSONC only when nested at most 64 containers deep (the root counts as one);
-deeper settings are treated as malformed on every Python version, and brackets
-inside comments or strings do not count.
+budget scales with context and is not guessed. Antigravity, Qoder, Gemini CLI,
+Kiro IDE and any agent without an actionable documented character threshold get
+no numeric budget warning. Budget suggestions and `doctor --suggest` can name
+the longest counted descriptions to shorten first; the findings themselves
+always state what was counted without claiming which skills an agent removed.
 
 ## Windows notes
 
