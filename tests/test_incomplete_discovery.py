@@ -284,22 +284,38 @@ def test_doctor_does_not_guess_permission_for_an_io_failure(
     assert "permissions" not in finding.message
 
 
-@pytest.mark.skipif(running_as_root(), reason="root bypasses file permissions")
-def test_doctor_does_not_claim_unverified_nested_roots_exist(mock_home: Path) -> None:
+def test_doctor_does_not_claim_unverified_nested_roots_exist(
+    mock_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     home = mock_home.resolve()
     parent = home / ".pi"
     parent.mkdir()
-    deny_read(parent)
-    try:
-        report = build_doctor_report(home, home)
-    finally:
-        restore_read(parent, 0o755)
-
-    findings = [item for item in report.findings if item.code == "unreadable_root"]
-    assert {item.path for item in findings} == {
+    expected_paths = {
         str(parent / "agent" / "skills"),
         str(parent / "skills"),
     }
+
+    normal_report = build_doctor_report(home, home)
+    normal_findings = [item for item in normal_report.findings if item.code == "unreadable_root"]
+    assert not any(item.path in expected_paths for item in normal_findings)
+
+    original_stat = os.stat
+
+    def fail_nested_root_stat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        try:
+            candidate = os.fsdecode(os.fspath(path))
+        except TypeError:
+            return original_stat(path, *args, **kwargs)
+        if candidate in expected_paths:
+            raise PermissionError(errno.EACCES, "injected nested-root stat denial", candidate)
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", fail_nested_root_stat)
+    report = build_doctor_report(home, home)
+
+    findings = [item for item in report.findings if item.code == "unreadable_root"]
+    assert {item.path for item in findings} == expected_paths
+    assert all(item.detail == "permission_denied" for item in findings)
     assert all("exists but" not in item.message for item in findings)
     assert all("cannot be read (" in item.message for item in findings)
     assert all("-- skills there are invisible to Skill Lens." in item.message for item in findings)
