@@ -42,3 +42,9 @@ Only change `skill_lens/core/discovery.py` and relevant tests in `tests/test_dis
 ## Review Decisions
 
 Accepted by the coordinator under the owner's single-reviewer instruction. Both marker types reproduced the issue on the PR base. Guard before probing rather than discarding results afterward: filtering would still inspect the parent. Do not substitute the home directory for an explicit sandbox: that would change ordinary project lookup. Keep settings code unchanged because its separate path plan already bounds project ancestors. Require a direct boundary assertion at the ceiling so a global skill cannot mask a broken project lookup.
+
+## Execution Receipt
+
+Raycast Agents (Auto): one implementation task as planned, no additional launches. The coordinator requested GPT-6 Luna Max via the active ChatGPT subscription's exact model ID with Max effort. Raycast accepted the dispatch. Separate worker configuration and provider-side confirmation were unavailable. The task took about ten minutes. Token counts were unavailable.
+
+Baseline: 2,418 passed, 12 skipped. The implementer reported 84 focused passes and confirmed that removing the guard broke six of nine new cases. The coordinator reviewed the discovery change, the tests and the settings and discovery callers. Discovery normalizes the working directory before selecting an inclusive ancestor list, and project settings have their own ceiling. The change does not alter link policy. Final verification results belong in the pull request.
