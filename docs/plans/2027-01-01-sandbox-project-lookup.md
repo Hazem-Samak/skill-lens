@@ -6,7 +6,7 @@ Authorization: The owner requested a fix for [#69](https://github.com/Hazem-Sama
 
 Roster: Raycast Agents, ChatGPT subscription. Coordinator and sole reviewer: GPT-6.3 Astra High (requested, active model confirmed by Raycast, effort not independently exposed). Implementer: GPT-6 Luna Max (requested, catalog supports Max, dispatch evidence pending). Both are GPT models, as selected by the owner. Provider-side execution not independently verified.
 
-Reference: pending
+Reference: 5e00df8b5046ea09c646323a8c82b0338a98e9aa
 
 Risk and review: High, because project path selection governs reads. Coordinator checks scope, compatibility, and whether tests detect forbidden probes as well as leaked results. No separate critic tasks under the owner's exception.
 
