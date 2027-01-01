@@ -522,13 +522,15 @@ def test_shared_unreadable_root_probe_reused_and_diagnostics_replayed(
         "a2": _agent("a2", _root("r2", ".shared/skills")),
     }
     unreadable_calls: list[Path] = []
-    orig_unreadable = discovery_module._unreadable
+    orig_listdir = discovery_module.os.listdir
 
-    def tracking_unreadable(path: Path) -> bool:
-        unreadable_calls.append(path)
-        return orig_unreadable(path)
+    def denied_listdir(path: Path) -> list[str]:
+        if path == base:
+            unreadable_calls.append(path)
+            raise PermissionError("injected root-list denial")
+        return orig_listdir(path)
 
-    monkeypatch.setattr(discovery_module, "_unreadable", tracking_unreadable)
+    monkeypatch.setattr(discovery_module.os, "listdir", denied_listdir)
     try:
         index = discover(home, home, registry)
     finally:
@@ -551,19 +553,19 @@ def test_root_probe_errors_are_not_cached(mock_home: Path, monkeypatch: pytest.M
         "a1": _agent("a1", _root("r1", ".shared/skills")),
         "a2": _agent("a2", _root("r2", ".shared/skills")),
     }
-    orig_unreadable = discovery_module._unreadable
-    calls = 0
+    orig_listdir = discovery_module.os.listdir
+    calls: list[Path] = []
 
-    def flaky_unreadable(path: Path) -> bool:
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            raise OSError("transient probe failure")
-        return orig_unreadable(path)
+    def flaky_listdir(path: Path) -> list[str]:
+        if path == base:
+            calls.append(path)
+            if len(calls) == 1:
+                raise OSError("transient probe failure")
+        return orig_listdir(path)
 
-    monkeypatch.setattr(discovery_module, "_unreadable", flaky_unreadable)
+    monkeypatch.setattr(discovery_module.os, "listdir", flaky_listdir)
     index = discover(home, home, registry)
-    assert calls == 2
+    assert calls[:2] == [base, base]
     assert len(index.entries) == 1
     entry = index.entries[0]
     assert entry.name == "skill"

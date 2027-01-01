@@ -46,3 +46,13 @@ In discovery, project candidate filtering and root probes can discard errors, di
 Accepted under the owner's sole-reviewer instruction. A scan-only fix or a warning for the whole recursive root would not preserve unrelated removals. Report the failed group itself when known. Keep the four-argument project root expansion interface used by test isolation. Preserve genuine missing-root behavior and per-agent error replay. Existing saved-report path matching already handles incomplete subtrees, so comparison changes are not planned.
 
 Baseline reuse under implementation loop step 1: the verified #70 head and merged main have identical Git tree ID `efdabfce9d5289fa2df50b593e861b367810cbff`. The same session's Python 3.11.16 environment, commands, file checksums and logs were checked. Baseline: 2,434 passed, 12 skipped, 90.76% coverage, type, lint, formatting and lock checks passed. Only this plan is added before implementation.
+
+## Execution Receipt
+
+Raycast accepted two launches using the active subscription's exact GPT-6 Luna ID with Max effort. The first implemented the plan. The second corrected the coordinator's findings because the original session could not resume after reaching its transcript limit. Both finished. Separate worker settings and provider confirmation were unavailable. About 49 minutes elapsed from the reference commit to the correction report. Token counts were unavailable.
+
+The implementer reported that disabling the failed-root guard broke the parent test and dropping walk errors broke the standard and OpenCode cases. Both mutations were restored. The first focused run had 299 passes and 11 skips. The correction run had 258 passes and 6 skips on a different selection.
+
+The coordinator reproduced three issues: a temporary listing failure lost its cause, a failed path check prevented another agent from retrying, and Doctor claimed a hidden folder existed without evidence. The three new regressions failed before correction. After correction the coordinator verified that the second agent found the skill after either temporary failure, only the first agent reported the original error, and Doctor no longer asserted existence.
+
+In separate saved-report checks, blocking the Claude parent, the Claude root or a nested Pi group gave warning exit 1 and an unverified hidden skill. A genuine removal and addition remained visible, including beside the blocked Pi group. Final suite results belong in the pull request.

@@ -433,15 +433,35 @@ def _unreadable_findings(index: DiscoveryIndex | FrozenDiscoveryIndex) -> list[D
                 )
             )
             continue
+        display_path = paths.display(root.path)
+        if root.detail == ERR_PERMISSION_DENIED:
+            message = (
+                f"{root.agent_id}'s search path '{display_path}' "
+                f"cannot be read ({unreadable_cause()}) "
+                "-- skills there are invisible to Skill Lens."
+            )
+        elif root.detail == "disappeared":
+            message = (
+                f"{root.agent_id}'s search path '{display_path}' "
+                "could not be checked because the path disappeared during discovery "
+                "-- skills there may be invisible to Skill Lens."
+            )
+        elif root.detail == "io":
+            message = (
+                f"{root.agent_id}'s search path '{display_path}' "
+                "could not be checked because an I/O error occurred "
+                "-- skills there may be invisible to Skill Lens."
+            )
+        else:
+            message = (
+                f"{root.agent_id}'s search path '{display_path}' "
+                "could not be checked completely -- skills there may be invisible to Skill Lens."
+            )
         findings.append(
             DoctorFinding(
                 code="unreadable_root",
                 severity=Severity.WARNING,
-                message=(
-                    f"{root.agent_id}'s search path '{paths.display(root.path)}' "
-                    f"exists but cannot be read ({unreadable_cause()}) "
-                    "-- skills there are invisible to Skill Lens."
-                ),
+                message=message,
                 rule_id="doctor_tcc",
                 evidence=Evidence.EMPIRICAL,
                 path=root.path,
