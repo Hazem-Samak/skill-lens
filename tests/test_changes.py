@@ -799,12 +799,14 @@ def test_changes_incomplete_current_root_suppresses_removed_coverage_and_fixed(
     remove_link(grok_alias)
     make_skill(home / ".codex" / "skills" / "bad-fixed", "bad-fixed", "Fixed.")
     make_skill(home / ".codex" / "skills" / "added", "added", "Added.")
-    original_unreadable = discovery_module._unreadable
+    original_listdir = discovery_module.os.listdir
 
-    def denied(path: Path) -> bool:
-        return path == claude_root or original_unreadable(path)
+    def denied_listdir(path: Path) -> list[str]:
+        if path == claude_root:
+            raise PermissionError("injected root-list denial")
+        return original_listdir(path)
 
-    monkeypatch.setattr(discovery_module, "_unreadable", denied)
+    monkeypatch.setattr(discovery_module.os, "listdir", denied_listdir)
     report = run_changes(
         saved,
         cwd=project,
@@ -883,13 +885,15 @@ def test_changes_incomplete_root_hides_symlink_alias_and_its_findings_both_direc
     saved = home / "saved.json"
     saved.write_text(json.dumps(baseline.to_dict()), encoding="utf-8")
     shutil.rmtree(home / ".codex" / "skills" / "gone")
-    original_unreadable = discovery_module._unreadable
+    original_listdir = discovery_module.os.listdir
 
-    def denied(path: Path) -> bool:
-        return path == claude_root or original_unreadable(path)
+    def denied_listdir(path: Path) -> list[str]:
+        if path == claude_root:
+            raise PermissionError("injected root-list denial")
+        return original_listdir(path)
 
     with monkeypatch.context() as patch:
-        patch.setattr(discovery_module, "_unreadable", denied)
+        patch.setattr(discovery_module.os, "listdir", denied_listdir)
         report = run_changes(
             saved,
             cwd=project,
@@ -908,7 +912,7 @@ def test_changes_incomplete_root_hides_symlink_alias_and_its_findings_both_direc
     )
 
     with monkeypatch.context() as patch:
-        patch.setattr(discovery_module, "_unreadable", denied)
+        patch.setattr(discovery_module.os, "listdir", denied_listdir)
         denied_baseline = build_report(
             home, project, generated_at=BASELINE_AT, platform_text=PLATFORM
         )
@@ -946,13 +950,15 @@ def test_changes_incomplete_saved_root_suppresses_added_and_new_findings(
         "---\nname: hidden-bad\n---\n# missing description\n",
     )
     make_skill(home / ".codex" / "skills" / "gone", "gone", "Gone.")
-    original_unreadable = discovery_module._unreadable
+    original_listdir = discovery_module.os.listdir
 
-    def denied(path: Path) -> bool:
-        return path == claude_root or original_unreadable(path)
+    def denied_listdir(path: Path) -> list[str]:
+        if path == claude_root:
+            raise PermissionError("injected root-list denial")
+        return original_listdir(path)
 
     with monkeypatch.context() as patch:
-        patch.setattr(discovery_module, "_unreadable", denied)
+        patch.setattr(discovery_module.os, "listdir", denied_listdir)
         baseline = build_report(home, project, generated_at=BASELINE_AT, platform_text=PLATFORM)
     assert any(item["detail"] == "permission_denied" for item in baseline.scan["unreadable"])
     saved = home / "saved.json"

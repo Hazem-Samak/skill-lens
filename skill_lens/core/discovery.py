@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import codecs
 import os
+import stat
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -740,11 +741,103 @@ def _directories_for_root(
     for directory in _ancestor_dirs(cwd, boundary):
         candidate = directory / root.path
         try:
-            if candidate.exists() or is_link(candidate):
+            os.stat(candidate)
+        except (FileNotFoundError, NotADirectoryError):
+            if is_link(candidate):
                 results.append((candidate, directory != boundary))
         except OSError:
-            continue
+            # Preserve candidates whose parent is inaccessible. The root probe
+            # below can then report the configured path instead of hiding it.
+            results.append((candidate, directory != boundary))
+        else:
+            results.append((candidate, directory != boundary))
     return results
+
+
+def _error_detail(error: OSError) -> str:
+    if isinstance(error, PermissionError):
+        return ERR_PERMISSION_DENIED
+    if isinstance(error, FileNotFoundError):
+        return "disappeared"
+    return "io"
+
+
+def _probe_root(base: Path) -> tuple[str, str | None]:
+    """Probe a configured root without relying on error-swallowing Path predicates."""
+    try:
+        info = os.stat(base)
+    except (FileNotFoundError, NotADirectoryError):
+        return ("ready", None) if is_link(base) else ("missing", None)
+    except PermissionError as error:
+        # A failed stat can be caused by an inaccessible parent. Keep this
+        # result retryable instead of caching it as a known unreadable root.
+        return "error", _error_detail(error)
+    except OSError as error:
+        return "error", _error_detail(error)
+
+    if not stat.S_ISDIR(info.st_mode):
+        return "missing", None
+    try:
+        linked = is_link(base)
+    except OSError as error:
+        return "error", _error_detail(error)
+    if linked:
+        return "ready", None
+
+    try:
+        os.listdir(base)
+    except PermissionError as error:
+        # Unlike a failed stat, this confirms that the root itself cannot be
+        # listed. It is safe to reuse this result for another agent.
+        return "unreadable", _error_detail(error)
+    except OSError as error:
+        return "error", _error_detail(error)
+    return "ready", None
+
+
+def _record_unreadable_path(
+    collector: list[UnreadableRoot] | None,
+    agent_id: str,
+    root: AgentRoot | None,
+    base: Path,
+    error: OSError,
+) -> None:
+    if collector is None or root is None:
+        return
+    filename = error.filename
+    affected = base
+    if isinstance(filename, (str, os.PathLike)) and filename:
+        candidate = Path(filename)
+        affected = candidate if candidate.is_absolute() else base / candidate
+    _record_unreadable_detail(collector, agent_id, root, affected, _error_detail(error))
+
+
+def _record_unreadable_detail(
+    collector: list[UnreadableRoot] | None,
+    agent_id: str,
+    root: AgentRoot | None,
+    path: Path,
+    detail: str,
+) -> None:
+    if collector is None or root is None:
+        return
+    if any(
+        item.agent_id == agent_id
+        and item.root_id == root.id
+        and item.path == str(path)
+        and item.detail == detail
+        for item in collector
+    ):
+        return
+    collector.append(
+        UnreadableRoot(
+            agent_id=agent_id,
+            root_id=root.id,
+            path=str(path),
+            detail=detail,
+            display_path=paths.display(path),
+        )
+    )
 
 
 # --- Entrypoint listing ----------------------------------------------------
@@ -1091,6 +1184,8 @@ def _list_entries(
     *,
     cancelled: Callable[[], bool] | None = None,
     root: AgentRoot | None = None,
+    agent_id: str = "",
+    unreadable_collector: list[UnreadableRoot] | None = None,
     max_prefix_bytes: int | None = None,
     strict_qualification: bool = True,
     read_cache: DiscoveryReadCache | None = None,
@@ -1104,7 +1199,8 @@ def _list_entries(
     check_cancelled(cancelled)
     try:
         children = sorted(base.iterdir(), key=lambda p: p.name)
-    except OSError:
+    except OSError as error:
+        _record_unreadable_path(unreadable_collector, agent_id, root, base, error)
         return []
 
     fmt = root.entry_format if root is not None else EntryFormat.DIRECTORY
@@ -1196,6 +1292,20 @@ def _record_truncation(
         )
 
 
+def _replay_listing_issues(
+    collector: list[UnreadableRoot],
+    agent_id: str,
+    root: AgentRoot,
+    issues: Sequence[tuple[str, str]],
+) -> None:
+    for path_text, detail in issues:
+        path = Path(path_text)
+        if detail == "depth_limit_truncated":
+            _record_truncation(collector, agent_id, root, path)
+        else:
+            _record_unreadable_detail(collector, agent_id, root, path, detail)
+
+
 def _is_pi_root(root: AgentRoot | None) -> bool:
     """Whether a root uses Pi's stop-at-SKILL.md recursive discovery semantics."""
     return root is not None and (
@@ -1249,11 +1359,15 @@ def _list_recursive_entries(
     found: list[tuple[Path, bool]] = []
     base_depth = len(base.parts)
 
+    def walk_error(error: OSError) -> None:
+        _record_unreadable_path(truncated_collector, agent_id, root, base, error)
+
     # 1. OpenCode V2 discovery
     if fmt == EntryFormat.OPENCODE_V2:
         try:
             root_children = sorted(base.iterdir(), key=lambda p: p.name)
-        except OSError:
+        except OSError as error:
+            _record_unreadable_path(truncated_collector, agent_id, root, base, error)
             return []
         for child in root_children:
             check_cancelled(cancelled)
@@ -1274,7 +1388,7 @@ def _list_recursive_entries(
                 found.append((child, True))
 
         visited_real: set[Path] = set()
-        for dirpath, dirnames, filenames in walk(base):
+        for dirpath, dirnames, filenames in walk(base, onerror=walk_error):
             check_cancelled(cancelled)
             current = Path(dirpath)
             try:
@@ -1329,7 +1443,8 @@ def _list_recursive_entries(
     if _is_pi_root(root):
         try:
             root_children = sorted(base.iterdir(), key=lambda p: p.name)
-        except OSError:
+        except OSError as error:
+            _record_unreadable_path(truncated_collector, agent_id, root, base, error)
             return []
         for child in root_children:
             check_cancelled(cancelled)
@@ -1370,7 +1485,7 @@ def _list_recursive_entries(
                 found.append((child, True))
 
         visited_real_pi: set[Path] = set()
-        for dirpath, dirnames, filenames in walk(base):
+        for dirpath, dirnames, filenames in walk(base, onerror=walk_error):
             check_cancelled(cancelled)
             current = Path(dirpath)
             try:
@@ -1431,7 +1546,7 @@ def _list_recursive_entries(
         return found
 
     # 3. Standard recursive roots
-    for dirpath, dirnames, _filenames in walk(base):
+    for dirpath, dirnames, _filenames in walk(base, onerror=walk_error):
         check_cancelled(cancelled)
         current = Path(dirpath)
         if current == base:
@@ -1453,6 +1568,8 @@ def _list_recursive_entries(
                     current,
                     cancelled=cancelled,
                     root=root,
+                    agent_id=agent_id,
+                    unreadable_collector=truncated_collector,
                     max_prefix_bytes=max_prefix_bytes,
                     strict_qualification=strict_qualification,
                     read_cache=read_cache,
@@ -1653,10 +1770,10 @@ def discover(
     pending: list[_PendingEntry] = []
     built_payloads: dict[str, _BuiltPayload] = {}
     boundaries: dict[str, Path | None] = {}
-    probe_cache: dict[str, str] = {}
+    probe_cache: dict[str, tuple[str, str | None]] = {}
     listing_cache: dict[
         tuple[str, bool, EntryFormat, bool, int | None, bool],
-        tuple[list[tuple[Path, bool]], bool],
+        tuple[list[tuple[Path, bool]], tuple[tuple[str, str], ...]],
     ] = {}
 
     seen: set[tuple[str, str, str]] = set()
@@ -1672,35 +1789,24 @@ def discover(
             for base, nested in _directories_for_root(home, cwd, root, boundary):
                 check_cancelled(cancelled)
                 base_key = str(base)
-                probe_status: str | None = None if budgeted else probe_cache.get(base_key)
-                if probe_status is None:
-                    try:
-                        if not base.exists() and not is_link(base):
-                            probe_status = "missing"
-                        elif base.is_dir() and not is_link(base) and _unreadable(base):
-                            probe_status = "unreadable"
-                        else:
-                            probe_status = "ready"
-                    except OSError:
-                        # The root, or a parent directory, cannot be inspected --
-                        # e.g. a nested root under a TCC-blocked parent. The blocked
-                        # parent is recorded as unreadable on its own pass; skip
-                        # this one rather than letting a stat behind it abort the
-                        # whole walk (Python 3.11-3.13 re-raise PermissionError from
-                        # ``exists``/``is_dir``; 3.14 swallows it). Never cache this
-                        # outcome, so each agent/root gets its own probe attempt.
-                        probe_status = "error"
+                probe_result: tuple[str, str | None] | None = (
+                    None if budgeted else probe_cache.get(base_key)
+                )
+                if probe_result is None:
+                    probe_status, probe_detail = _probe_root(base)
                     if not budgeted and probe_status != "error":
-                        probe_cache[base_key] = probe_status
-                if probe_status == "missing" or probe_status == "error":
+                        probe_cache[base_key] = (probe_status, probe_detail)
+                else:
+                    probe_status, probe_detail = probe_result
+                if probe_status == "missing":
                     continue
-                if probe_status == "unreadable":
+                if probe_status in ("unreadable", "error"):
                     index.unreadable_roots.append(
                         UnreadableRoot(
                             agent_id=agent.id,
                             root_id=root.id,
                             path=str(base),
-                            detail=ERR_PERMISSION_DENIED,
+                            detail=probe_detail or "io",
                             display_path=paths.display(base),
                         )
                     )
@@ -1722,6 +1828,8 @@ def discover(
                             base,
                             cancelled=cancelled,
                             root=root,
+                            agent_id=agent.id,
+                            unreadable_collector=index.unreadable_roots,
                             max_prefix_bytes=qualification_bytes,
                             read_cache=read_cache,
                         )
@@ -1737,36 +1845,35 @@ def discover(
                     )
                     cached_listing = listing_cache.get(listing_key)
                     if cached_listing is not None:
-                        listing, truncated = cached_listing
-                        if truncated:
-                            _record_truncation(index.unreadable_roots, agent.id, root, base)
+                        listing, issues = cached_listing
+                        _replay_listing_issues(index.unreadable_roots, agent.id, root, issues)
                     else:
-                        truncated = False
+                        local_issues: list[UnreadableRoot] = []
                         if recursive:
-                            local_truncated: list[UnreadableRoot] = []
                             listing = _list_recursive_entries(
                                 base,
                                 cancelled=cancelled,
                                 root=root,
-                                truncated_collector=local_truncated,
+                                truncated_collector=local_issues,
                                 agent_id=agent.id,
                                 max_prefix_bytes=qualification_bytes,
                                 strict_qualification=strict_qualification,
                                 read_cache=read_cache,
                             )
-                            truncated = bool(local_truncated)
-                            if truncated:
-                                _record_truncation(index.unreadable_roots, agent.id, root, base)
                         else:
                             listing = _list_entries(
                                 base,
                                 cancelled=cancelled,
                                 root=root,
+                                agent_id=agent.id,
+                                unreadable_collector=local_issues,
                                 max_prefix_bytes=qualification_bytes,
                                 strict_qualification=strict_qualification,
                                 read_cache=read_cache,
                             )
-                        listing_cache[listing_key] = (listing, truncated)
+                        issues = tuple((item.path, item.detail) for item in local_issues)
+                        _replay_listing_issues(index.unreadable_roots, agent.id, root, issues)
+                        listing_cache[listing_key] = (listing, issues)
                 for entrypoint, is_file in listing:
                     check_cancelled(cancelled)
                     key = (agent.id, root.id, str(entrypoint))

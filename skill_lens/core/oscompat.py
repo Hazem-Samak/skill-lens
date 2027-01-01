@@ -197,7 +197,10 @@ def prune_junctions(
 
 
 def walk(
-    top: str | os.PathLike[str], platform: str = sys.platform
+    top: str | os.PathLike[str],
+    platform: str = sys.platform,
+    *,
+    onerror: Callable[[OSError], None] | None = None,
 ) -> Iterator[tuple[str, list[str], list[str]]]:
     """:func:`os.walk` that, on Windows, does not descend junctions either.
 
@@ -207,9 +210,9 @@ def walk(
     metadata cannot be read is pruned the same way, so no walk guesses at an
     unknown target.
     """
-    for dirpath, dirnames, filenames in os.walk(top):
+    for dirpath, dirnames, filenames in os.walk(top, onerror=onerror):
         yield dirpath, dirnames, filenames
-        prune_junctions(dirpath, dirnames, platform)
+        prune_junctions(dirpath, dirnames, platform, onerror=onerror)
 
 
 # --- Home folder ---------------------------------------------------------------
