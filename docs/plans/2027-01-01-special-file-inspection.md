@@ -46,3 +46,11 @@ In `skill_lens/core/hasher.py`, `iter_files` lists support files. Both `hash_fil
 Accepted by the coordinator. The reproducible waits are in both fingerprint readers, not in the byte limit or the parser. A file-type check alone leaves a gap if a regular file is replaced with a pipe between checking and opening. Require nonblocking open and handle validation on POSIX. Rejecting all links or filtering the listing would break the specification's regular-link behavior or produce a misleading complete hash. Preserve the existing read-only and error checks, including matrix support-file open counts.
 
 Baseline reuse under implementation loop step 1: the merged main tree and the verified #69 head have identical Git tree ID `08094112031fcbefb25586ae52c425163e5b202a`. The same session's macOS Python 3.11.16 virtual environment, commands and checked sources are unchanged. The full run had 2,427 passes, 12 skips, 90.79% coverage and passing type, lint, format and lock checks. The plan is the only new tracked material before implementation.
+
+## Execution Receipt
+
+One implementation task, as planned. Raycast accepted the active subscription's exact GPT-6 Luna ID with Max effort. The worker could not independently verify the configured settings or provider execution. About 20 minutes elapsed from the reference commit to the worker report. Token usage was unavailable.
+
+The worker reported that seven timeout cases failed before the fix and passed afterward, with 319 focused tests passing. Removing the nonblocking flag made the stale-check case time out again. The worker restored the guard.
+
+The coordinator reviewed the two readers, their callers and the test instrumentation. Both readers validate the opened file before reading. The coordinator's separate temporary Claude fixture returned valid JSON from all three commands within their time limits. The healthy hash stayed identical, the affected skill had no hash, and bounded hashing accounted for all 87 bytes read before the pipe. A link to a regular binary file still matched its target in both modes. Final suite results belong in the pull request.
