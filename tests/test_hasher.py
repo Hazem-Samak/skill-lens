@@ -89,16 +89,16 @@ def test_hash_file_binary_reads_once_and_matches_raw_digest(
     data = b"\xff\xfe\x00" + b"Y" * (200 * 1024)
     path.write_bytes(data)
     opens: list[object] = []
-    orig_open = Path.open
+    orig_open = hasher_module._open_regular_file
 
     def tracking_open(self: Path, *args: object, **kwargs: object) -> object:
         if self == path:
-            opens.append(args[0] if args else kwargs.get("mode"))
+            opens.append(self)
         return orig_open(self, *args, **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(Path, "open", tracking_open)
+    monkeypatch.setattr(hasher_module, "_open_regular_file", tracking_open)
     assert hash_file(path) == HASH_PREFIX + hashlib.sha256(data).hexdigest()
-    assert opens == ["rb"]
+    assert opens == [path]
 
 
 def test_hash_file_text_reads_once_across_multibyte_boundary(
@@ -108,18 +108,18 @@ def test_hash_file_text_reads_once_across_multibyte_boundary(
     data = b"A" * 65535 + "é\r\n".encode() + b"tail\r"
     path.write_bytes(data)
     opens: list[object] = []
-    orig_open = Path.open
+    orig_open = hasher_module._open_regular_file
 
     def tracking_open(self: Path, *args: object, **kwargs: object) -> object:
         if self == path:
-            opens.append(args[0] if args else kwargs.get("mode"))
+            opens.append(self)
         return orig_open(self, *args, **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(Path, "open", tracking_open)
+    monkeypatch.setattr(hasher_module, "_open_regular_file", tracking_open)
     normalized = data.decode("utf-8").replace("\r\n", "\n")
     expected = HASH_PREFIX + hashlib.sha256(normalized.encode("utf-8")).hexdigest()
     assert hash_file(path) == expected
-    assert opens == ["rb"]
+    assert opens == [path]
 
 
 # --- iter_files ------------------------------------------------------------
@@ -276,7 +276,7 @@ def test_hash_file_cancelled_text(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         def __exit__(self, *args: object) -> object:
             return self._real.__exit__(*args)
 
-    orig_open = Path.open
+    orig_open = hasher_module._open_regular_file
 
     def tracked_open(self: Path, *args: object, **kwargs: object) -> object:
         handle = orig_open(self, *args, **kwargs)
@@ -284,7 +284,7 @@ def test_hash_file_cancelled_text(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
             return TrackingTextFile(handle)
         return handle
 
-    monkeypatch.setattr(Path, "open", tracked_open)
+    monkeypatch.setattr(hasher_module, "_open_regular_file", tracked_open)
 
     def cancel_after_first_text_chunk() -> bool:
         return len(read_chunks) >= 1
@@ -305,7 +305,7 @@ def test_hash_file_cancelled_binary(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         hash_file(path, cancelled=lambda: True)
 
     # Prove one binary pass: one open, one chunk read, then cancellation.
-    open_modes: list[object] = []
+    opened_paths: list[Path] = []
     binary_reads: list[int] = []
 
     class TrackingBinaryFile:
@@ -325,16 +325,16 @@ def test_hash_file_cancelled_binary(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         def __exit__(self, *args: object) -> object:
             return self._real.__exit__(*args)
 
-    orig_open = Path.open
+    orig_open = hasher_module._open_regular_file
 
     def tracked_open(self: Path, *args: object, **kwargs: object) -> object:
         handle = orig_open(self, *args, **kwargs)
         if self == path:
-            open_modes.append(args[0] if args else kwargs.get("mode"))
+            opened_paths.append(self)
             return TrackingBinaryFile(handle)
         return handle
 
-    monkeypatch.setattr(Path, "open", tracked_open)
+    monkeypatch.setattr(hasher_module, "_open_regular_file", tracked_open)
 
     def cancel_after_first_binary_chunk() -> bool:
         return len(binary_reads) >= 1
@@ -342,7 +342,7 @@ def test_hash_file_cancelled_binary(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     with pytest.raises(CaptureCancelled):
         hash_file(path, cancelled=cancel_after_first_binary_chunk)
 
-    assert open_modes == ["rb"], f"Expected a single binary open, got {open_modes}"
+    assert opened_paths == [path], f"Expected a single binary open, got {opened_paths}"
     assert len(binary_reads) == 1, f"Expected exactly 1 binary chunk read, got {len(binary_reads)}"
 
 

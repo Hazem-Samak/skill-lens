@@ -15,9 +15,10 @@ from __future__ import annotations
 import codecs
 import hashlib
 import os
+import stat
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Protocol
+from typing import BinaryIO, Protocol
 
 from skill_lens.core.cancellation import check_cancelled
 from skill_lens.core.oscompat import (
@@ -57,6 +58,28 @@ class PayloadLimitExceeded(Exception):
         self.limit_bytes = limit_bytes
         self.total_bytes = total_bytes
         super().__init__(f"'{path}' read past the {limit_bytes}-byte payload limit")
+
+
+def _open_regular_file(path: Path) -> BinaryIO:
+    """Open a regular file without blocking on a special-file race.
+
+    The initial stat avoids opening known special files. The nonblocking open
+    and descriptor stat close the race where that result became stale. Unlike
+    the installer-record reader, this intentionally follows ordinary symlinks.
+    """
+    if not stat.S_ISREG(path.stat().st_mode):
+        raise OSError(f"not a regular file: {path}")
+    descriptor = os.open(
+        path,
+        os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0),
+    )
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise OSError(f"not a regular file: {path}")
+        return os.fdopen(descriptor, "rb")
+    except BaseException:
+        os.close(descriptor)
+        raise
 
 
 def _is_ignored(relative: Path) -> bool:
@@ -151,7 +174,7 @@ def hash_file(path: Path, *, cancelled: Callable[[], bool] | None = None) -> str
     pending_cr = False
     try:
         check_cancelled(cancelled)
-        with path.open("rb") as handle:
+        with _open_regular_file(path) as handle:
             while True:
                 check_cancelled(cancelled)
                 chunk = handle.read(_CHUNK_SIZE)
@@ -285,7 +308,7 @@ def _hash_file_bounded(
     pending_cr = False
     total = 0
     try:
-        with path.open("rb") as handle:
+        with _open_regular_file(path) as handle:
             while True:
                 check_cancelled(cancelled)
                 chunk = handle.read(min(_CHUNK_SIZE, max_bytes - total + 1))

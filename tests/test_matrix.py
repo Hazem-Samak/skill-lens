@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from rich.console import Console
 
+import skill_lens.core.hasher as hasher_module
 import skill_lens.core.matrix as matrix_module
 from skill_lens.cli import app
 from skill_lens.core.discovery import DiscoveryReadCache, discover
@@ -401,6 +402,13 @@ def test_matrix_reads_each_skill_document_once_across_shapes_and_aliases(
         return original_open(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", tracking_open)
+    original_hash_open = hasher_module._open_regular_file
+
+    def tracking_hash_open(path: Path) -> Any:
+        opens[os.path.realpath(str(path))] += 1
+        return original_hash_open(path)
+
+    monkeypatch.setattr(hasher_module, "_open_regular_file", tracking_hash_open)
     report = build_matrix_report(home, nested_cwd, registry=load_registry())
     assert {row.name for row in report.rows} >= {
         "shared",
@@ -448,11 +456,19 @@ def test_matrix_shares_embedded_document_reads_in_either_discovery_order(
         )
 
     original_open = Path.open
+    original_hash_open = hasher_module._open_regular_file
 
     def tracked_open(opens: Counter[str]) -> Any:
         def open_path(self: Path, *args: Any, **kwargs: Any) -> Any:
             opens[os.path.realpath(str(self))] += 1
             return original_open(self, *args, **kwargs)
+
+        return open_path
+
+    def tracked_hash_open(opens: Counter[str]) -> Any:
+        def open_path(path: Path) -> Any:
+            opens[os.path.realpath(str(path))] += 1
+            return original_hash_open(path)
 
         return open_path
 
@@ -473,6 +489,7 @@ def test_matrix_shares_embedded_document_reads_in_either_discovery_order(
         opens: Counter[str] = Counter()
         with monkeypatch.context() as patch:
             patch.setattr(Path, "open", tracked_open(opens))
+            patch.setattr(hasher_module, "_open_regular_file", tracked_hash_open(opens))
             report = build_matrix_report(
                 home,
                 project,
@@ -521,11 +538,19 @@ def test_matrix_shares_qualified_standalone_document_reads_in_either_order(
         )
 
     original_open = Path.open
+    original_hash_open = hasher_module._open_regular_file
 
     def tracked_open(opens: Counter[str]) -> Any:
         def open_path(self: Path, *args: Any, **kwargs: Any) -> Any:
             opens[os.path.realpath(str(self))] += 1
             return original_open(self, *args, **kwargs)
+
+        return open_path
+
+    def tracked_hash_open(opens: Counter[str]) -> Any:
+        def open_path(path: Path) -> Any:
+            opens[os.path.realpath(str(path))] += 1
+            return original_hash_open(path)
 
         return open_path
 
@@ -557,6 +582,7 @@ def test_matrix_shares_qualified_standalone_document_reads_in_either_order(
         opens: Counter[str] = Counter()
         with monkeypatch.context() as patch:
             patch.setattr(Path, "open", tracked_open(opens))
+            patch.setattr(hasher_module, "_open_regular_file", tracked_hash_open(opens))
             report = build_matrix_report(
                 home,
                 project,

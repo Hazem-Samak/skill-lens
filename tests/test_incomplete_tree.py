@@ -23,6 +23,7 @@ import pytest
 from rich.console import Console
 from typer.testing import CliRunner
 
+import skill_lens.core.hasher as hasher_module
 from skill_lens.cli import app
 from skill_lens.core.compare import build_compare_report
 from skill_lens.core.diff import build_diff_report
@@ -200,14 +201,14 @@ def test_denied_file_raises_incomplete_tree_error(
     secret_file = assets_dir / "secret.txt"
     secret_file.write_text("secret payload\n")
 
-    orig_open = Path.open
+    orig_open = hasher_module._open_regular_file
 
     def guarded_open(self: Path, *args: Any, **kwargs: Any):
         if self.resolve() == secret_file.resolve():
             raise PermissionError(13, "Permission denied", str(secret_file))
         return orig_open(self, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "open", guarded_open)
+    monkeypatch.setattr(hasher_module, "_open_regular_file", guarded_open)
 
     files = iter_files(skill_dir)
     assert Path("assets/secret.txt") in files
@@ -241,14 +242,14 @@ def test_disappeared_file_raises_incomplete_tree_error(
     data_file = assets_dir / "data.txt"
     data_file.write_text("transient payload\n")
 
-    orig_open = Path.open
+    orig_open = hasher_module._open_regular_file
 
     def disappearing_open(self: Path, *args: Any, **kwargs: Any):
         if self.resolve() == data_file.resolve():
             raise FileNotFoundError(2, "No such file or directory", str(data_file))
         return orig_open(self, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "open", disappearing_open)
+    monkeypatch.setattr(hasher_module, "_open_regular_file", disappearing_open)
 
     with pytest.raises(IncompleteTreeError) as exc_info:
         hash_path(skill_dir)
@@ -278,14 +279,14 @@ def test_io_error_file_raises_incomplete_tree_error(
     data_file = assets_dir / "data.txt"
     data_file.write_text("corrupted payload\n")
 
-    orig_open = Path.open
+    orig_open = hasher_module._open_regular_file
 
     def broken_open(self: Path, *args: Any, **kwargs: Any):
         if self.resolve() == data_file.resolve():
             raise OSError(5, "Input/output error", str(data_file))
         return orig_open(self, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "open", broken_open)
+    monkeypatch.setattr(hasher_module, "_open_regular_file", broken_open)
 
     with pytest.raises(IncompleteTreeError) as exc_info:
         hash_path(skill_dir)
