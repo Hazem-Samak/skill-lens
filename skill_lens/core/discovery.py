@@ -643,7 +643,21 @@ def find_walk_boundary(cwd: Path, kind: str, *, home: Path | None = None) -> Pat
     The user's own home is never treated as a workspace: scanning the home as
     cwd must keep its ``.agents/skills`` library user-scoped, not re-label it
     as project-scoped through a second workspace root.
+
+    When an explicit sandbox is active, marker lookup is limited to ``cwd`` up
+    to and including that sandbox. A starting directory outside the sandbox has
+    no project boundary for this scan.
     """
+    sandbox = paths.get_sandbox()
+    if sandbox is not None:
+        try:
+            cwd.relative_to(sandbox)
+        except ValueError:
+            return None
+        directories = _ancestor_dirs(cwd, sandbox)
+    else:
+        directories = [cwd, *cwd.parents]
+
     if kind == "workspace_root":
         effective_home = home if home is not None else paths.home()
         try:
@@ -654,7 +668,7 @@ def find_walk_boundary(cwd: Path, kind: str, *, home: Path | None = None) -> Pat
                 return None
         return cwd
     markers = (".git",) if kind != "project_root_markers" else (".git", "pyproject.toml")
-    for directory in (cwd, *cwd.parents):
+    for directory in directories:
         for marker in markers:
             if (directory / marker).exists():
                 return directory
