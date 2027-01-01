@@ -6,7 +6,7 @@ Authorization: The owner requested [#68](https://github.com/Hazem-Samak/skill-le
 
 Roster: Raycast Agents (Auto), active ChatGPT subscription. GPT-6.3 Astra High is coordinator and sole plan and implementation reviewer. GPT-6 Luna Max implements. The owner carried forward the same GPT-family, single-reviewer exception for this mission. The catalog confirms active Astra and Luna Max availability, not coordinator effort or provider-side execution. Dispatch pending.
 
-Reference: pending
+Reference: d6d631d187559f24d9ba4dad1b8a2a952bd2004a
 
 Risk and review: High. Access failures affect discovery, shared results, warning exits and saved comparisons. The coordinator checks failed paths, unaffected results and compatibility across platforms in place of separate critics.
 
