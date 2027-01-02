@@ -210,6 +210,33 @@ def test_sandbox_refuses_an_outside_cwd_for_why_too(mock_home: Path, tmp_path: P
     assert "sandbox" in (result.stdout + result.stderr).lower()
 
 
+def test_cwd_must_exist_and_be_a_directory(mock_home: Path, tmp_path: Path) -> None:
+    """An explicit ``--cwd`` that is missing or a file is refused before discovery."""
+    def squashed(text: str) -> str:
+        # The error panel wraps (and splits) long words at narrow widths.
+        return "".join(ch for ch in text if not ch.isspace() and ch not in "│╭╮╰╯─")
+
+    missing = mock_home / "missing"
+    result = runner.invoke(app, ["scan", "--cwd", str(missing), "--json"])
+    assert result.exit_code == 2
+    assert "--cwddoesnotexist" in squashed(result.stderr)
+    assert "{" not in result.stdout
+
+    a_file = mock_home / "afile"
+    a_file.write_text("not a directory", encoding="utf-8")
+    result = runner.invoke(app, ["scan", "--cwd", str(a_file), "--json"])
+    assert result.exit_code == 2
+    assert "--cwdisnotadirectory" in squashed(result.stderr)
+    assert "{" not in result.stdout
+
+    result = runner.invoke(
+        app,
+        ["scan", "--sandbox", str(mock_home), "--cwd", str(mock_home / "missing"), "--json"],
+    )
+    assert result.exit_code == 2
+    assert "doesnotexist" in squashed(result.stderr)
+
+
 def test_relative_cwd_stays_inside_the_sandbox(mock_home: Path, monkeypatch) -> None:
     """A relative ``--cwd`` is home-relative under a sandbox, not process-relative.
 

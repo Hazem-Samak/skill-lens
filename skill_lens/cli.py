@@ -268,13 +268,29 @@ def _effective_cwd(cwd: Path | None, sandbox: Path | None) -> Path:
             expanded = expand_user(Path(cwd))
             resolved = expanded.resolve() if expanded.is_absolute() else (base / expanded).resolve()
         _assert_inside_sandbox(resolved, effective_sb)
+        if cwd is not None:
+            _assert_cwd_directory(resolved)
         return resolved
 
     base = paths.terminal_cwd().resolve()
     if cwd is None:
         return base
     expanded = expand_user(Path(cwd))
-    return expanded.resolve() if expanded.is_absolute() else (base / expanded).resolve()
+    resolved = expanded.resolve() if expanded.is_absolute() else (base / expanded).resolve()
+    _assert_cwd_directory(resolved)
+    return resolved
+
+
+def _assert_cwd_directory(cwd: Path) -> None:
+    """Refuse an explicit ``--cwd`` that is missing or not a directory.
+
+    Without this, ``scan --cwd missing`` exits 0 with plausible-looking global
+    results for a directory nobody asked to scan.
+    """
+    if not cwd.exists():
+        raise typer.BadParameter(f"--cwd does not exist: {cwd}")
+    if not cwd.is_dir():
+        raise typer.BadParameter(f"--cwd is not a directory: {cwd}")
 
 
 def _assert_inside_sandbox(cwd: Path, sandbox: Path) -> None:
